@@ -1,1 +1,0 @@
-"""Nucleo do PC Sentinel."""

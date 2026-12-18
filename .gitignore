@@ -1,5 +1,6 @@
-data/
-__pycache__/
-*.pyc
-tests/_tmp/
+/target/
+/data/
 docs/.ledger/
+*.log
+.DS_Store
+Thumbs.db

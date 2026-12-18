@@ -1,0 +1,626 @@
+//! Central de atualizacoes: checkers paralelos, comparacao de versoes e relatorio.
+use crate::core::config::Config;
+use crate::core::{hydra, paths, proc, tron, windows_tools};
+use chrono::{Local, NaiveDate};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::cmp::Ordering;
+use std::path::Path;
+use std::time::Duration;
+
+const UA: &str = "pc-sentinel/1.0 (+https://github.com/slydtaz/pc-sentinel)";
+const GH_API: &str = "https://api.github.com";
+const VT_API: &str = "https://www.virustotal.com/api/v3";
+const EOL_RUST: &str = "https://endoflife.date/api/rust.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateItem {
+    pub id: String,
+    pub nome: String,
+    #[serde(default)]
+    pub instalado: String,
+    #[serde(default)]
+    pub disponivel: String,
+    /// ok | atualizacao_disponivel | desatualizado | nao_configurado | erro | sem_conexao | informativo
+    pub status: String,
+    #[serde(default)]
+    pub detalhe: String,
+    #[serde(default)]
+    pub url: String,
+    pub verificado_em: String,
+}
+
+impl UpdateItem {
+    pub fn is_problem(&self) -> bool {
+        matches!(self.status.as_str(), "atualizacao_disponivel" | "desatualizado" | "erro" | "sem_conexao")
+    }
+    pub fn badge(&self) -> &'static str {
+        match self.status.as_str() {
+            "ok" => "OK",
+            "atualizacao_disponivel" => "Atualização disponível",
+            "desatualizado" => "Desatualizado",
+            "nao_configurado" => "Não configurado",
+            "sem_conexao" => "Sem conexão",
+            "erro" => "Erro",
+            _ => "Informativo",
+        }
+    }
+    pub fn color(&self) -> eframe::egui::Color32 {
+        use eframe::egui::Color32;
+        match self.status.as_str() {
+            "ok" => Color32::from_rgb(80, 200, 120),
+            "atualizacao_disponivel" => Color32::from_rgb(120, 180, 255),
+            "desatualizado" => Color32::from_rgb(245, 190, 80),
+            "nao_configurado" | "informativo" => Color32::from_rgb(150, 165, 185),
+            _ => Color32::from_rgb(255, 100, 100),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdatesReport {
+    pub checked_at: String,
+    pub items: Vec<UpdateItem>,
+    #[serde(default)]
+    pub changed: Vec<String>,
+}
+
+impl UpdatesReport {
+    pub fn available_count(&self) -> usize {
+        self.items.iter().filter(|i| i.status == "atualizacao_disponivel" || i.status == "desatualizado").count()
+    }
+}
+
+// ------------------------- Versoes -------------------------
+
+/// Extrai a primeira sequencia numerica pontuada (ex.: "v13.0.0" -> [13,0,0]; "rustc 1.99.1 (...)" -> [1,99,1]).
+pub fn parse_version(s: &str) -> Option<Vec<u64>> {
+    let mut cur = String::new();
+    let mut parts: Vec<u64> = Vec::new();
+    for ch in s.chars() {
+        if ch.is_ascii_digit() {
+            cur.push(ch);
+        } else if ch == '.' && !cur.is_empty() {
+            parts.push(cur.parse().ok()?);
+            cur.clear();
+        } else if !cur.is_empty() {
+            break;
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur.parse().ok()?);
+    }
+    if parts.is_empty() { None } else { Some(parts) }
+}
+
+pub fn compare_versions(a: &str, b: &str) -> Option<Ordering> {
+    let va = parse_version(a)?;
+    let vb = parse_version(b)?;
+    let n = va.len().max(vb.len());
+    for i in 0..n {
+        let x = va.get(i).copied().unwrap_or(0);
+        let y = vb.get(i).copied().unwrap_or(0);
+        match x.cmp(&y) {
+            Ordering::Equal => continue,
+            ord => return Some(ord),
+        }
+    }
+    Some(Ordering::Equal)
+}
+
+fn version_item(id: &str, nome: &str, installed: &str, remote: &str, url: &str, extra: &str) -> UpdateItem {
+    let now = Local::now().to_rfc3339();
+    let (status, detalhe) = match compare_versions(installed, remote) {
+        Some(Ordering::Less) => ("atualizacao_disponivel".to_string(), format!("Instalado {installed}; disponível {remote}.{extra}")),
+        Some(Ordering::Equal) => ("ok".to_string(), format!("Atualizado ({installed}).{extra}")),
+        Some(Ordering::Greater) => ("ok".to_string(), format!("Instalado {installed} é mais novo que o release remoto {remote}.{extra}")),
+        None => ("informativo".to_string(), format!("Não foi possível comparar '{installed}' com '{remote}'.{extra}")),
+    };
+    UpdateItem {
+        id: id.into(), nome: nome.into(), instalado: installed.into(), disponivel: remote.into(),
+        status, detalhe, url: url.into(), verificado_em: now,
+    }
+}
+
+// ------------------------- HTTP -------------------------
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(6)).timeout(Duration::from_secs(15)).build()
+}
+
+fn get_json(agent: &ureq::Agent, url: &str, headers: &[(&str, &str)]) -> Result<Value, (u16, String)> {
+    let mut req = agent.get(url).set("User-Agent", UA);
+    for (k, v) in headers { req = req.set(k, v); }
+    match req.call() {
+        Ok(resp) => resp.into_json::<Value>().map_err(|e| (0, format!("JSON inválido: {e}"))),
+        Err(ureq::Error::Status(code, resp)) => {
+            let text = resp.into_string().unwrap_or_default();
+            Err((code, text.chars().take(240).collect()))
+        }
+        Err(e) => Err((0, e.to_string())),
+    }
+}
+
+/// Interpreta a resposta de `GET /repos/{owner}/{repo}/releases/latest`.
+pub fn parse_github_release(v: &Value) -> Option<(String, String, String)> {
+    let tag = v["tag_name"].as_str()?.trim().to_string();
+    if tag.is_empty() { return None; }
+    let published = v["published_at"].as_str().unwrap_or("").to_string();
+    let url = v["html_url"].as_str().unwrap_or("").to_string();
+    let body = v["body"].as_str().unwrap_or("").to_string();
+    let _ = body;
+    Some((tag, published, url))
+}
+
+pub fn github_latest(agent: &ureq::Agent, base: &str, repo: &str) -> Result<(String, String, String), (u16, String)> {
+    let url = format!("{}/repos/{}/releases/latest", base.trim_end_matches('/'), repo);
+    let v = get_json(agent, &url, &[("Accept", "application/vnd.github+json")])?;
+    parse_github_release(&v).ok_or((0, "resposta sem tag_name".into()))
+}
+
+fn check_github_version(id: &str, nome: &str, repo: &str, installed: Option<&str>, missing_detail: &str, base: &str) -> UpdateItem {
+    let now = Local::now().to_rfc3339();
+    let html_url = format!("https://github.com/{repo}/releases/latest");
+    let Some(inst) = installed.filter(|s| !s.trim().is_empty() && *s != "?") else {
+        return UpdateItem {
+            id: id.into(), nome: nome.into(), instalado: String::new(), disponivel: String::new(),
+            status: "nao_configurado".into(), detalhe: missing_detail.into(), url: html_url, verificado_em: now,
+        };
+    };
+    let ag = agent();
+    match github_latest(&ag, base, repo) {
+        Ok((tag, published, url)) => {
+            let mut item = version_item(id, nome, inst, &tag, if url.is_empty() { &html_url } else { &url },
+                &if published.is_empty() { String::new() } else { format!(" Publicado em {}.", &published[..published.len().min(10)]) });
+            let _ = &mut item;
+            item
+        }
+        Err((404, _)) => UpdateItem {
+            id: id.into(), nome: nome.into(), instalado: inst.into(), disponivel: String::new(),
+            status: "ok".into(), detalhe: format!("Instalado {inst}; nenhum release estável publicado no momento."),
+            url: html_url, verificado_em: now,
+        },
+        Err((code, msg)) => UpdateItem {
+            id: id.into(), nome: nome.into(), instalado: inst.into(), disponivel: String::new(),
+            status: "sem_conexao".into(), detalhe: format!("Não foi possível consultar o GitHub (HTTP {code}): {msg}"),
+            url: html_url, verificado_em: now,
+        },
+    }
+}
+
+// ------------------------- Windows EOL (tabela por build) -------------------------
+
+struct BuildSupport { build: u32, nome: &'static str, eol: &'static str, esu: Option<&'static str> }
+
+const WINDOWS_TABLE: &[BuildSupport] = &[
+    BuildSupport { build: 19045, nome: "Windows 10 22H2", eol: "2025-10-14", esu: Some("2026-10-13") },
+    BuildSupport { build: 19044, nome: "Windows 10 21H2", eol: "2023-06-13", esu: None },
+    BuildSupport { build: 19043, nome: "Windows 10 21H1", eol: "2022-12-13", esu: None },
+    BuildSupport { build: 19042, nome: "Windows 10 20H2", eol: "2022-05-10", esu: None },
+    BuildSupport { build: 19041, nome: "Windows 10 2004/20H1", eol: "2021-12-14", esu: None },
+    BuildSupport { build: 22000, nome: "Windows 11 21H2", eol: "2023-10-10", esu: None },
+    BuildSupport { build: 22621, nome: "Windows 11 22H2", eol: "2024-10-08", esu: None },
+    BuildSupport { build: 22631, nome: "Windows 11 23H2 (Home/Pro)", eol: "2025-11-11", esu: None },
+    BuildSupport { build: 26100, nome: "Windows 11 24H2 (Home/Pro)", eol: "2026-10-13", esu: Some("2027-10-12") },
+    BuildSupport { build: 26200, nome: "Windows 11 25H2 (Home/Pro)", eol: "2027-10-12", esu: None },
+];
+
+fn parse_date(s: &str) -> Option<NaiveDate> { NaiveDate::parse_from_str(s, "%Y-%m-%d").ok() }
+
+/// Avalia o build do Windows contra a tabela embutida (puro para testes).
+pub fn evaluate_windows_build(build: u32, ubr: Option<u32>, today: NaiveDate) -> (String, String) {
+    let Some(info) = WINDOWS_TABLE.iter().find(|b| b.build == build) else {
+        return ("informativo".into(), format!("Build {build} não está na tabela embutida de suporte; verifique o ciclo de vida oficial da Microsoft."));
+    };
+    let ubr_s = ubr.map(|u| format!(".{u}")).unwrap_or_default();
+    let eol = parse_date(info.eol).unwrap_or(today);
+    let esu = info.esu.and_then(parse_date);
+    if today > eol {
+        if let Some(esu_date) = esu {
+            if today <= esu_date {
+                return ("desatualizado".into(), format!("{} (build {build}{ubr_s}) saiu do suporte em {} — coberto apenas por ESU até {}. Planeje migração/atualização.", info.nome, info.eol, info.esu.unwrap()));
+            }
+            return ("desatualizado".into(), format!("{} (build {build}{ubr_s}) está SEM SUPORTE desde {} e o período de ESU terminou em {}. Sistema sem atualizações de segurança.", info.nome, info.eol, info.esu.unwrap()));
+        }
+        return ("desatualizado".into(), format!("{} (build {build}{ubr_s}) está SEM SUPORTE desde {}.", info.nome, info.eol));
+    }
+    ("ok".into(), format!("{} (build {build}{ubr_s}) com suporte até {}{}.", info.nome, info.eol,
+        info.esu.map(|e| format!(" (ESU até {e})")).unwrap_or_default()))
+}
+
+fn check_windows() -> UpdateItem {
+    let now = Local::now().to_rfc3339();
+    let script = "$k = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'; [pscustomobject]@{ build = [int]$k.CurrentBuild; ubr = [int]$k.UBR; display = [string]$k.DisplayVersion; product = [string]$k.ProductName }";
+    let info = proc::run_ps_json(script, None, 20).ok();
+    let build = info.as_ref().and_then(|v| v["build"].as_u64()).map(|b| b as u32).unwrap_or_else(paths::windows_build);
+    let ubr = info.as_ref().and_then(|v| v["ubr"].as_u64()).map(|u| u as u32);
+    let product = info.as_ref().and_then(|v| v["product"].as_str()).unwrap_or("Windows").to_string();
+    let display = info.as_ref().and_then(|v| v["display"].as_str()).unwrap_or("").to_string();
+    let (status, detalhe) = evaluate_windows_build(build, ubr, Local::now().date_naive());
+    UpdateItem {
+        id: "windows".into(), nome: "Windows".into(),
+        instalado: if build > 0 { format!("{product} {display} (build {build}{})", ubr.map(|u| format!(".{u}")).unwrap_or_default()) } else { "desconhecido".into() },
+        disponivel: String::new(), status, detalhe: detalhe.trim().to_string(),
+        url: "https://learn.microsoft.com/windows/release-health/".into(), verificado_em: now,
+    }
+}
+
+// ------------------------- Checkers -------------------------
+
+fn check_defender() -> UpdateItem {
+    let now = Local::now().to_rfc3339();
+    let st = windows_tools::defender_status();
+    if let Some(err) = st["error"].as_str() {
+        return UpdateItem {
+            id: "defender".into(), nome: "Microsoft Defender".into(), instalado: "".into(), disponivel: "".into(),
+            status: "erro".into(), detalhe: format!("Falha ao consultar status: {err}"), url: String::new(), verificado_em: now,
+        };
+    }
+    let sig = st["SignatureVersion"].as_str().unwrap_or("?").to_string();
+    let age = st["SignatureAgeDays"].as_i64().unwrap_or(-1);
+    let engine = st["EngineVersion"].as_str().unwrap_or("?").to_string();
+    let rt = st["RealTimeProtectionEnabled"].as_bool().unwrap_or(false);
+    let updated = st["SignatureLastUpdated"].as_str().unwrap_or("").to_string();
+    let (status, detalhe) = if age < 0 {
+        ("informativo".to_string(), format!("Assinatura {sig}; idade desconhecida."))
+    } else if age > 3 {
+        ("desatualizado".to_string(), format!("Assinaturas com {age} dias (limite recomendado: 3). Atualize em Ferramentas do Windows."))
+    } else {
+        ("ok".to_string(), format!("Assinaturas atualizadas (idade {age} dia(s); proteção em tempo real: {}).", if rt { "ligada" } else { "desligada" }))
+    };
+    UpdateItem {
+        id: "defender".into(), nome: "Microsoft Defender".into(),
+        instalado: format!("Engine {engine} / assinatura {sig}"),
+        disponivel: String::new(), status, detalhe,
+        url: if updated.is_empty() { String::new() } else { format!("Última atualização: {updated}") },
+        verificado_em: now,
+    }
+}
+
+fn check_vt(cfg: &Config, base: &str) -> UpdateItem {
+    let now = Local::now().to_rfc3339();
+    let key = cfg.get_secret("vt_api_key");
+    let url = "https://www.virustotal.com/gui/my-apikey".to_string();
+    if key.trim().is_empty() {
+        return UpdateItem {
+            id: "virustotal".into(), nome: "VirusTotal API".into(), instalado: "sem chave".into(), disponivel: String::new(),
+            status: "nao_configurado".into(), detalhe: "Configure a chave em Configurações para habilitar a consulta por hash dos jogos.".into(),
+            url, verificado_em: now,
+        };
+    }
+    let ag = agent();
+    // hash fixo (arquivo vazio) apenas para testar autenticacao
+    let ping_url = format!("{}/files/e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", base.trim_end_matches('/'));
+    let (status, detalhe) = match get_json(&ag, &ping_url, &[("x-apikey", &key)]) {
+        Ok(_) => ("ok", "Chave válida (HTTP 200). Esta verificação consome 1 requisição da cota do VirusTotal.".to_string()),
+        Err((401, _)) => ("erro", "Chave rejeitada pelo VirusTotal (HTTP 401).".to_string()),
+        Err((429, _)) => ("desatualizado", "Limite de requisições do VirusTotal atingido (HTTP 429); tente mais tarde.".to_string()),
+        Err((code, msg)) => ("sem_conexao", format!("Falha ao contatar o VirusTotal (HTTP {code}): {msg}")),
+    };
+    UpdateItem {
+        id: "virustotal".into(), nome: "VirusTotal API".into(), instalado: format!("chave configurada ({})", crate::core::config::mask_secret(&key)),
+        disponivel: String::new(), status: status.into(), detalhe, url, verificado_em: now,
+    }
+}
+
+fn local_rust_version() -> Option<String> {
+    let r = proc::run_command("rustc", &["--version".into()], None, &[], Some(Duration::from_secs(10)));
+    if !r.ok() { return None; }
+    parse_version(&r.stdout).map(|v| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("."))
+}
+
+fn local_ps_version() -> Option<String> {
+    let r = proc::run_command(proc::ps_exe(), &["-NoLogo".into(), "-NoProfile".into(), "-Command".into(), "$PSVersionTable.PSVersion.ToString()".into()], None, &[], Some(Duration::from_secs(15)));
+    if !r.ok() { return None; }
+    parse_version(&r.stdout).map(|v| v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join("."))
+}
+
+fn parse_rust_eol(v: &Value) -> Option<String> {
+    let first = match v {
+        Value::Array(a) => a.first()?.clone(),
+        other => other.clone(),
+    };
+    first["latest"].as_str().map(|s| s.to_string()).or_else(|| first["cycle"].as_str().map(|c| format!("{c}.0")))
+}
+
+fn check_rust(eol_base: &str) -> UpdateItem {
+    let now = Local::now().to_rfc3339();
+    let url = "https://endoflife.date/rust".to_string();
+    let Some(inst) = local_rust_version() else {
+        return UpdateItem { id: "rust".into(), nome: "Rust (runtime de desenvolvimento)".into(), instalado: "não encontrado".into(), disponivel: String::new(), status: "nao_configurado".into(), detalhe: "rustc não está no PATH (não afeta o uso do executável pronto).".into(), url, verificado_em: now };
+    };
+    let ag = agent();
+    match get_json(&ag, eol_base, &[]) {
+        Ok(v) => match parse_rust_eol(&v) {
+            Some(remote) => version_item("rust", "Rust (runtime de desenvolvimento)", &inst, &remote, &url, " Fonte: endoflife.date/api/rust.json."),
+            None => UpdateItem { id: "rust".into(), nome: "Rust (runtime de desenvolvimento)".into(), instalado: inst, disponivel: String::new(), status: "informativo".into(), detalhe: "Resposta do endoflife.date sem campo de versão reconhecido.".into(), url, verificado_em: now },
+        },
+        Err((code, msg)) => UpdateItem { id: "rust".into(), nome: "Rust (runtime de desenvolvimento)".into(), instalado: inst, disponivel: String::new(), status: "sem_conexao".into(), detalhe: format!("Não foi possível consultar endoflife.date (HTTP {code}): {msg}"), url, verificado_em: now },
+    }
+}
+
+fn check_powershell(base: &str) -> UpdateItem {
+    let now = Local::now().to_rfc3339();
+    let repo = "PowerShell/PowerShell";
+    let html_url = format!("https://github.com/{repo}/releases/latest");
+    let Some(inst) = local_ps_version() else {
+        return UpdateItem { id: "powershell".into(), nome: "PowerShell".into(), instalado: "não encontrado".into(), disponivel: String::new(), status: "nao_configurado".into(), detalhe: "Não foi possível obter a versão do PowerShell.".into(), url: html_url, verificado_em: now };
+    };
+    let ag = agent();
+    match github_latest(&ag, base, repo) {
+        Ok((tag, published, url)) => {
+            // PowerShell no Windows pode ser 5.1 (nativo) enquanto o release é 7.x; comparacao ainda informativa.
+            let mut item = version_item("powershell", "PowerShell", &inst, &tag, if url.is_empty() { &html_url } else { &url },
+                &if published.is_empty() { String::new() } else { format!(" Publicado em {}.", &published[..published.len().min(10)]) });
+            if inst.starts_with("5.1") {
+                item.detalhe.push_str(" Você usa o Windows PowerShell 5.1; o PowerShell 7 é opcional.");
+            }
+            item
+        }
+        Err((404, _)) => UpdateItem { id: "powershell".into(), nome: "PowerShell".into(), instalado: inst, disponivel: String::new(), status: "ok".into(), detalhe: "Sem release estável encontrado no GitHub.".into(), url: html_url, verificado_em: now },
+        Err((code, msg)) => UpdateItem { id: "powershell".into(), nome: "PowerShell".into(), instalado: inst, disponivel: String::new(), status: "sem_conexao".into(), detalhe: format!("Não foi possível consultar o GitHub (HTTP {code}): {msg}"), url: html_url, verificado_em: now },
+    }
+}
+
+fn check_tron(installed: Option<&str>, base: &str) -> UpdateItem {
+    check_github_version("tron", "TronScript", "bmrf/tron", installed,
+        "TronScript não detectado. Configure o caminho do Tron em Configurações.", base)
+}
+
+fn check_hydra(installed: Option<&str>, base: &str) -> UpdateItem {
+    check_github_version("hydra", "Hydra Launcher", "hydralauncher/hydra", installed,
+        "Hydra Launcher não detectado nesta máquina.", base)
+}
+
+fn check_pc_sentinel(base: &str) -> UpdateItem {
+    check_github_version("pc_sentinel", "PC Sentinel (este app)", "slydtaz/pc-sentinel", Some(paths::app_version()),
+        "Versão local desconhecida.", base).also_local_detail()
+}
+
+trait LocalDetail { fn also_local_detail(self) -> Self; }
+impl LocalDetail for UpdateItem {
+    fn also_local_detail(mut self) -> Self {
+        if self.status == "ok" && self.disponivel.is_empty() {
+            self.detalhe = format!("Versão local {}; ainda não há releases publicados no GitHub.", self.instalado);
+        }
+        self
+    }
+}
+
+/// Config opcional de URLs (usado apenas em testes com servidores mock).
+#[derive(Debug, Clone)]
+pub struct UpdateSources {
+    pub github_api: String,
+    pub vt_api: String,
+    pub rust_eol: String,
+}
+
+impl Default for UpdateSources {
+    fn default() -> Self {
+        Self { github_api: GH_API.into(), vt_api: VT_API.into(), rust_eol: EOL_RUST.into() }
+    }
+}
+
+pub fn check_all(cfg: &Config) -> UpdatesReport {
+    check_all_with_sources(cfg, &UpdateSources::default())
+}
+
+/// Roda todos os checkers em paralelo (timeout curto por checker; falhas viram status, nunca panic).
+pub fn check_all_with_sources(cfg: &Config, src: &UpdateSources) -> UpdatesReport {
+    let tron_local = tron::discover(Some(cfg)).map(|t| t.version).filter(|v| v != "?");
+    let hydra_local = hydra::detect().map(|h| h.version).filter(|v| !v.is_empty() && v != "?");
+    let cfg2 = cfg.clone();
+    let gh_tr = src.github_api.clone();
+    let gh_hy = src.github_api.clone();
+    let gh_ps = src.github_api.clone();
+    let gh_self = src.github_api.clone();
+    let vt_url = src.vt_api.clone();
+    let rust_url = src.rust_eol.clone();
+    let checks: Vec<Box<dyn FnOnce() -> UpdateItem + Send>> = vec![
+        Box::new(move || check_tron(tron_local.as_deref(), &gh_tr)),
+        Box::new(move || check_hydra(hydra_local.as_deref(), &gh_hy)),
+        Box::new(move || check_defender()),
+        Box::new(check_windows),
+        Box::new(move || check_vt(&cfg2, &vt_url)),
+        Box::new(move || check_rust(&rust_url)),
+        Box::new(move || check_powershell(&gh_ps)),
+        Box::new(move || check_pc_sentinel(&gh_self)),
+    ];
+    let items: Vec<UpdateItem> = std::thread::scope(|s| {
+        let handles: Vec<_> = checks.into_iter().map(|f| s.spawn(f)).collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    });
+    UpdatesReport { checked_at: Local::now().to_rfc3339(), items, changed: Vec::new() }
+}
+
+// ------------------------- Persistencia / diff / relatorio -------------------------
+
+pub fn load_last(path: &Path) -> Option<UpdatesReport> {
+    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<UpdatesReport>(&s).ok())
+}
+
+pub fn save_report(report: &UpdatesReport, path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+    std::fs::write(path, serde_json::to_string_pretty(report).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+
+/// IDs cujo status/versao mudou desde a verificacao anterior.
+pub fn changed_since(prev: Option<&UpdatesReport>, curr: &UpdatesReport) -> Vec<String> {
+    let Some(prev) = prev else { return Vec::new(); };
+    let old: std::collections::HashMap<&str, &UpdateItem> = prev.items.iter().map(|i| (i.id.as_str(), i)).collect();
+    let mut changed = Vec::new();
+    for it in &curr.items {
+        match old.get(it.id.as_str()) {
+            Some(p) => {
+                if p.status != it.status || p.instalado != it.instalado || p.disponivel != it.disponivel {
+                    changed.push(it.id.clone());
+                }
+            }
+            None => changed.push(it.id.clone()),
+        }
+    }
+    changed
+}
+
+/// Aplica diff contra o arquivo salvo e persiste o novo resultado. Retorna a lista de mudancas.
+pub fn finalize_report(mut report: UpdatesReport, last_path: &Path) -> Vec<String> {
+    let prev = load_last(last_path);
+    report.changed = changed_since(prev.as_ref(), &report);
+    let _ = save_report(&report, last_path);
+    report.changed.clone()
+}
+
+pub fn markdown_report(r: &UpdatesReport) -> String {
+    let mut m = String::new();
+    m.push_str("# PC Sentinel — Relatório de atualizações\n\n");
+    m.push_str(&format!("Gerado em: {}\n\n", r.checked_at));
+    if !r.changed.is_empty() {
+        m.push_str(&format!("**Mudanças desde a última verificação:** {}\n\n", r.changed.join(", ")));
+    }
+    m.push_str("| Integração | Status | Instalado | Disponível | Detalhe |\n|---|---|---|---|---|\n");
+    for it in &r.items {
+        let clean = |s: &str| s.replace('|', "\\|").replace('\n', " ");
+        m.push_str(&format!("| {} | {} | {} | {} | {} |\n", clean(&it.nome), it.badge(), clean(&it.instalado), clean(&it.disponivel), clean(&it.detalhe)));
+    }
+    m.push_str("\n## Links\n\n");
+    for it in &r.items {
+        if !it.url.is_empty() && it.url.starts_with("http") {
+            m.push_str(&format!("- **{}**: {}\n", it.nome, it.url));
+        }
+    }
+    m.push_str("\n> Relatório gerado pelo PC Sentinel. O app apenas verifica e avisa; nada é atualizado automaticamente.\n");
+    m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+
+    #[test]
+    fn parse_and_compare_versions() {
+        assert_eq!(parse_version("v13.0.0"), Some(vec![13, 0, 0]));
+        assert_eq!(parse_version("rustc 1.99.1 (abcdef 2026-01-01)"), Some(vec![1, 99, 1]));
+        assert_eq!(parse_version("7.7"), Some(vec![7, 7]));
+        assert_eq!(parse_version("sem numero"), None);
+        assert_eq!(compare_versions("12.0.8", "v13.0.0"), Some(Ordering::Less));
+        assert_eq!(compare_versions("v5.0.2", "4.4.3"), Some(Ordering::Greater));
+        assert_eq!(compare_versions("1.0", "1.0.0"), Some(Ordering::Equal));
+        assert_eq!(compare_versions("1.99.1", "1.99.0"), Some(Ordering::Greater));
+        assert_eq!(compare_versions("lixo", "1.0"), None);
+    }
+
+    #[test]
+    fn github_release_parser() {
+        let sample = json!({"tag_name":"v13.0.0","published_at":"2026-11-01T12:00:00Z","html_url":"https://github.com/bmrf/tron/releases/tag/v13.0.0","body":"notas"});
+        let (tag, date, url) = parse_github_release(&sample).unwrap();
+        assert_eq!(tag, "v13.0.0");
+        assert!(date.starts_with("2026-11-01"));
+        assert!(url.ends_with("v13.0.0"));
+        assert!(parse_github_release(&json!({"name":"sem tag"})).is_none());
+    }
+
+    #[test]
+    fn windows_eol_uses_build_table() {
+        let d = |s| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        // Win10 22H2 build 19045: EOL 2025-10-14, ESU ate 2026-10-13
+        let (st, det) = evaluate_windows_build(19045, Some(5965), d("2026-12-17"));
+        assert_eq!(st, "desatualizado");
+        assert!(det.contains("ESU terminou") && det.contains("2026-10-13"), "detalhe: {det}");
+        let (st2, det2) = evaluate_windows_build(19045, Some(1), d("2026-01-15"));
+        assert_eq!(st2, "desatualizado");
+        assert!(det2.contains("coberto apenas por ESU"));
+        let (st3, det3) = evaluate_windows_build(19045, None, d("2025-09-01"));
+        assert_eq!(st3, "ok");
+        assert!(det3.contains("2025-10-14"));
+        // Build futura/desconhecida nao hardcoda 19045
+        assert_eq!(evaluate_windows_build(99999, None, d("2026-12-17")).0, "informativo");
+        assert_eq!(evaluate_windows_build(26200, None, d("2026-12-17")).0, "ok");
+    }
+
+    #[test]
+    fn changed_since_detects_status_changes() {
+        let mk = |id: &str, status: &str, inst: &str, disp: &str| UpdateItem { id: id.into(), nome: id.into(), instalado: inst.into(), disponivel: disp.into(), status: status.into(), detalhe: String::new(), url: String::new(), verificado_em: "x".into() };
+        let prev = UpdatesReport { checked_at: "a".into(), items: vec![mk("tron", "atualizacao_disponivel", "12.0.8", "v13.0.0"), mk("hydra", "ok", "4.4.3", "v4.4.3")], changed: vec![] };
+        let curr = UpdatesReport { checked_at: "b".into(), items: vec![mk("tron", "atualizacao_disponivel", "12.0.8", "v13.0.0"), mk("hydra", "ok", "4.4.3", "v4.4.3"), mk("rust", "ok", "1.99.1", "1.99.0")], changed: vec![] };
+        assert_eq!(changed_since(Some(&prev), &curr), vec!["rust".to_string()]);
+        let curr2 = UpdatesReport { checked_at: "c".into(), items: vec![mk("tron", "ok", "13.0.0", "v13.0.0"), mk("hydra", "ok", "4.4.3", "v4.4.3")], changed: vec![] };
+        assert_eq!(changed_since(Some(&prev), &curr2), vec!["tron".to_string()]);
+        assert!(changed_since(None, &curr).is_empty());
+    }
+
+    #[test]
+    fn markdown_report_lists_all_fields() {
+        let r = UpdatesReport { checked_at: "2026-12-17T10:00:00-03:00".into(), changed: vec!["hydra".into()], items: vec![
+            UpdateItem { id: "tron".into(), nome: "TronScript".into(), instalado: "12.0.8".into(), disponivel: "v13.0.0".into(), status: "atualizacao_disponivel".into(), detalhe: "Instalado 12.0.8; disponível v13.0.0.".into(), url: "https://github.com/bmrf/tron/releases/latest".into(), verificado_em: "agora".into() },
+            UpdateItem { id: "windows".into(), nome: "Windows".into(), instalado: "Windows 10 (build 19045.5965)".into(), disponivel: "".into(), status: "desatualizado".into(), detalhe: "ESU terminou | sem suporte".into(), url: "https://learn.microsoft.com/windows/release-health/".into(), verificado_em: "agora".into() },
+        ] };
+        let md = markdown_report(&r);
+        assert!(md.contains("TronScript") && md.contains("Atualização disponível"));
+        assert!(md.contains("Mudanças desde a última verificação"));
+        assert!(md.contains("ESU terminou \\| sem suporte"));
+        assert!(md.contains("bmrf/tron/releases/latest"));
+    }
+
+    fn mock_once(body: String, code: u16) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let h = std::thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let _ = stream.read(&mut buf);
+                let reason = match code { 200 => "OK", 404 => "Not Found", 401 => "Unauthorized", _ => "Error" };
+                let resp = format!("HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        (format!("http://{}", addr), h)
+    }
+
+    #[test]
+    fn github_latest_and_vt_ping_against_mock_http() {
+        let body = json!({"tag_name":"v5.0.2","published_at":"2026-10-01T00:00:00Z","html_url":"https://github.com/hydralauncher/hydra/releases/tag/v5.0.2"}).to_string();
+        let (base, h) = mock_once(body, 200);
+        let ag = agent();
+        let (tag, _d, _u) = github_latest(&ag, &base, "hydralauncher/hydra").unwrap();
+        assert_eq!(tag, "v5.0.2");
+        let _ = h.join();
+        // VT mock 401
+        let (base2, h2) = mock_once("{}".into(), 401);
+        let cfg = Config::new(None, Some(std::env::temp_dir().join("pcs-upd-cfg.json")));
+        let mut cfg = cfg;
+        cfg.set_secret("vt_api_key", "chave-teste").unwrap();
+        let item = check_vt(&cfg, &base2);
+        assert_eq!(item.status, "erro");
+        assert!(item.detalhe.contains("401"));
+        let _ = h2.join();
+        // sem chave -> nao_configurado (sem rede)
+        let cfg_empty = Config::new(None, Some(std::env::temp_dir().join("pcs-upd-cfg2.json")));
+        let item2 = check_vt(&cfg_empty, "http://127.0.0.1:1");
+        assert_eq!(item2.status, "nao_configurado");
+        let _ = base64::engine::general_purpose::STANDARD.encode("x");
+    }
+
+    #[test]
+    fn github_version_checker_handles_404_and_network_error() {
+        let (base, h) = mock_once("{}".into(), 404);
+        let item = check_tron(Some("12.0.8"), &base);
+        assert_eq!(item.status, "ok");
+        assert!(item.detalhe.contains("nenhum release estável"));
+        let _ = h.join();
+        // porta fechada -> sem_conexao
+        let item2 = check_hydra(Some("4.4.3"), "http://127.0.0.1:1");
+        assert_eq!(item2.status, "sem_conexao");
+        let item3 = check_tron(None, "http://127.0.0.1:1");
+        assert_eq!(item3.status, "nao_configurado");
+    }
+
+    #[test]
+    fn rust_eol_parser_variants() {
+        assert_eq!(parse_rust_eol(&json!([{"cycle":"1.99","latest":"1.99.1"}])).as_deref(), Some("1.99.1"));
+        assert_eq!(parse_rust_eol(&json!([{"cycle":"1.100"}])).as_deref(), Some("1.100.0"));
+        assert!(parse_rust_eol(&json!([])).is_none());
+    }
+}

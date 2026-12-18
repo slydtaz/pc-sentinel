@@ -1,0 +1,234 @@
+//! Configuracao persistente + segredos protegidos com DPAPI.
+use crate::core::paths;
+use base64::Engine;
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+
+pub fn defaults() -> Map<String, Value> {
+    let mut m = Map::new();
+    m.insert("schema".into(), json!(1));
+    m.insert("tron_path".into(), Value::Null);
+    m.insert("hydra_games_dirs".into(), json!([]));
+    m.insert("vt_daily_budget".into(), json!(450));
+    m.insert("vt_scan_cap".into(), json!(250));
+    m.insert("vt_allow_upload".into(), json!(false));
+    m.insert("vt_include_all_files".into(), json!(false));
+    m.insert("auto_remediate_games".into(), json!(false));
+    m.insert("first_run".into(), json!(true));
+    m.insert("tron_profile".into(), json!("padrão"));
+    m.insert("auto_elevate".into(), json!(true));
+    m
+}
+
+#[cfg(windows)]
+fn dpapi_protect(text: &str) -> Result<String, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
+    let raw = text.as_bytes().to_vec();
+    let in_blob = CRYPT_INTEGER_BLOB { cbData: raw.len() as u32, pbData: raw.as_ptr() as *mut u8 };
+    let mut out_blob = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let ok = unsafe {
+        CryptProtectData(
+            &in_blob,
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            0x1, // CRYPTPROTECT_UI_FORBIDDEN
+            &mut out_blob,
+        )
+    };
+    if ok == 0 {
+        return Err("CryptProtectData falhou".into());
+    }
+    let enc = unsafe {
+        let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(slice);
+        let _ = LocalFree(out_blob.pbData as *mut core::ffi::c_void);
+        b64
+    };
+    Ok(format!("dpapi:{enc}"))
+}
+
+#[cfg(windows)]
+fn dpapi_unprotect(token: &str) -> Result<String, String> {
+    use windows_sys::Win32::Foundation::LocalFree;
+    use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
+    let Some(b64) = token.strip_prefix("dpapi:") else { return Ok(String::new()); };
+    let raw = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?;
+    let in_blob = CRYPT_INTEGER_BLOB { cbData: raw.len() as u32, pbData: raw.as_ptr() as *mut u8 };
+    let mut out_blob = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let ok = unsafe {
+        CryptUnprotectData(
+            &in_blob,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            0x1,
+            &mut out_blob,
+        )
+    };
+    if ok == 0 {
+        return Err("CryptUnprotectData falhou".into());
+    }
+    let data = unsafe {
+        let slice = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize);
+        let v = slice.to_vec();
+        let _ = LocalFree(out_blob.pbData as *mut core::ffi::c_void);
+        v
+    };
+    Ok(String::from_utf8_lossy(&data).into_owned())
+}
+
+#[cfg(not(windows))]
+fn dpapi_protect(text: &str) -> Result<String, String> {
+    Ok(format!("b64:{}", base64::engine::general_purpose::STANDARD.encode(text.as_bytes())))
+}
+
+#[cfg(not(windows))]
+fn dpapi_unprotect(token: &str) -> Result<String, String> {
+    if let Some(b) = token.strip_prefix("b64:") {
+        let raw = base64::engine::general_purpose::STANDARD.decode(b).map_err(|e| e.to_string())?;
+        return Ok(String::from_utf8_lossy(&raw).into_owned());
+    }
+    Ok(String::new())
+}
+
+pub fn mask_secret(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.is_empty() { return String::new(); }
+    if chars.len() <= 8 { return "*".repeat(chars.len()); }
+    let first: String = chars[..4].iter().collect();
+    let last: String = chars[chars.len() - 4..].iter().collect();
+    format!("{first}…{last}")
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub data: Map<String, Value>,
+    pub path: PathBuf,
+}
+
+impl Config {
+    pub fn new(data: Option<Map<String, Value>>, path: Option<PathBuf>) -> Self {
+        let mut merged = defaults();
+        if let Some(d) = data {
+            for (k, v) in d {
+                merged.insert(k, v);
+            }
+        }
+        Self { data: merged, path: path.unwrap_or_else(paths::config_path) }
+    }
+
+    pub fn load(path: Option<&Path>) -> Self {
+        let p = path.map(|x| x.to_path_buf()).unwrap_or_else(paths::config_path);
+        let data = std::fs::read_to_string(&p).ok()
+            .and_then(|s| serde_json::from_str::<Map<String, Value>>(&s).ok());
+        Self::new(data, Some(p))
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let text = serde_json::to_string_pretty(&Value::Object(self.data.clone())).map_err(|e| e.to_string())?;
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get(&self, key: &str) -> Value {
+        self.data.get(key).cloned().unwrap_or_else(|| Value::Null)
+    }
+
+    pub fn get_str(&self, key: &str) -> Option<String> {
+        self.data.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())
+    }
+
+    pub fn get_bool(&self, key: &str) -> bool {
+        self.data.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+    }
+
+    pub fn get_i64(&self, key: &str) -> i64 {
+        self.data.get(key).and_then(|v| v.as_i64()).unwrap_or(0)
+    }
+
+    pub fn get_string_list(&self, key: &str) -> Vec<String> {
+        self.data.get(key).and_then(|v| v.as_array())
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn set(&mut self, key: &str, value: Value) {
+        self.data.insert(key.to_string(), value);
+    }
+
+    pub fn set_many(&mut self, values: Map<String, Value>) {
+        for (k, v) in values {
+            self.data.insert(k, v);
+        }
+    }
+
+    pub fn set_secret(&mut self, name: &str, value: &str) -> Result<(), String> {
+        let secrets = self.data.entry("secrets").or_insert_with(|| json!({}));
+        let Some(obj) = secrets.as_object_mut() else {
+            *secrets = json!({});
+            let obj = secrets.as_object_mut().unwrap();
+            if value.is_empty() { obj.remove(name); } else { obj.insert(name.into(), json!(dpapi_protect(value)?)); }
+            return Ok(());
+        };
+        if value.is_empty() {
+            obj.remove(name);
+        } else {
+            obj.insert(name.to_string(), json!(dpapi_protect(value)?));
+        }
+        Ok(())
+    }
+
+    pub fn get_secret(&self, name: &str) -> String {
+        let token = self.data.get("secrets").and_then(|s| s.get(name)).and_then(|v| v.as_str()).unwrap_or("");
+        if token.is_empty() { return String::new(); }
+        dpapi_unprotect(token).unwrap_or_default()
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self::new(None, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_present() {
+        let cfg = Config::new(None, Some(std::env::temp_dir().join("pc-sentinel-cfg-test.json")));
+        assert_eq!(cfg.get_i64("vt_daily_budget"), 450);
+        assert_eq!(cfg.get_str("tron_profile").as_deref(), Some("padrão"));
+        assert!(!cfg.get_bool("vt_allow_upload"));
+    }
+
+    #[test]
+    fn dpapi_roundtrip_and_secret_not_plaintext() {
+        let mut cfg = Config::new(None, Some(std::env::temp_dir().join("pc-sentinel-cfg-secret.json")));
+        cfg.set_secret("vt_api_key", "chave-super-secreta-123").unwrap();
+        let raw = serde_json::to_string(&cfg.data).unwrap();
+        assert!(!raw.contains("chave-super-secreta-123"));
+        // Em Windows DPAPI deve funcionar; se falhar, o segredo fica vazio e o teste avisa.
+        let got = cfg.get_secret("vt_api_key");
+        assert_eq!(got, "chave-super-secreta-123");
+        cfg.set_secret("vt_api_key", "").unwrap();
+        assert_eq!(cfg.get_secret("vt_api_key"), "");
+    }
+
+    #[test]
+    fn mask_secret_masks() {
+        assert_eq!(mask_secret(""), "");
+        assert_eq!(mask_secret("abc"), "***");
+        assert_eq!(mask_secret("1234567890abcdef"), "1234…cdef");
+    }
+}

@@ -1,0 +1,38 @@
+[package]
+name = "pc-sentinel"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.80"
+description = "PC Sentinel - cockpit local em pt-BR para TronScript, ferramentas do Windows, booster reversivel, verificacao de jogos (Hydra/Defender/VirusTotal/dependencias) e central de atualizacoes."
+license = "MIT"
+repository = "https://github.com/slydtaz/pc-sentinel"
+readme = "README.md"
+
+[lib]
+name = "pc_sentinel"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pc-sentinel"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31.1", default-features = false, features = ["glow", "default_fonts"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2.12", default-features = false, features = ["tls", "json", "native-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+chrono = { version = "0.4", features = ["serde"] }
+winreg = "0.52"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_Com", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
+sha2 = "0.10"
+base64 = "0.22"
+walkdir = "2"
+regex = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,462 @@
+//! Integracao com o Hydra Launcher: deteccao, snapshot do LevelDB e biblioteca de jogos.
+use crate::core::{paths, proc};
+use regex::bytes::Regex;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use walkdir::WalkDir;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HydraInstall {
+    pub root: PathBuf,
+    pub exe: PathBuf,
+    pub version: String,
+    pub user_data: PathBuf,
+    pub db_dir: PathBuf,
+    pub default_games_dir: PathBuf,
+    pub assets_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HydraGame {
+    pub key: String,
+    pub shop: String,
+    pub object_id: String,
+    pub title: String,
+    pub folder_name: String,
+    pub download_path: String,
+    pub executable_path: Option<PathBuf>,
+    pub installed: bool,
+    pub install_dir: Option<PathBuf>,
+    pub size_bytes: u64,
+    pub exe_candidates: Vec<PathBuf>,
+    pub icon: Option<PathBuf>,
+}
+
+fn strip_quotes_unescape(raw: &str) -> String {
+    let quoted = format!("\"{raw}\"");
+    serde_json::from_str::<String>(&quoted).unwrap_or_else(|_| raw.replace("\\\\", "\\").replace("\\\"", "\""))
+}
+
+static RE_MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"!games!([a-z0-9_]+):([A-Za-z0-9_:\-]+)").unwrap());
+static RE_FOLDER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""folderName":"((?:[^"\\]|\\.)+)""#).unwrap());
+static RE_TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""title"\s*:\s*"((?:[^"\\]|\\.)*)""#).unwrap());
+static RE_EXE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""executablePath"\s*:\s*"((?:[^"\\]|\\.)*)""#).unwrap());
+static RE_DLPATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""downloadPath"\s*:\s*"((?:[^"\\]|\\.)*)""#).unwrap());
+static RE_SIZE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""installedSizeInBytes"\s*:\s*([0-9]+)"#).unwrap());
+static RE_OBJ: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""objectId"\s*:\s*"([^"]*)""#).unwrap());
+static RE_SHOP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""shop"\s*:\s*"([^"]*)""#).unwrap());
+
+pub fn game_size(path: &Path) -> u64 {
+    WalkDir::new(path).follow_links(false).into_iter().filter_map(Result::ok)
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| e.metadata().ok())
+        .map(|m| m.len())
+        .sum()
+}
+
+fn is_excluded_exe(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["unins", "redist", "vcredist", "dxsetup", "dxwebsetup", "oalinst", "physx", "dotnet", "install"].iter().any(|k| n.contains(k))
+}
+
+pub fn exe_candidates(dir: &Path) -> Vec<PathBuf> {
+    let mut root_exes = Vec::new();
+    let mut sub_exes = Vec::new();
+    for entry in WalkDir::new(dir).max_depth(5).follow_links(false).into_iter().filter_map(Result::ok) {
+        if !entry.file_type().is_file() { continue; }
+        let p = entry.path();
+        let is_exe = p.extension().and_then(|s| s.to_str()).map(|s| s.eq_ignore_ascii_case("exe")).unwrap_or(false);
+        if !is_exe { continue; }
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if is_excluded_exe(name) { continue; }
+        if p.parent() == Some(dir) { root_exes.push(p.to_path_buf()); } else { sub_exes.push(p.to_path_buf()); }
+    }
+    root_exes.sort();
+    sub_exes.sort();
+    root_exes.extend(sub_exes);
+    root_exes
+}
+
+pub fn detect() -> Option<HydraInstall> {
+    let program_files = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let mut roots = vec![PathBuf::from(&program_files).join("Hydra")];
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        roots.push(PathBuf::from(&local).join("Programs").join("Hydra"));
+    }
+    let mut found: Option<(PathBuf, PathBuf)> = None;
+    for r in roots {
+        for name in ["Hydra.exe", "hydra.exe"] {
+            let exe = r.join(name);
+            if exe.exists() {
+                found = Some((r.clone(), exe));
+                break;
+            }
+        }
+        if found.is_some() { break; }
+    }
+    let (root, exe) = found?;
+    let appdata = std::env::var("APPDATA").unwrap_or_default();
+    let user_data = PathBuf::from(&appdata).join("hydralauncher");
+    if user_data.as_os_str().is_empty() || !user_data.exists() {
+        return None;
+    }
+    let db_dir = user_data.join("hydra-db");
+    let home = std::env::var("USERPROFILE").unwrap_or_default();
+    let default_games_dir = PathBuf::from(home).join("Downloads").join("hydra games");
+    // versao via PowerShell (readonly); fallback "?"
+    let ver_script = "(Get-Item -LiteralPath $exe).VersionInfo.FileVersion";
+    let version = match proc::run_ps(ver_script, Some(&serde_json::json!({"exe": exe.to_string_lossy()})), 20) {
+        (true, out) => {
+            let t = out.trim().lines().next().unwrap_or("").trim().to_string();
+            if t.is_empty() { "?".into() } else { t }
+        }
+        _ => "?".into(),
+    };
+    Some(HydraInstall {
+        root,
+        exe,
+        version,
+        assets_dir: user_data.join("Assets"),
+        user_data,
+        db_dir,
+        default_games_dir,
+    })
+}
+
+/// Copia o LevelDB para um snapshot no cache (Hydra aberto trava os arquivos originais).
+pub fn snapshot_db(db_dir: &Path, cache_dir: &Path) -> Vec<PathBuf> {
+    let _ = std::fs::create_dir_all(cache_dir);
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(db_dir) else { return out; };
+    for e in rd.flatten() {
+        let p = e.path();
+        if !p.is_file() { continue; }
+        let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
+        if !(ext == "ldb" || ext == "log" || ext == "sst") { continue; }
+        let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let dest = cache_dir.join(&name);
+        let mut ok = false;
+        for _ in 0..3 {
+            if std::fs::copy(&p, &dest).is_ok() {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        if ok {
+            out.push(dest);
+        } else if dest.exists() {
+            // usa snapshot anterior se nao conseguir copiar agora
+            out.push(dest);
+        }
+    }
+    out
+}
+
+pub fn default_games_dirs(hydra: Option<&HydraInstall>, extra: &[String]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(h) = hydra {
+        dirs.push(h.default_games_dir.clone());
+    } else {
+        let home = std::env::var("USERPROFILE").unwrap_or_default();
+        dirs.push(PathBuf::from(home).join("Downloads").join("hydra games"));
+    }
+    for e in extra {
+        let p = PathBuf::from(e);
+        if !p.as_os_str().is_empty() && !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    }
+    dirs
+}
+
+fn folder_under_games(path: &Path, games_dirs: &[PathBuf]) -> Option<PathBuf> {
+    for gd in games_dirs {
+        if let Ok(rel) = path.strip_prefix(gd) {
+            if let Some(first) = rel.components().next() {
+                let cand = gd.join(first.as_os_str());
+                if cand.is_dir() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Interpreta o blob de bytes (LevelDB .ldb/.log) e cruza com o disco.
+pub fn parse_library_blob(bytes: &[u8], games_dirs: &[PathBuf], assets_dir: Option<&Path>, original_size: Option<u64>) -> Vec<HydraGame> {
+    let mut downloads: Vec<(String, String)> = Vec::new(); // (folderName, downloadPath)
+    for c in RE_FOLDER.captures_iter(bytes) {
+        let folder = strip_quotes_unescape(&String::from_utf8_lossy(&c[1]));
+        let start = c.get(0).map(|m| m.start()).unwrap_or(0);
+        let win_start = start.saturating_sub(1500);
+        let win_end = (start + 2500).min(bytes.len());
+        let window = &bytes[win_start..win_end];
+        let dl = RE_DLPATH.captures(window).map(|m| strip_quotes_unescape(&String::from_utf8_lossy(&m[1]))).unwrap_or_default();
+        if !folder.is_empty() {
+            downloads.push((folder, dl));
+        }
+    }
+
+    let mut by_key: HashMap<String, HydraGame> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    for c in RE_MARKER.captures_iter(bytes) {
+        let shop = String::from_utf8_lossy(&c[1]).to_string();
+        let marker_obj = String::from_utf8_lossy(&c[2]).to_string();
+        let start = c.get(0).unwrap().end();
+        let end = (start + 7000).min(bytes.len());
+        let window_bytes = &bytes[start..end];
+        let window = String::from_utf8_lossy(window_bytes);
+        let Some(title_c) = RE_TITLE.captures(window.as_bytes()) else { continue; };
+        let title = strip_quotes_unescape(&String::from_utf8_lossy(&title_c[1]));
+        if title.is_empty() { continue; }
+        let exe_raw = RE_EXE.captures(window.as_bytes()).map(|m| strip_quotes_unescape(&String::from_utf8_lossy(&m[1]))).unwrap_or_default();
+        let object_id = RE_OBJ.captures(window.as_bytes()).map(|m| String::from_utf8_lossy(&m[1]).to_string())
+            .unwrap_or_else(|| marker_obj.rsplit(':').next().unwrap_or(&marker_obj).to_string());
+        let shop = RE_SHOP.captures(window.as_bytes()).map(|m| String::from_utf8_lossy(&m[1]).to_string()).unwrap_or(shop);
+        let size_hint = RE_SIZE.captures(window.as_bytes()).and_then(|m| String::from_utf8_lossy(&m[1]).parse::<u64>().ok()).unwrap_or(0);
+        let exe_path = if exe_raw.is_empty() { None } else { Some(PathBuf::from(&exe_raw)) };
+        let key = format!("{shop}:{object_id}");
+        // ignora registros de assets (que tem titulo de jogo mas sem objectId real de biblioteca? mantemos os que tem executablePath ou size)
+        let valid_record = exe_path.is_some() || size_hint > 0 || RE_OBJ.captures(window.as_bytes()).is_some();
+        if !valid_record {
+            continue;
+        }
+        let mut install_dir: Option<PathBuf> = None;
+        let mut folder_name = String::new();
+        if let Some(ep) = &exe_path {
+            if let Some(folder) = folder_under_games(ep, games_dirs) {
+                install_dir = Some(folder.clone());
+                folder_name = folder.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            }
+        }
+        let game = HydraGame {
+            key: key.clone(),
+            shop,
+            object_id,
+            title,
+            folder_name,
+            download_path: String::new(),
+            executable_path: exe_path.filter(|p| p.exists()),
+            installed: install_dir.is_some() && install_dir.as_ref().map(|d| d.is_dir()).unwrap_or(false),
+            install_dir,
+            size_bytes: size_hint,
+            exe_candidates: Vec::new(),
+            icon: None,
+        };
+        if !by_key.contains_key(&key) {
+            order.push(key.clone());
+        }
+        by_key.insert(key, game);
+    }
+
+    let mut games: Vec<HydraGame> = order.into_iter().filter_map(|k| by_key.remove(&k)).collect();
+    // aplica downloads (folderName/downloadPath) a jogos sem pasta identificada
+    for g in &mut games {
+        if g.executable_path.is_some() || g.installed { continue; }
+        // heuristica: pasta de download cujo nome contenha o titulo normalizado
+        let norm = |s: &str| s.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>();
+        let nt = norm(&g.title);
+        for (folder, dlpath) in &downloads {
+            let nf = norm(folder);
+            if !nt.is_empty() && (nf.contains(&nt) || nt.contains(&nf)) {
+                g.folder_name = folder.clone();
+                g.download_path = dlpath.clone();
+                let base = if dlpath.is_empty() { games_dirs.first().cloned().unwrap_or_default() } else { PathBuf::from(dlpath) };
+                let cand = base.join(folder);
+                if cand.is_dir() {
+                    g.install_dir = Some(cand);
+                    g.installed = true;
+                }
+                break;
+            }
+        }
+    }
+
+    // fallback: pastas no disco que nao viraram jogo
+    for gd in games_dirs {
+        let Ok(rd) = std::fs::read_dir(gd) else { continue; };
+        let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        dirs.sort();
+        for d in dirs {
+            let already = games.iter().any(|g| g.install_dir.as_deref() == Some(d.as_path()));
+            if already { continue; }
+            let folder = d.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            if folder.is_empty() { continue; }
+            games.push(HydraGame {
+                key: format!("folder:{folder}"),
+                shop: "local".into(),
+                object_id: String::new(),
+                title: folder.clone(),
+                folder_name: folder,
+                download_path: gd.to_string_lossy().into_owned(),
+                executable_path: None,
+                installed: true,
+                install_dir: Some(d),
+                size_bytes: 0,
+                exe_candidates: Vec::new(),
+                icon: None,
+            });
+        }
+    }
+
+    // completa dados de disco
+    for g in &mut games {
+        if let Some(dir) = &g.install_dir {
+            g.size_bytes = game_size(dir);
+            g.exe_candidates = exe_candidates(dir);
+            if g.executable_path.is_none() {
+                g.executable_path = g.exe_candidates.first().cloned();
+            }
+        } else if let Some(orig) = original_size {
+            if g.size_bytes == 0 { g.size_bytes = orig; }
+        }
+        if let Some(assets) = assets_dir {
+            let icon = assets.join(format!("{}-{}", g.shop, g.object_id)).join("icon.ico");
+            if icon.exists() { g.icon = Some(icon); }
+        }
+    }
+    games.sort_by(|a, b| b.installed.cmp(&a.installed).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+    games
+}
+
+pub fn read_library_snapshot(files: &[PathBuf], games_dirs: &[PathBuf], assets_dir: Option<&Path>) -> Vec<HydraGame> {
+    // ordena por nome (ldb antes de log) e concatena com separador binario
+    let mut sorted = files.to_vec();
+    sorted.sort();
+    let mut blob: Vec<u8> = Vec::new();
+    for f in sorted {
+        if let Ok(mut b) = std::fs::read(&f) {
+            blob.append(&mut b);
+            blob.extend_from_slice(b"\x00\xff\x00");
+        }
+    }
+    parse_library_blob(&blob, games_dirs, assets_dir, None)
+}
+
+pub fn read_library(hydra: &HydraInstall, cfg: &crate::core::config::Config) -> Vec<HydraGame> {
+    let cache = paths::cache_dir().join("hydra-snapshot");
+    let files = snapshot_db(&hydra.db_dir, &cache);
+    let extra = cfg.get_string_list("hydra_games_dirs");
+    let mut dirs = vec![hydra.default_games_dir.clone()];
+    for e in extra {
+        let p = PathBuf::from(e);
+        if !p.as_os_str().is_empty() && !dirs.contains(&p) { dirs.push(p); }
+    }
+    read_library_snapshot(&files, &dirs, Some(&hydra.assets_dir))
+}
+
+pub fn open_folder(path: &Path) -> Result<(), String> {
+    if !path.exists() { return Err(format!("pasta nao encontrada: {}", path.display())); }
+    std::process::Command::new("explorer.exe").arg(path).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Le a versao instalada do Hydra para a central de atualizacoes.
+pub fn local_version() -> Option<String> {
+    detect().map(|h| h.version)
+}
+
+pub fn version_from_powershell(exe: &Path) -> String {
+    let v = proc::run_ps("(Get-Item -LiteralPath $exe).VersionInfo.FileVersion", Some(&serde_json::json!({"exe": exe.to_string_lossy()})), 20);
+    match v { (true, out) => out.trim().lines().last().unwrap_or("").trim().to_string(), _ => String::new() }
+}
+
+#[allow(dead_code)]
+pub fn json_window(bytes: &[u8], pos: usize, before: usize, after: usize) -> Value {
+    let start = pos.saturating_sub(before);
+    let end = (pos + after).min(bytes.len());
+    serde_json::json!({"bytes": bytes[start..end].len()})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("pcs-hydra-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&p);
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn parse_fragmented_fixture() {
+        let root = tmp("fixture");
+        let games_dir = root.join("hydra games");
+        let g1 = games_dir.join("Game-One-SteamRIP");
+        let g2 = games_dir.join("Game Two");
+        std::fs::create_dir_all(g1.join("Bin")).unwrap();
+        std::fs::create_dir_all(&g2).unwrap();
+        let exe1 = g1.join("Bin").join("one.exe");
+        let exe2 = g2.join("two.exe");
+        std::fs::write(&exe1, b"MZ").unwrap();
+        std::fs::write(&exe2, b"MZ").unwrap();
+        std::fs::write(g1.join("unins000.exe"), b"MZ").unwrap();
+        let j1 = serde_json::json!({"title":"Game One","objectId":"100","shop":"steam","installedSizeInBytes":1234,"executablePath":exe1.to_string_lossy()});
+        let j2 = serde_json::json!({"title":"Game Two","objectId":"200","shop":"steam","installedSizeInBytes":50,"executablePath":exe2.to_string_lossy()});
+        let dl = serde_json::json!({"shop":"steam","objectId":"200","folderName":"Game Two","downloadPath":games_dir.to_string_lossy(),"uri":"https://exemplo"});
+        let mut blob: Vec<u8> = Vec::new();
+        blob.extend_from_slice(b"\x00\x01binario\xff!games!steam:100\x00\x02");
+        blob.extend_from_slice(j1.to_string().as_bytes());
+        blob.extend_from_slice(b"\xff\xfe lixo binario !games!steam:200 xxx");
+        blob.extend_from_slice(j2.to_string().as_bytes());
+        blob.extend_from_slice(b"\x00\x00!downloads!x");
+        blob.extend_from_slice(dl.to_string().as_bytes());
+        blob.extend_from_slice(b"\x00!games!steam:300\x00");
+        let j3 = serde_json::json!({"title":"Game Three","objectId":"300","shop":"steam","executablePath":""});
+        blob.extend_from_slice(j3.to_string().as_bytes());
+        let games = parse_library_blob(&blob, &[games_dir.clone()], None, None);
+        let t1 = games.iter().find(|g| g.title == "Game One").expect("Game One");
+        assert_eq!(t1.object_id, "100");
+        assert_eq!(t1.folder_name, "Game-One-SteamRIP");
+        assert!(t1.installed);
+        assert_eq!(t1.exe_candidates.iter().filter(|p| p.ends_with("one.exe")).count(), 1);
+        assert!(t1.exe_candidates.iter().all(|p| !p.to_string_lossy().to_lowercase().contains("unins")));
+        assert_eq!(t1.size_bytes, 4); // 2 arquivos MZ = 4 bytes
+        let t2 = games.iter().find(|g| g.title == "Game Two").expect("Game Two");
+        assert!(t2.installed);
+        let t3 = games.iter().find(|g| g.title == "Game Three").expect("Game Three");
+        assert!(!t3.installed);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn empty_db_returns_empty_list() {
+        let root = tmp("empty");
+        let games_dir = root.join("vazio");
+        std::fs::create_dir_all(&games_dir).unwrap();
+        let games = parse_library_blob(b"", &[games_dir.clone()], None, None);
+        assert!(games.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn missing_games_dir_marks_not_installed() {
+        let root = tmp("missing");
+        let games_dir = root.join("nao-existe");
+        let j = serde_json::json!({"title":"Fantasma","objectId":"999","shop":"steam","executablePath":"Z:\\nao\\existe\\f.exe"});
+        let mut blob = b"!games!steam:999".to_vec();
+        blob.extend_from_slice(j.to_string().as_bytes());
+        let games = parse_library_blob(&blob, &[games_dir.clone()], None, None);
+        let g = games.iter().find(|g| g.title == "Fantasma").unwrap();
+        assert!(!g.installed);
+        assert!(g.install_dir.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn real_hydra_detect_and_library_readonly() {
+        let Some(h) = detect() else { return; };
+        assert!(h.exe.exists());
+        let cfg = crate::core::config::Config::new(None, Some(std::env::temp_dir().join("pcs-hydra-cfg.json")));
+        let games = read_library(&h, &cfg);
+        if games.is_empty() { return; }
+        assert!(games.iter().any(|g| g.installed), "nenhum jogo instalado detectado");
+        let titles: Vec<String> = games.iter().map(|g| g.title.to_lowercase()).collect();
+        assert!(titles.iter().any(|t| t.contains("ultrakill") || t.contains("undertale") || t.contains("plague")), "titulos: {:?}", &titles[..titles.len().min(8)]);
+    }
+}
