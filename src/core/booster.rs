@@ -1,18 +1,28 @@
 //! Booster real e reversivel: catalogo, deteccao ao vivo, aplicacao com recibo e reversao.
 use crate::core::{paths, proc, safety, windows_tools};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Debug, Clone)]
 pub enum TweakAction {
-    Reg { key: &'static str, name: &'static str, value: Value, kind: &'static str },
-    Service { name: &'static str },
+    Reg {
+        key: &'static str,
+        name: &'static str,
+        value: Value,
+        kind: &'static str,
+    },
+    Service {
+        name: &'static str,
+    },
     TempClean,
     DnsFlush,
     PowerHigh,
     HibernateOff,
     CompactOs,
-    Uwp { pattern: &'static str },
+    Uwp {
+        pattern: &'static str,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -27,46 +37,350 @@ pub struct Tweak {
     pub action: TweakAction,
 }
 
+/// GUID do plano de energia "Alto Desempenho" (SCHEME_MIN).
+const HIGH_PERFORMANCE_GUID: &str = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
+
 pub fn catalog() -> Vec<Tweak> {
     let reg = |id, cat, title, desc, risk, admin, reboot, key, name, value, kind| Tweak {
-        id, category: cat, title, desc, risk, needs_admin: admin, needs_reboot: reboot,
-        action: TweakAction::Reg { key, name, value, kind },
+        id,
+        category: cat,
+        title,
+        desc,
+        risk,
+        needs_admin: admin,
+        needs_reboot: reboot,
+        action: TweakAction::Reg {
+            key,
+            name,
+            value,
+            kind,
+        },
     };
     let svc = |id, title, desc, name| Tweak {
-        id, category: "Serviços", title, desc, risk: "medio", needs_admin: true, needs_reboot: false,
+        id,
+        category: "Serviços",
+        title,
+        desc,
+        risk: "medio",
+        needs_admin: true,
+        needs_reboot: false,
         action: TweakAction::Service { name },
     };
     vec![
-        reg("menu_delay", "Interface", "Menu de contexto instantâneo", "Define MenuShowDelay=0 (abre menus sem atraso).", "baixo", false, false, r"HKCU\Control Panel\Desktop", "MenuShowDelay", json!("0"), "sz"),
-        reg("show_file_ext", "Interface", "Mostrar extensões de arquivo", "Liga a exibição de extensões no Explorador (HideFileExt=0).", "baixo", false, false, r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "HideFileExt", json!(0), "dword"),
-        reg("mouse_accel_off", "Jogos", "Desligar aceleração do mouse", "MouseSpeed=0 (movimento 1:1, útil para mira).", "baixo", false, false, r"HKCU\Control Panel\Mouse", "MouseSpeed", json!("0"), "sz"),
-        reg("game_mode", "Jogos", "Modo Jogo do Windows", "AutoGameModeEnabled=1.", "baixo", false, false, r"HKCU\Software\Microsoft\GameBar", "AutoGameModeEnabled", json!(1), "dword"),
-        reg("game_dvr_off", "Jogos", "Desligar Game DVR", "GameDVR_Enabled=0 (menos overhead de captura).", "baixo", false, false, r"HKCU\System\GameConfigStore", "GameDVR_Enabled", json!(0), "dword"),
-        reg("game_capture_off", "Jogos", "Desligar captura em segundo plano", "AppCaptureEnabled=0.", "baixo", false, false, r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR", "AppCaptureEnabled", json!(0), "dword"),
-        reg("power_throttling_off", "Jogos", "Desligar Power Throttling", "PowerThrottlingOff=1 (menos limitação de CPU em segundo plano).", "baixo", true, false, r"HKLM\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling", "PowerThrottlingOff", json!(1), "dword"),
-        reg("advertising_id_off", "Privacidade", "Desligar ID de publicidade", "AdvertisingInfo\\Enabled=0.", "baixo", false, false, r"HKCU\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo", "Enabled", json!(0), "dword"),
-        reg("feedback_off", "Privacidade", "Desligar solicitações de feedback", "NumberOfSIUFInPeriod=0.", "baixo", false, false, r"HKCU\Software\Microsoft\Siuf\Rules", "NumberOfSIUFInPeriod", json!(0), "dword"),
-        reg("telemetry_policy", "Privacidade", "Telemetria no mínimo (política)", "AllowTelemetry=0 em HKLM\\Policies (aplica em edições compatíveis).", "baixo", true, false, r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection", "AllowTelemetry", json!(0), "dword"),
-        reg("long_paths", "Sistema", "Caminhos longos (>260 caracteres)", "LongPathsEnabled=1.", "baixo", true, true, r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem", "LongPathsEnabled", json!(1), "dword"),
-        reg("taskbar_left", "Interface", "Barra de tarefas à esquerda (Win11)", "TaskbarAl=0; sem efeito no Windows 10.", "baixo", false, false, r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarAl", json!(0), "dword"),
-        svc("svc_diagtrack", "Desligar DiagTrack (telemetria)", "Serviço Connected User Experiences and Telemetry.", "DiagTrack"),
-        svc("svc_sysmain", "Desligar SysMain (Superfetch)", "Reduz uso de disco em HDD/SSD antigos; em SSD pode não ajudar.", "SysMain"),
-        svc("svc_wsearch", "Desligar Windows Search", "Desliga indexação; busca do Explorador fica mais lenta.", "WSearch"),
-        svc("svc_dmwappush", "Desligar dmwappushservice", "Serviço de push WAP (telemetria).", "dmwappushservice"),
-        svc("svc_mapsbroker", "Desligar MapsBroker", "Downloads de mapas offline.", "MapsBroker"),
-        svc("svc_fax", "Desligar Fax", "Serviço de fax (não usado em PCs domésticos).", "Fax"),
-        svc("svc_remote_registry", "Desligar Registro Remoto", "RemoteRegistry (superfície de ataque).", "RemoteRegistry"),
-        svc("svc_retail_demo", "Desligar RetailDemo", "Modo demonstração de loja.", "RetailDemo"),
-        Tweak { id: "power_high", category: "Energia", title: "Plano Alto Desempenho", desc: "Ativa o plano Alto Desempenho; reversível para o plano anterior.", risk: "baixo", needs_admin: true, needs_reboot: false, action: TweakAction::PowerHigh },
-        Tweak { id: "hibernate_off", category: "Energia", title: "Desligar hibernação", desc: "powercfg /h off — libera hiberfil.sys; reversível.", risk: "baixo", needs_admin: true, needs_reboot: false, action: TweakAction::HibernateOff },
-        Tweak { id: "compactos", category: "Sistema", title: "CompactOS", desc: "compact /CompactOS:always — comprime binários do Windows; reversível.", risk: "medio", needs_admin: true, needs_reboot: false, action: TweakAction::CompactOs },
-        Tweak { id: "temp_clean", category: "Limpeza", title: "Limpar temporários do usuário", desc: "Limpa %TEMP%, miniaturas, INetCache, CrashDumps e cache DirectX do usuário.", risk: "baixo", needs_admin: false, needs_reboot: false, action: TweakAction::TempClean },
-        Tweak { id: "dns_flush", category: "Rede", title: "Limpar cache DNS", desc: "ipconfig /flushdns.", risk: "baixo", needs_admin: false, needs_reboot: false, action: TweakAction::DnsFlush },
-        Tweak { id: "uwp_weather", category: "Debloat", title: "Remover Clima (MSN Weather)", desc: "Remove o pacote Microsoft.BingWeather do usuário. Não reversível por recibo.", risk: "medio", needs_admin: false, needs_reboot: false, action: TweakAction::Uwp { pattern: "Microsoft.BingWeather" } },
-        Tweak { id: "uwp_solitaire", category: "Debloat", title: "Remover Solitaire Collection", desc: "Remove Microsoft.MicrosoftSolitaireCollection. Não reversível por recibo.", risk: "medio", needs_admin: false, needs_reboot: false, action: TweakAction::Uwp { pattern: "Microsoft.MicrosoftSolitaireCollection" } },
-        Tweak { id: "uwp_gethelp", category: "Debloat", title: "Remover Get Help", desc: "Remove Microsoft.GetHelp. Não reversível por recibo.", risk: "baixo", needs_admin: false, needs_reboot: false, action: TweakAction::Uwp { pattern: "Microsoft.GetHelp" } },
-        Tweak { id: "uwp_feedback", category: "Debloat", title: "Remover Hub de Feedback", desc: "Remove Microsoft.WindowsFeedbackHub. Não reversível por recibo.", risk: "baixo", needs_admin: false, needs_reboot: false, action: TweakAction::Uwp { pattern: "Microsoft.WindowsFeedbackHub" } },
-        Tweak { id: "uwp_zune_video", category: "Debloat", title: "Remover Filmes e TV", desc: "Remove Microsoft.ZuneVideo. Não reversível por recibo.", risk: "medio", needs_admin: false, needs_reboot: false, action: TweakAction::Uwp { pattern: "Microsoft.ZuneVideo" } },
+        reg(
+            "menu_delay",
+            "Interface",
+            "Menu de contexto instantâneo",
+            "Define MenuShowDelay=0 (abre menus sem atraso).",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Control Panel\Desktop",
+            "MenuShowDelay",
+            json!("0"),
+            "sz",
+        ),
+        reg(
+            "show_file_ext",
+            "Interface",
+            "Mostrar extensões de arquivo",
+            "Liga a exibição de extensões no Explorador (HideFileExt=0).",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+            "HideFileExt",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "mouse_accel_off",
+            "Jogos",
+            "Desligar aceleração do mouse",
+            "MouseSpeed=0 (movimento 1:1, útil para mira).",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Control Panel\Mouse",
+            "MouseSpeed",
+            json!("0"),
+            "sz",
+        ),
+        reg(
+            "game_mode",
+            "Jogos",
+            "Modo Jogo do Windows",
+            "AutoGameModeEnabled=1.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\GameBar",
+            "AutoGameModeEnabled",
+            json!(1),
+            "dword",
+        ),
+        reg(
+            "game_dvr_off",
+            "Jogos",
+            "Desligar Game DVR",
+            "GameDVR_Enabled=0 (menos overhead de captura).",
+            "baixo",
+            false,
+            false,
+            r"HKCU\System\GameConfigStore",
+            "GameDVR_Enabled",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "game_capture_off",
+            "Jogos",
+            "Desligar captura em segundo plano",
+            "AppCaptureEnabled=0.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR",
+            "AppCaptureEnabled",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "power_throttling_off",
+            "Jogos",
+            "Desligar Power Throttling",
+            "PowerThrottlingOff=1 (menos limitação de CPU em segundo plano).",
+            "baixo",
+            true,
+            false,
+            r"HKLM\SYSTEM\CurrentControlSet\Control\Power\PowerThrottling",
+            "PowerThrottlingOff",
+            json!(1),
+            "dword",
+        ),
+        reg(
+            "advertising_id_off",
+            "Privacidade",
+            "Desligar ID de publicidade",
+            "AdvertisingInfo\\Enabled=0.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo",
+            "Enabled",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "feedback_off",
+            "Privacidade",
+            "Desligar solicitações de feedback",
+            "NumberOfSIUFInPeriod=0.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Siuf\Rules",
+            "NumberOfSIUFInPeriod",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "telemetry_policy",
+            "Privacidade",
+            "Telemetria no mínimo (política)",
+            "AllowTelemetry=0 em HKLM\\Policies (aplica em edições compatíveis).",
+            "baixo",
+            true,
+            false,
+            r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection",
+            "AllowTelemetry",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "long_paths",
+            "Sistema",
+            "Caminhos longos (>260 caracteres)",
+            "LongPathsEnabled=1.",
+            "baixo",
+            true,
+            true,
+            r"HKLM\SYSTEM\CurrentControlSet\Control\FileSystem",
+            "LongPathsEnabled",
+            json!(1),
+            "dword",
+        ),
+        reg(
+            "taskbar_left",
+            "Interface",
+            "Barra de tarefas à esquerda (Win11)",
+            "TaskbarAl=0; sem efeito no Windows 10.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+            "TaskbarAl",
+            json!(0),
+            "dword",
+        ),
+        svc(
+            "svc_diagtrack",
+            "Desligar DiagTrack (telemetria)",
+            "Serviço Connected User Experiences and Telemetry.",
+            "DiagTrack",
+        ),
+        svc(
+            "svc_sysmain",
+            "Desligar SysMain (Superfetch)",
+            "Reduz uso de disco em HDD/SSD antigos; em SSD pode não ajudar.",
+            "SysMain",
+        ),
+        svc(
+            "svc_wsearch",
+            "Desligar Windows Search",
+            "Desliga indexação; busca do Explorador fica mais lenta.",
+            "WSearch",
+        ),
+        svc(
+            "svc_dmwappush",
+            "Desligar dmwappushservice",
+            "Serviço de push WAP (telemetria).",
+            "dmwappushservice",
+        ),
+        svc(
+            "svc_mapsbroker",
+            "Desligar MapsBroker",
+            "Downloads de mapas offline.",
+            "MapsBroker",
+        ),
+        svc(
+            "svc_fax",
+            "Desligar Fax",
+            "Serviço de fax (não usado em PCs domésticos).",
+            "Fax",
+        ),
+        svc(
+            "svc_remote_registry",
+            "Desligar Registro Remoto",
+            "RemoteRegistry (superfície de ataque).",
+            "RemoteRegistry",
+        ),
+        svc(
+            "svc_retail_demo",
+            "Desligar RetailDemo",
+            "Modo demonstração de loja.",
+            "RetailDemo",
+        ),
+        Tweak {
+            id: "power_high",
+            category: "Energia",
+            title: "Plano Alto Desempenho",
+            desc: "Ativa o plano Alto Desempenho; reversível para o plano anterior.",
+            risk: "baixo",
+            needs_admin: true,
+            needs_reboot: false,
+            action: TweakAction::PowerHigh,
+        },
+        Tweak {
+            id: "hibernate_off",
+            category: "Energia",
+            title: "Desligar hibernação",
+            desc: "powercfg /h off — libera hiberfil.sys; reversível.",
+            risk: "baixo",
+            needs_admin: true,
+            needs_reboot: false,
+            action: TweakAction::HibernateOff,
+        },
+        Tweak {
+            id: "compactos",
+            category: "Sistema",
+            title: "CompactOS",
+            desc: "compact /CompactOS:always — comprime binários do Windows; reversível.",
+            risk: "medio",
+            needs_admin: true,
+            needs_reboot: false,
+            action: TweakAction::CompactOs,
+        },
+        Tweak {
+            id: "temp_clean",
+            category: "Limpeza",
+            title: "Limpar temporários do usuário",
+            desc: "Limpa %TEMP%, miniaturas, INetCache, CrashDumps e cache DirectX do usuário.",
+            risk: "baixo",
+            needs_admin: false,
+            needs_reboot: false,
+            action: TweakAction::TempClean,
+        },
+        Tweak {
+            id: "dns_flush",
+            category: "Rede",
+            title: "Limpar cache DNS",
+            desc: "ipconfig /flushdns.",
+            risk: "baixo",
+            needs_admin: false,
+            needs_reboot: false,
+            action: TweakAction::DnsFlush,
+        },
+        Tweak {
+            id: "uwp_weather",
+            category: "Debloat",
+            title: "Remover Clima (MSN Weather)",
+            desc: "Remove o pacote Microsoft.BingWeather do usuário. Não reversível por recibo.",
+            risk: "medio",
+            needs_admin: false,
+            needs_reboot: false,
+            action: TweakAction::Uwp {
+                pattern: "Microsoft.BingWeather",
+            },
+        },
+        Tweak {
+            id: "uwp_solitaire",
+            category: "Debloat",
+            title: "Remover Solitaire Collection",
+            desc: "Remove Microsoft.MicrosoftSolitaireCollection. Não reversível por recibo.",
+            risk: "medio",
+            needs_admin: false,
+            needs_reboot: false,
+            action: TweakAction::Uwp {
+                pattern: "Microsoft.MicrosoftSolitaireCollection",
+            },
+        },
+        Tweak {
+            id: "uwp_gethelp",
+            category: "Debloat",
+            title: "Remover Get Help",
+            desc: "Remove Microsoft.GetHelp. Não reversível por recibo.",
+            risk: "baixo",
+            needs_admin: false,
+            needs_reboot: false,
+            action: TweakAction::Uwp {
+                pattern: "Microsoft.GetHelp",
+            },
+        },
+        Tweak {
+            id: "uwp_feedback",
+            category: "Debloat",
+            title: "Remover Hub de Feedback",
+            desc: "Remove Microsoft.WindowsFeedbackHub. Não reversível por recibo.",
+            risk: "baixo",
+            needs_admin: false,
+            needs_reboot: false,
+            action: TweakAction::Uwp {
+                pattern: "Microsoft.WindowsFeedbackHub",
+            },
+        },
+        Tweak {
+            id: "uwp_zune_video",
+            category: "Debloat",
+            title: "Remover Filmes e TV",
+            desc: "Remove Microsoft.ZuneVideo. Não reversível por recibo.",
+            risk: "medio",
+            needs_admin: false,
+            needs_reboot: false,
+            action: TweakAction::Uwp {
+                pattern: "Microsoft.ZuneVideo",
+            },
+        },
     ]
 }
 
@@ -78,24 +392,224 @@ fn ps_quote(s: &str) -> String {
     s.replace('\'', "''")
 }
 
+/// Normaliza a saida de um programa para comparacao textual.
+/// Programas do Windows escrevem em codepage OEM: os acentos chegam como U+FFFD depois da
+/// conversao para UTF-8. Trocar por '?' mantem o desenho do texto (1 caractere por byte).
+fn normalize_output(text: &str) -> String {
+    text.to_lowercase().replace('\u{FFFD}', "?")
+}
+
+// ------------------------- Servicos -------------------------
+
+/// Estado real de um servico (via CIM: nomes de enum em ingles, independem do idioma do Windows).
+#[derive(Debug, Clone)]
+pub struct ServiceInfo {
+    /// `Auto` | `Manual` | `Disabled` (Win32_Service.StartMode)
+    pub start: String,
+    /// Inicio delayed (so faz sentido com `Auto`).
+    pub delayed: bool,
+    /// `Running` | `Stopped` | ... (Win32_Service.State)
+    pub status: String,
+}
+
+pub fn service_info(name: &str) -> Result<ServiceInfo, String> {
+    let filter = format!("Name='{}'", name.replace('\'', "''"));
+    let script = "$s = Get-CimInstance -ClassName Win32_Service -Filter $filter -ErrorAction Stop; if (-not $s) { throw 'servico nao encontrado' }; @{ start = [string]$s.StartMode; delayed = [bool]$s.DelayedAutoStart; status = [string]$s.State }";
+    let v = proc::run_ps_json(script, Some(&json!({ "filter": filter })), 45)?;
+    Ok(ServiceInfo {
+        start: v["start"].as_str().unwrap_or("").to_string(),
+        delayed: v["delayed"].as_bool().unwrap_or(false),
+        status: v["status"].as_str().unwrap_or("").to_string(),
+    })
+}
+
+/// Estado do servico (tipo de inicio + situacao). Leitura rapida via Get-Service.
 pub fn service_state(name: &str) -> Result<(String, String), String> {
     let script = "$s = Get-Service -Name $name -ErrorAction Stop; @{ start = [string]$s.StartType; status = [string]$s.Status }";
     let v = proc::run_ps_json(script, Some(&json!({"name": name})), 30)?;
-    Ok((v["start"].as_str().unwrap_or("").to_string(), v["status"].as_str().unwrap_or("").to_string()))
+    Ok((
+        v["start"].as_str().unwrap_or("").to_string(),
+        v["status"].as_str().unwrap_or("").to_string(),
+    ))
+}
+
+/// Codigo canonico do tipo de inicio (usado no recibo e no `sc config start=`).
+fn service_start_code(start: &str, delayed: bool) -> &'static str {
+    match start.trim().to_ascii_lowercase().as_str() {
+        "auto" | "automatic" => {
+            if delayed {
+                "delayed-auto"
+            } else {
+                "auto"
+            }
+        }
+        "automaticdelayedstart" | "delayed-auto" | "delayedauto" => "delayed-auto",
+        "manual" | "demand" => "demand",
+        "disabled" => "disabled",
+        "boot" => "boot",
+        "system" => "system",
+        _ => {
+            if delayed {
+                "delayed-auto"
+            } else {
+                "demand"
+            }
+        }
+    }
+}
+
+// ------------------------- Energia -------------------------
+
+/// Extrai o GUID do plano ativo da saida do `powercfg /getactivescheme` (texto localizado, GUID nao).
+fn parse_active_scheme_guid(text: &str) -> Option<String> {
+    let re = regex::Regex::new(
+        r"(?i)\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b",
+    )
+    .ok()?;
+    re.captures(text)
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_ascii_lowercase())
+}
+
+/// Extrai todos os GUIDs de planos da saida do `powercfg /list`.
+fn parse_scheme_guids(text: &str) -> Vec<String> {
+    let Ok(re) = regex::Regex::new(
+        r"(?i)\b([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b",
+    ) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for c in re.captures_iter(text) {
+        if let Some(g) = c.get(1) {
+            out.push(g.as_str().to_ascii_lowercase());
+        }
+    }
+    out
 }
 
 fn active_power_plan() -> Option<String> {
-    let out = proc::run_command("powercfg.exe", &["/getactivescheme".into()], None, &[], Some(std::time::Duration::from_secs(20)));
-    let re = regex::Regex::new(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}").ok()?;
-    re.find(&out.stdout).map(|m| m.as_str().to_string())
+    let r = proc::run_command(
+        &proc::system32_exe("powercfg.exe"),
+        &["/getactivescheme".into()],
+        None,
+        &[],
+        Some(Duration::from_secs(20)),
+    );
+    if !r.ok() {
+        return None;
+    }
+    parse_active_scheme_guid(&r.stdout)
 }
+
+/// Lista os planos de energia disponiveis no sistema.
+fn listed_power_plans() -> Vec<String> {
+    let r = proc::run_command(
+        &proc::system32_exe("powercfg.exe"),
+        &["/list".into()],
+        None,
+        &[],
+        Some(Duration::from_secs(20)),
+    );
+    if !r.ok() {
+        return Vec::new();
+    }
+    parse_scheme_guids(&r.stdout)
+}
+
+// ------------------------- CompactOS -------------------------
+
+/// Interpreta a saida do `compact /CompactOS:query`.
+///
+/// Textos conhecidos (pt-BR e en-US). O negativo e testado primeiro porque o texto positivo
+/// ("... esta no estado Compacto") e substring do negativo ("... nao esta no estado Compacto").
+/// O codigo de saida observado neste Windows e 102 quando o sistema NAO esta compacto.
+pub fn parse_compact_state(text: &str, code: i32) -> Option<bool> {
+    let low = normalize_output(text);
+    if low.contains("is not in compact mode")
+        || low.contains("não está no estado compacto")
+        || low.contains("n?o est? no estado compacto")
+    {
+        return Some(false);
+    }
+    if low.contains("is in compact mode")
+        || low.contains("está no estado compacto")
+        || low.contains("est? no estado compacto")
+    {
+        return Some(true);
+    }
+    match code {
+        102 => Some(false),
+        0 => Some(true),
+        _ => None,
+    }
+}
+
+/// Estado do CompactOS: `Some(true)` = compacto, `Some(false)` = nao compacto.
+pub fn compact_os_state() -> Option<bool> {
+    let r = proc::run_command(
+        &proc::system32_exe("compact.exe"),
+        &["/CompactOS:query".into()],
+        None,
+        &[],
+        Some(Duration::from_secs(20)),
+    );
+    if r.code == -1 && r.stdout.trim().is_empty() {
+        return None;
+    }
+    parse_compact_state(&r.stdout, r.code)
+}
+
+// ------------------------- Hibernacao -------------------------
+
+/// Caminho do hiberfil.sys no volume do sistema (sem hardcode de "C:").
+fn hiberfil_path() -> Option<PathBuf> {
+    let drive = std::env::var("SystemDrive").ok()?;
+    let drive = drive.trim().trim_end_matches('\\');
+    if drive.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(format!("{}\\", drive)).join("hiberfil.sys"))
+}
+
+/// Estado da hibernacao: `Some(true)` = habilitada, `Some(false)` = desabilitada.
+pub fn hibernate_enabled() -> Option<bool> {
+    if let Some(p) = hiberfil_path() {
+        // `powercfg /h off` apaga o hiberfil.sys: arquivo ausente = hibernacao desligada.
+        return Some(p.exists());
+    }
+    hibernate_from_powercfg()
+}
+
+/// Fallback: procura "Hiberna" na saida do `powercfg /a` (independe de idioma).
+fn hibernate_from_powercfg() -> Option<bool> {
+    let r = proc::run_command(
+        &proc::system32_exe("powercfg.exe"),
+        &["/a".into()],
+        None,
+        &[],
+        Some(Duration::from_secs(20)),
+    );
+    if !r.ok() {
+        return None;
+    }
+    let low = normalize_output(&r.stdout);
+    Some(low.contains("hiberna"))
+}
+
+// ------------------------- Estado ao vivo -------------------------
 
 /// Estado atual do tweak (ao vivo).
 pub fn detect(t: &Tweak) -> String {
     match &t.action {
-        TweakAction::Reg { key, name, value, .. } => match safety::reg_read(key, name) {
+        TweakAction::Reg {
+            key, name, value, ..
+        } => match safety::reg_read(key, name) {
             Ok(Some(cur)) => {
-                if cur["value"] == *value { "Aplicado".into() } else { format!("Não aplicado (atual: {})", cur["value"]) }
+                if cur["value"] == *value {
+                    "Aplicado".into()
+                } else {
+                    format!("Não aplicado (atual: {})", cur["value"])
+                }
             }
             Ok(None) => "Não aplicado".into(),
             Err(e) => format!("Erro: {e}"),
@@ -107,25 +621,32 @@ pub fn detect(t: &Tweak) -> String {
         TweakAction::TempClean => "Sob demanda".into(),
         TweakAction::DnsFlush => "Sob demanda".into(),
         TweakAction::PowerHigh => match active_power_plan() {
-            Some(g) if g.eq_ignore_ascii_case("8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c") => "Alto Desempenho ativo".into(),
+            Some(g) if g.eq_ignore_ascii_case(HIGH_PERFORMANCE_GUID) => {
+                "Alto Desempenho ativo".into()
+            }
             Some(g) => format!("Outro plano ativo ({})", &g[..8.min(g.len())]),
             None => "Desconhecido".into(),
         },
-        TweakAction::HibernateOff => {
-            let p = std::path::Path::new(r"C:\hiberfil.sys");
-            if p.exists() { "Hibernação ativa".into() } else { "Hibernação desligada".into() }
-        }
-        TweakAction::CompactOs => {
-            let r = proc::run_command("compact.exe", &["/CompactOS:query".into()], None, &[], Some(std::time::Duration::from_secs(20)));
-            let low = r.stdout.to_lowercase();
-            if low.contains("is not in compact") { "Não aplicado".into() }
-            else if low.contains("is in compact") { "Aplicado".into() }
-            else { "Desconhecido".into() }
-        }
+        TweakAction::HibernateOff => match hibernate_enabled() {
+            Some(true) => "Hibernação ativa".into(),
+            Some(false) => "Hibernação desligada".into(),
+            None => "Desconhecido".into(),
+        },
+        TweakAction::CompactOs => match compact_os_state() {
+            Some(true) => "Aplicado".into(),
+            Some(false) => "Não aplicado".into(),
+            None => "Desconhecido".into(),
+        },
         TweakAction::Uwp { pattern } => {
             let script = format!("$p = @(Get-AppxPackage -Name '{}' -ErrorAction SilentlyContinue); @{{ installed = ($p.Count -gt 0) }}", ps_quote(pattern));
             match proc::run_ps_json(&script, None, 30) {
-                Ok(v) => if v["installed"].as_bool().unwrap_or(false) { "Instalado".into() } else { "Não instalado".into() },
+                Ok(v) => {
+                    if v["installed"].as_bool().unwrap_or(false) {
+                        "Instalado".into()
+                    } else {
+                        "Não instalado".into()
+                    }
+                }
                 Err(e) => format!("Erro: {e}"),
             }
         }
@@ -134,21 +655,47 @@ pub fn detect(t: &Tweak) -> String {
 
 fn apply_inner(t: &Tweak, receipt: &str, base: &Path) -> Result<(), String> {
     match &t.action {
-        TweakAction::Reg { key, name, value, kind } => {
-            safety::apply_reg_set(base, receipt, key, name, value, kind)
-        }
+        TweakAction::Reg {
+            key,
+            name,
+            value,
+            kind,
+        } => safety::apply_reg_set(base, receipt, key, name, value, kind),
         TweakAction::Service { name } => {
             if !proc::is_admin() {
                 return Err("requer administrador".into());
             }
-            let (prev, _status) = service_state(name)?;
-            safety::journal_record_in(base, receipt, json!({"action": "service_start", "name": name, "prev": prev}))?;
+            // Estado real ANTES de alterar (tipo de inicio, delayed e Running/Stopped).
+            let info = service_info(name)?;
+            let prev_code = service_start_code(&info.start, info.delayed);
+            let was_running = info.status.eq_ignore_ascii_case("Running");
             let script = "Set-Service -Name $name -StartupType Disabled -ErrorAction Stop; Stop-Service -Name $name -Force -ErrorAction SilentlyContinue; 'ok'";
             let (ok, out) = proc::run_ps(script, Some(&json!({"name": name})), 60);
-            if ok { Ok(()) } else { Err(out.chars().take(300).collect()) }
+            if !ok {
+                return Err(out.chars().take(300).collect());
+            }
+            // A reversao e gravada depois da aplicacao: restaura tipo + reinicia se estava rodando.
+            safety::journal_record_in(
+                base,
+                receipt,
+                json!({
+                    "action": "service_restore", "name": name,
+                    "prev": prev_code, "was_running": was_running, "prev_status": info.status,
+                }),
+            )?;
+            Ok(())
         }
         TweakAction::TempClean => {
-            let ids: Vec<String> = ["user_temp", "thumbcache", "inet_cache", "crash_dumps", "dx_cache"].iter().map(|s| s.to_string()).collect();
+            let ids: Vec<String> = [
+                "user_temp",
+                "thumbcache",
+                "inet_cache",
+                "crash_dumps",
+                "dx_cache",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
             let r = windows_tools::clean_temp(&ids, false);
             if r.failed > 0 && r.deleted == 0 {
                 Err(format!("nao foi possivel apagar {} arquivo(s)", r.failed))
@@ -158,29 +705,120 @@ fn apply_inner(t: &Tweak, receipt: &str, base: &Path) -> Result<(), String> {
         }
         TweakAction::DnsFlush => windows_tools::dns_flush().map(|_| ()),
         TweakAction::PowerHigh => {
-            if !proc::is_admin() { return Err("requer administrador".into()); }
-            if let Some(prev) = active_power_plan() {
-                safety::journal_record_in(base, receipt, json!({"action": "cmd", "args": ["powercfg.exe", "/setactive", prev]}))?;
+            if !proc::is_admin() {
+                return Err("requer administrador".into());
             }
-            let r = proc::run_command("powercfg.exe", &["/setactive".into(), "SCHEME_MIN".into()], None, &[], Some(std::time::Duration::from_secs(20)));
-            if r.ok() { Ok(()) } else { Err(r.stderr.chars().take(300).collect()) }
+            // Sem o plano atual nao ha reversao: nao aplica nada.
+            let Some(prev) = active_power_plan() else {
+                return Err("não foi possível identificar o plano de energia atual (powercfg /getactivescheme falhou); nada foi alterado".into());
+            };
+            if prev.eq_ignore_ascii_case(HIGH_PERFORMANCE_GUID) {
+                // Ja esta no Alto Desempenho: nada muda e nada precisa ser revertido.
+                return Ok(());
+            }
+            if !listed_power_plans()
+                .iter()
+                .any(|g| g.eq_ignore_ascii_case(HIGH_PERFORMANCE_GUID))
+            {
+                return Err(format!(
+                    "plano 'Alto Desempenho' (GUID {HIGH_PERFORMANCE_GUID}) não está disponível neste sistema; nada foi alterado"
+                ));
+            }
+            let r = proc::run_command(
+                &proc::system32_exe("powercfg.exe"),
+                &["/setactive".into(), HIGH_PERFORMANCE_GUID.to_string()],
+                None,
+                &[],
+                Some(Duration::from_secs(30)),
+            );
+            if !r.ok() {
+                return Err(format!("powercfg /setactive falhou: {}", r.stderr.trim()));
+            }
+            safety::journal_record_in(
+                base,
+                receipt,
+                json!({
+                    "action": "cmd", "args": ["powercfg.exe", "/setactive", prev], "timeout_secs": 60,
+                }),
+            )?;
+            Ok(())
         }
         TweakAction::HibernateOff => {
-            if !proc::is_admin() { return Err("requer administrador".into()); }
-            safety::journal_record_in(base, receipt, json!({"action": "cmd", "args": ["powercfg.exe", "/h", "on"]}))?;
-            let r = proc::run_command("powercfg.exe", &["/h".into(), "off".into()], None, &[], Some(std::time::Duration::from_secs(30)));
-            if r.ok() { Ok(()) } else { Err(r.stderr.chars().take(300).collect()) }
+            if !proc::is_admin() {
+                return Err("requer administrador".into());
+            }
+            let Some(prev_on) = hibernate_enabled() else {
+                return Err(
+                    "não foi possível detectar o estado da hibernação; nada foi alterado".into(),
+                );
+            };
+            if !prev_on {
+                // Ja estava desligada: reverter LIGARIA a hibernacao. Nada a reverter.
+                return Ok(());
+            }
+            let r = proc::run_command(
+                &proc::system32_exe("powercfg.exe"),
+                &["/h".into(), "off".into()],
+                None,
+                &[],
+                Some(Duration::from_secs(120)),
+            );
+            if !r.ok() {
+                return Err(format!("powercfg /h off falhou: {}", r.stderr.trim()));
+            }
+            safety::journal_record_in(
+                base,
+                receipt,
+                json!({
+                    "action": "cmd", "args": ["powercfg.exe", "/h", "on"], "timeout_secs": 120, "prev": "on",
+                }),
+            )?;
+            Ok(())
         }
         TweakAction::CompactOs => {
-            if !proc::is_admin() { return Err("requer administrador".into()); }
-            safety::journal_record_in(base, receipt, json!({"action": "cmd", "args": ["compact.exe", "/CompactOS:never"]}))?;
-            let r = proc::run_command("compact.exe", &["/CompactOS:always".into()], None, &[], Some(std::time::Duration::from_secs(120)));
-            if r.ok() { Ok(()) } else { Err(r.stderr.chars().take(300).collect()) }
+            if !proc::is_admin() {
+                return Err("requer administrador".into());
+            }
+            let Some(prev_compact) = compact_os_state() else {
+                return Err(
+                    "não foi possível detectar o estado do CompactOS; nada foi alterado".into(),
+                );
+            };
+            if prev_compact {
+                // Ja estava compacto: reverter forçaria "never". Nada a reverter.
+                return Ok(());
+            }
+            let r = proc::run_command(
+                &proc::system32_exe("compact.exe"),
+                &["/CompactOS:always".into()],
+                None,
+                &[],
+                Some(Duration::from_secs(600)),
+            );
+            if !r.ok() {
+                return Err(format!(
+                    "compact /CompactOS:always falhou: {}",
+                    r.stderr.trim()
+                ));
+            }
+            safety::journal_record_in(
+                base,
+                receipt,
+                json!({
+                    "action": "cmd", "args": ["compact.exe", "/CompactOS:never"], "timeout_secs": 600, "prev": "never",
+                }),
+            )?;
+            Ok(())
         }
         TweakAction::Uwp { pattern } => {
             let script = format!("Get-AppxPackage -Name '{}' -ErrorAction Stop | Remove-AppxPackage -ErrorAction Stop; 'ok'", ps_quote(pattern));
             let (ok, out) = proc::run_ps(&script, None, 120);
-            if ok { Ok(()) } else { Err(out.chars().take(300).collect()) }
+            if !ok {
+                return Err(out.chars().take(300).collect());
+            }
+            // Remocao de pacote UWP nao tem reversao por recibo.
+            safety::journal_mark_irreversible_in(base, receipt)?;
+            Ok(())
         }
     }
 }
@@ -190,7 +828,9 @@ pub fn apply_tweak_in(t: &Tweak, base: &Path) -> Result<String, String> {
     if t.needs_admin && !proc::is_admin() {
         // registros HKCU nao precisam de admin; HKLM precisam
         if let TweakAction::Reg { key, .. } = &t.action {
-            if !key.to_uppercase().starts_with("HKCU") && !key.to_uppercase().starts_with("HKEY_CURRENT_USER") {
+            if !key.to_uppercase().starts_with("HKCU")
+                && !key.to_uppercase().starts_with("HKEY_CURRENT_USER")
+            {
                 return Err("requer administrador".into());
             }
         } else if !matches!(t.action, TweakAction::Uwp { .. }) {
@@ -272,18 +912,31 @@ mod tests {
     fn registry_tweak_apply_and_revert_in_test_hive() {
         let base = std::env::temp_dir().join(format!("pcs-booster-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let key = r"HKCU\Software\PCSentinelTest\Booster";
+        // Chave unica por processo: evita colisao com outras execucoes de teste em paralelo.
+        let subkey = format!(r"Software\PCSentinelTest\B{}", std::process::id());
+        let key_path = format!(r"HKCU\{subkey}");
+        let key: &'static str = Box::leak(key_path.clone().into_boxed_str());
         let t = Tweak {
-            id: "_test_hive", category: "Teste", title: "Tweak de teste", desc: "Somente hive de teste", risk: "baixo",
-            needs_admin: false, needs_reboot: false,
-            action: TweakAction::Reg { key, name: "Flag", value: json!(1), kind: "dword" },
+            id: "_test_hive",
+            category: "Teste",
+            title: "Tweak de teste",
+            desc: "Somente hive de teste",
+            risk: "baixo",
+            needs_admin: false,
+            needs_reboot: false,
+            action: TweakAction::Reg {
+                key,
+                name: "Flag",
+                value: json!(1),
+                kind: "dword",
+            },
         };
         let rid = apply_tweak_in(&t, &base).unwrap();
         assert_eq!(safety::reg_read(key, "Flag").unwrap().unwrap()["value"], 1);
         assert_eq!(detect(&t), "Aplicado");
         revert_tweak_in(&base, &rid).unwrap();
         assert!(safety::reg_read(key, "Flag").unwrap().is_none());
-        let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(r"Software\PCSentinelTest\Booster");
+        let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(&subkey);
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -293,8 +946,124 @@ mod tests {
         if h.get("error").is_some() {
             return;
         }
-        for k in ["ram_total_mb", "ram_free_mb", "disk_free_gb", "startup_count", "defender_on", "pending_reboot", "uptime_seconds"] {
+        for k in [
+            "ram_total_mb",
+            "ram_free_mb",
+            "disk_free_gb",
+            "startup_count",
+            "defender_on",
+            "pending_reboot",
+            "uptime_seconds",
+        ] {
             assert!(h.get(k).is_some(), "faltou chave {k} em {h}");
         }
+    }
+
+    // ------------------- parsers (saidas simuladas pt-BR / en-US) -------------------
+
+    #[test]
+    fn parse_compact_state_reads_pt_br_and_en_us() {
+        // pt-BR (texto puro, UTF-8)
+        assert_eq!(
+            parse_compact_state("O sistema não está no estado Compacto porque o Windows determinou que isso não é benéfico para o sistema.", 102),
+            Some(false)
+        );
+        assert_eq!(
+            parse_compact_state("O sistema está no estado Compacto.", 0),
+            Some(true)
+        );
+        // pt-BR com acentos perdidos na conversao (console em codepage OEM)
+        assert_eq!(
+            parse_compact_state(
+                "O sistema n?o est? no estado Compacto porque o Windows determinado...",
+                102
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            parse_compact_state("O sistema est? no estado Compacto.", 0),
+            Some(true)
+        );
+        // en-US
+        assert_eq!(
+            parse_compact_state("The system is not in compact mode.", 1),
+            Some(false)
+        );
+        assert_eq!(
+            parse_compact_state("The system is in compact mode.", 0),
+            Some(true)
+        );
+        // Desconhecido
+        assert_eq!(parse_compact_state("", -1), None);
+    }
+
+    #[test]
+    fn parse_active_scheme_guid_reads_pt_br_and_en_us() {
+        let pt = "GUID do Esquema de Energia: 692d8a11-2f9c-4d89-97d8-abd87a201aa9  (Bitsum Highest Performance)";
+        let en = "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)";
+        assert_eq!(
+            parse_active_scheme_guid(pt).as_deref(),
+            Some("692d8a11-2f9c-4d89-97d8-abd87a201aa9")
+        );
+        assert_eq!(
+            parse_active_scheme_guid(en).as_deref(),
+            Some("381b4222-f694-41f0-9685-ff5bb260df2e")
+        );
+        assert_eq!(parse_active_scheme_guid("sem guid aqui"), None);
+    }
+
+    #[test]
+    fn parse_scheme_guids_lists_all_plans() {
+        let out = "Esquemas de energia disponiveis:\n    381b4222-f694-41f0-9685-ff5bb260df2e  (Equilibrado)\n    8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c  (Alto Desempenho)\n";
+        let guids = parse_scheme_guids(out);
+        assert!(guids.contains(&"8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c".to_string()));
+        assert!(guids.contains(&"381b4222-f694-41f0-9685-ff5bb260df2e".to_string()));
+    }
+
+    #[test]
+    fn service_start_code_keeps_delayed_start() {
+        assert_eq!(service_start_code("Auto", false), "auto");
+        assert_eq!(service_start_code("Auto", true), "delayed-auto");
+        assert_eq!(
+            service_start_code("AutomaticDelayedStart", false),
+            "delayed-auto"
+        );
+        assert_eq!(service_start_code("Manual", false), "demand");
+        assert_eq!(service_start_code("Disabled", false), "disabled");
+    }
+
+    #[test]
+    fn hiberfil_path_uses_system_drive() {
+        let p = hiberfil_path();
+        if let Some(p) = p {
+            let s = p.to_string_lossy().to_string();
+            assert!(
+                s.to_lowercase().ends_with("hiberfil.sys"),
+                "caminho inesperado: {s}"
+            );
+            assert!(
+                !s.starts_with("C:\\")
+                    || std::env::var("SystemDrive")
+                        .unwrap_or_else(|_| "C:".to_string())
+                        .eq_ignore_ascii_case("C:")
+            );
+        }
+    }
+
+    #[test]
+    fn uwp_receipt_is_marked_irreversible() {
+        let base = std::env::temp_dir().join(format!("pcs-booster-uwp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let rid = safety::journal_begin_in(&base, "uwp_teste", "Teste UWP").unwrap();
+        safety::journal_mark_irreversible_in(&base, &rid).unwrap();
+        let r = safety::list_receipts_in(&base);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].irreversible);
+        // Sem acoes, o revert informa que nao e reversivel.
+        safety::journal_finish_in(&base, &rid, "aplicado").unwrap();
+        let res = safety::revert_in(&base, &rid);
+        assert!(res.is_err());
+        assert!(res.unwrap_err().contains("nao e reversivel"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

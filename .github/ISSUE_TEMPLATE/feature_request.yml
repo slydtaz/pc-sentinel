@@ -1,0 +1,78 @@
+name: Sugestão de recurso
+description: Proponha uma melhoria para o PC Sentinel.
+title: "[FEATURE] "
+labels:
+  - enhancement
+  - triagem
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideias são bem-vindas. Descreva o **problema** antes da solução: isso evita
+        funcionalidades que não resolvem nada.
+
+        O escopo do projeto está em `CONTRIBUTING.md` — em resumo, o PC Sentinel é um
+        cockpit **local** de administração do Windows, sem serviço pago e sem burla de DRM.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área
+      options:
+        - TronScript
+        - Ferramentas do Windows
+        - Booster (tweaks e reversão)
+        - Verificação de jogos
+        - Central de atualizações
+        - Interface / usabilidade
+        - Documentação
+        - Outro
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Qual problema isso resolve?
+      description: Situação concreta do seu dia a dia. Evite "seria legal ter".
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposta
+      description: Como você imagina que funcione. Pode ser um rascunho de interface ou de
+        linha de comando.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativas que você já usou
+      description: Opcional. Ferramenta equivalente, script em PowerShell, ou workaround.
+    validations:
+      required: false
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impacto e riscos
+      description: |
+        O que essa mudança afeta: reversibilidade por recibo, confirmação de ação destrutiva,
+        tráfego de rede, uso de DPAPI, compatibilidade com Windows 10/11.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmações
+      options:
+        - label: A proposta não depende de serviço pago, assinatura premium ou API proprietária.
+          required: true
+        - label: A proposta não envolve burlar DRM, ativar jogos ou remover proteção de software.
+          required: true
+        - label: "A proposta continua sendo local-first: nenhum dado do usuário sai da máquina sem ação explícita."
+          required: true

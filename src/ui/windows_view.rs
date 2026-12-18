@@ -1,0 +1,1052 @@
+//! View das ferramentas do Windows: limpeza de temporarios, disco, Defender, reparo e rede.
+//! Todas as acoes que tocam o sistema passam por confirmacao e rodam em thread de fundo.
+use super::widgets::{
+    self, ConfirmAnswer, ConfirmState, LogView, TaskSlot, Toasts, ERR, MUTED, OK, WARN,
+};
+use crate::core::config::Config;
+use crate::core::proc::{self, ProcResult};
+use crate::core::scanners::fmt_bytes;
+use crate::core::windows_tools::{self, CleanResult, DiskReport, DnsProbe, ScanOutcome, TempScan};
+use eframe::egui::{self, RichText};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+/// Resultado tipado das tarefas de fundo desta view.
+enum WinTask {
+    Temp(Vec<TempScan>),
+    Clean(CleanResult),
+    Disk(DiskReport),
+    Defender { status: Value, threats: Vec<Value> },
+    Signatures(Result<String, String>),
+    Scan { label: String, outcome: ScanOutcome },
+    RemoveThreats(Result<String, String>),
+    RestorePoint(Result<String, String>),
+    Proc(&'static str, ProcResult),
+    DnsFlush(Result<String, String>),
+    Dns(Vec<DnsProbe>),
+    Net(Value),
+}
+
+/// Acao pendente de confirmacao (o usuario ja confirmou, falta executar).
+enum WinAction {
+    CleanTemp {
+        ids: Vec<String>,
+    },
+    DefenderScan {
+        kind: String,
+        detect_only: bool,
+        path: Option<PathBuf>,
+        label: String,
+    },
+    UpdateSignatures,
+    RemoveThreats {
+        ids: Vec<i64>,
+    },
+    RestorePoint,
+    Dism,
+    Sfc,
+    Chkdsk {
+        drive: String,
+    },
+    OptimizeVolume {
+        drive: String,
+    },
+    Winsock,
+}
+
+/// Atualizacao automatica disparada depois de uma tarefa terminar.
+enum Refresh {
+    Defender,
+    Temp,
+}
+
+pub struct WindowsView {
+    task: Option<TaskSlot<WinTask>>,
+    logs: LogView,
+    confirm: Option<ConfirmState>,
+    pending: Option<WinAction>,
+    pending_refresh: Option<Refresh>,
+    loaded: bool,
+    admin: bool,
+    cfg_loaded: bool,
+
+    // limpeza de temporarios
+    temp: Option<Vec<TempScan>>,
+    temp_sel: HashSet<String>,
+    last_clean: Option<CleanResult>,
+
+    // disco
+    disk_path: String,
+    disk_report: Option<DiskReport>,
+
+    // defender
+    def_status: Option<Value>,
+    threats: Vec<Value>,
+    threat_sel: HashMap<i64, bool>,
+    last_scan: Option<(String, ScanOutcome)>,
+    custom_detect_only: bool,
+    custom_path: String,
+
+    // reparo / sistema
+    drive: String,
+    last_proc: Option<(&'static str, ProcResult)>,
+
+    // rede
+    dns: Option<Vec<DnsProbe>>,
+    net: Option<Value>,
+}
+
+impl WindowsView {
+    pub fn new() -> Self {
+        Self {
+            task: None,
+            logs: LogView::default(),
+            confirm: None,
+            pending: None,
+            pending_refresh: None,
+            loaded: false,
+            admin: proc::is_admin(),
+            cfg_loaded: false,
+            temp: None,
+            temp_sel: HashSet::new(),
+            last_clean: None,
+            disk_path: "C:\\".to_string(),
+            disk_report: None,
+            def_status: None,
+            threats: Vec::new(),
+            threat_sel: HashMap::new(),
+            last_scan: None,
+            custom_detect_only: true,
+            custom_path: String::new(),
+            drive: "C:".to_string(),
+            last_proc: None,
+            dns: None,
+            net: None,
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.task.is_some()
+    }
+
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        cfg: &mut Config,
+        toasts: &mut Toasts,
+    ) {
+        // Preferencias persistidas (lidas uma vez).
+        if !self.cfg_loaded {
+            self.cfg_loaded = true;
+            if let Some(p) = cfg.get_str("win_disk_path") {
+                self.disk_path = p;
+            }
+            if let Some(d) = cfg.get_str("win_drive") {
+                self.drive = d;
+            }
+        }
+
+        // Confirmacao ANTES do ScrollArea (janela modal).
+        match widgets::confirm(ctx, &mut self.confirm) {
+            ConfirmAnswer::Confirmed => {
+                if let Some(action) = self.pending.take() {
+                    self.run_action(action);
+                }
+            }
+            ConfirmAnswer::Cancelled => {
+                self.pending = None;
+            }
+            ConfirmAnswer::Pending => {}
+        }
+
+        // Primeira abertura da view: status do Defender + ameacas.
+        if !self.loaded {
+            self.loaded = true;
+            self.spawn_defender_refresh();
+        }
+
+        // Resultado da tarefa em andamento.
+        let mut finished: Option<Result<WinTask, String>> = None;
+        if let Some(slot) = &mut self.task {
+            self.logs.extend(slot.drain_logs());
+            if let Some(r) = slot.poll() {
+                finished = Some(r);
+            }
+        }
+        if let Some(res) = finished {
+            if let Some(slot) = self.task.take() {
+                self.logs.extend(slot.drain_logs());
+            }
+            self.handle_result(res, toasts);
+        }
+
+        // Refresh pedido pela tarefa anterior (so roda com o slot livre).
+        if let Some(r) = self.pending_refresh.take() {
+            if self.task.is_none() {
+                match r {
+                    Refresh::Temp => self.spawn_temp_scan(),
+                    Refresh::Defender => self.spawn_defender_refresh(),
+                }
+            } else {
+                self.pending_refresh = Some(r);
+            }
+        }
+
+        let mut persist: Option<(String, String)> = None;
+
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.heading("Ferramentas do Windows");
+            widgets::hint(ui, "Acoes reais pedem confirmacao e executam comandos nativos do Windows (PowerShell, MpCmdRun, DISM, SFC, netsh). Nada roda em segundo plano sem voce pedir.");
+            if !self.admin {
+                ui.add_space(4.0);
+                widgets::badge(ui, "Sem administrador - algumas acoes exigem elevacao", WARN);
+                widgets::hint(ui, "Use o botao \"Elevar agora\" no topo da janela para rodar como administrador.");
+            }
+            ui.add_space(8.0);
+
+            if let Some(slot) = &self.task {
+                widgets::task_panel(ui, slot);
+                ui.add_space(8.0);
+            }
+
+            // ------------------------- Temporarios -------------------------
+            widgets::card(ui, "Limpeza de temporarios", |ui| {
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(self.task.is_none(), egui::Button::new(RichText::new("Analisar temporarios").strong()))
+                        .clicked()
+                    {
+                        self.spawn_temp_scan();
+                    }
+                    let can_clean = !self.temp_sel.is_empty() && self.task.is_none();
+                    if ui.add_enabled(can_clean, widgets::danger_button("Limpar selecionados")).clicked() {
+                        let mut ids: Vec<String> = self.temp_sel.iter().cloned().collect();
+                        ids.sort();
+                        let labels: Vec<String> = self
+                            .temp
+                            .as_ref()
+                            .map(|cats| {
+                                cats.iter()
+                                    .filter(|c| ids.iter().any(|i| i == &c.category_id))
+                                    .map(|c| c.label.clone())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let body = format!(
+                            "Categorias selecionadas: {}.\n\nOs arquivos temporarios serao apagados direto do disco (nao vao para a Lixeira), exceto a categoria \"Lixeira\", que usa o mecanismo do Windows (Clear-RecycleBin). Arquivos em uso serao ignorados e contados como falha.",
+                            if labels.is_empty() { "(nenhuma)".to_string() } else { labels.join(", ") }
+                        );
+                        self.confirm = Some(ConfirmState::new("Limpar temporarios", body, "Limpar", true));
+                        self.pending = Some(WinAction::CleanTemp { ids });
+                    }
+                });
+                widgets::hint(ui, "A analise varre as pastas de temporario e mede cada categoria. A limpeza apaga os arquivos listados (nao vai para a Lixeira, exceto a categoria Lixeira).");
+
+                if let Some(cats) = &self.temp {
+                    let total: u64 = cats.iter().map(|c| c.bytes).sum();
+                    ui.add_space(4.0);
+                    widgets::kv(ui, "Total encontrado:", &fmt_bytes(total));
+                    ui.add_space(4.0);
+                    egui::Grid::new("win-temp-grid").num_columns(5).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
+                        ui.strong("");
+                        ui.strong("Categoria");
+                        ui.strong("Tamanho");
+                        ui.strong("Arquivos");
+                        ui.strong("Permissao");
+                        ui.end_row();
+                        for c in cats {
+                            let mut checked = self.temp_sel.contains(&c.category_id);
+                            if ui.checkbox(&mut checked, "").changed() {
+                                if checked {
+                                    self.temp_sel.insert(c.category_id.clone());
+                                } else {
+                                    self.temp_sel.remove(&c.category_id);
+                                }
+                            }
+                            ui.label(&c.label);
+                            ui.label(fmt_bytes(c.bytes));
+                            ui.label(c.files.to_string());
+                            if c.needs_admin {
+                                widgets::badge(ui, "requer admin", WARN);
+                            } else {
+                                ui.label(RichText::new("usuario").color(MUTED).size(12.0));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                } else {
+                    widgets::hint(ui, "Nenhuma analise ainda. Clique em \"Analisar temporarios\".");
+                }
+
+                if let Some(res) = &self.last_clean {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        widgets::badge(ui, &format!("Liberados: {}", fmt_bytes(res.freed_bytes)), OK);
+                        widgets::badge(ui, &format!("Arquivos apagados: {}", res.deleted), MUTED);
+                        if res.failed > 0 {
+                            widgets::badge(ui, &format!("Falhas: {}", res.failed), WARN);
+                        }
+                    });
+                    for d in res.details.iter().take(10) {
+                        widgets::hint(ui, &format!("falhou: {d}"));
+                    }
+                }
+            });
+            ui.add_space(10.0);
+
+            // ------------------------- Disco -------------------------
+            widgets::card(ui, "Analise de disco", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Caminho:");
+                    ui.add(egui::TextEdit::singleline(&mut self.disk_path).desired_width(300.0).hint_text("C:\\"));
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Analisar disco")).clicked() {
+                        let path = self.disk_path.trim().to_string();
+                        if path.is_empty() {
+                            toasts.err("Informe um caminho para analisar");
+                        } else {
+                            persist = Some((path.clone(), self.drive.clone()));
+                            self.spawn_disk_scan(path);
+                        }
+                    }
+                });
+                widgets::hint(ui, "Leitura somente: percorre o caminho e lista as pastas e os arquivos maiores. Pode demorar bastante em disco grande.");
+                if let Some(rep) = &self.disk_report {
+                    ui.add_space(4.0);
+                    match &rep.error {
+                        Some(err) => {
+                            ui.label(RichText::new(format!("Erro: {err}")).color(ERR).size(12.5));
+                        }
+                        None => {
+                            widgets::kv(ui, "Total:", &fmt_bytes(rep.total_bytes));
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("Maiores pastas").strong().size(13.0));
+                            egui::Grid::new("win-disk-dirs").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                                for (name, size) in &rep.top_dirs {
+                                    ui.label(RichText::new(name).size(12.0));
+                                    ui.label(fmt_bytes(*size));
+                                    ui.end_row();
+                                }
+                            });
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("Maiores arquivos").strong().size(13.0));
+                            egui::Grid::new("win-disk-files").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                                for (name, size) in &rep.top_files {
+                                    ui.label(RichText::new(name).size(12.0).monospace());
+                                    ui.label(fmt_bytes(*size));
+                                    ui.end_row();
+                                }
+                            });
+                        }
+                    }
+                }
+            });
+            ui.add_space(10.0);
+
+            // ------------------------- Defender: status -------------------------
+            widgets::card(ui, "Microsoft Defender - status", |ui| {
+                match &self.def_status {
+                    Some(v) => {
+                        if let Some(err) = v.get("error").and_then(|x| x.as_str()) {
+                            ui.label(RichText::new(format!("Erro ao consultar o Defender: {err}")).color(ERR).size(12.5));
+                        } else {
+                            let av = v.get("AntivirusEnabled").and_then(|x| x.as_bool()).unwrap_or(false);
+                            let rtp = v.get("RealTimeProtectionEnabled").and_then(|x| x.as_bool()).unwrap_or(false);
+                            let tamper = v.get("TamperProtected").and_then(|x| x.as_bool()).unwrap_or(false);
+                            ui.horizontal(|ui| {
+                                widgets::badge(ui, if av { "Antivirus: ativo" } else { "Antivirus: inativo" }, if av { OK } else { ERR });
+                                widgets::badge(ui, if rtp { "Tempo real: ativo" } else { "Tempo real: inativo" }, if rtp { OK } else { ERR });
+                                widgets::badge(ui, if tamper { "Anti-adulteracao: ativa" } else { "Anti-adulteracao: inativa" }, if tamper { OK } else { WARN });
+                            });
+                            ui.add_space(4.0);
+                            let sig = field_str(v, "SignatureVersion");
+                            let age = v.get("SignatureAgeDays").and_then(|x| x.as_i64()).unwrap_or(-1);
+                            let updated = field_str(v, "SignatureLastUpdated");
+                            let engine = field_str(v, "EngineVersion");
+                            let mode = am_mode_label(&field_str(v, "AMRunningMode"));
+                            widgets::kv(ui, "Assinaturas:", if sig.is_empty() { "-" } else { sig.as_str() });
+                            widgets::kv(ui, "Ultima atualizacao:", if updated.is_empty() { "-" } else { updated.as_str() });
+                            widgets::kv(ui, "Versao do motor:", if engine.is_empty() { "-" } else { engine.as_str() });
+                            widgets::kv(ui, "Modo de execucao:", &mode);
+                            if age >= 0 {
+                                let txt = format!("{age} dia(s)");
+                                widgets::kv(ui, "Dias desde a atualizacao:", &txt);
+                            }
+                        }
+                    }
+                    None => widgets::hint(ui, "Carregando status do Defender..."),
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Atualizar status e ameacas")).clicked() {
+                        self.spawn_defender_refresh();
+                    }
+                    let can_update = self.task.is_none() && self.admin;
+                    if ui
+                        .add_enabled(can_update, egui::Button::new("Atualizar assinaturas"))
+                        .on_hover_text(if self.admin { "Executa Update-MpSignature (usa Windows Update; requer internet)" } else { "Requer administrador — eleve pelo topo da janela" })
+                        .clicked()
+                    {
+                        self.confirm = Some(ConfirmState::new(
+                            "Atualizar assinaturas do Defender",
+                            "Executa Update-MpSignature: o Defender baixa as definicoes mais recentes pelo Windows Update. Requer internet e pode levar alguns minutos.",
+                            "Atualizar",
+                            false,
+                        ));
+                        self.pending = Some(WinAction::UpdateSignatures);
+                    }
+                });
+            });
+            ui.add_space(10.0);
+
+            // ------------------------- Defender: scans -------------------------
+            widgets::card(ui, "Scans do Defender", |ui| {
+                widgets::hint(ui, "Scan rapido e scan completo podem REMEDIAR automaticamente (colocar em quarentena ou remover arquivos detectados), porque o MpCmdRun so aceita -DisableRemediation em scan de pasta.");
+                ui.add_space(4.0);
+                ui.checkbox(&mut self.custom_detect_only, "Scan de pasta: so detectar (-DisableRemediation)");
+                ui.horizontal(|ui| {
+                    ui.label("Pasta:");
+                    ui.add(egui::TextEdit::singleline(&mut self.custom_path).desired_width(300.0).hint_text("C:\\pasta\\alvo"));
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let custom_only = self.custom_detect_only;
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Scan rapido")).clicked() {
+                        self.ask_scan("Scan rapido", "Quick", false, None);
+                    }
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Scan completo")).clicked() {
+                        self.ask_scan("Scan completo", "Full", false, None);
+                    }
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Scan de pasta")).clicked() {
+                        let p = self.custom_path.trim().to_string();
+                        if p.is_empty() {
+                            toasts.err("Informe a pasta do scan");
+                        } else {
+                            self.ask_scan("Scan de pasta", "Custom", custom_only, Some(PathBuf::from(p)));
+                        }
+                    }
+                });
+                widgets::hint(ui, "Scan completo pode levar horas e roda em segundo plano; da para cancelar pelo painel da tarefa.");
+
+                if let Some((label, outcome)) = &self.last_scan {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if outcome.canceled {
+                            widgets::badge(ui, &format!("{label}: cancelado"), WARN);
+                        } else if outcome.timed_out {
+                            widgets::badge(ui, &format!("{label}: tempo esgotado (sem cobertura)"), ERR);
+                        } else if outcome.spawn_failed {
+                            widgets::badge(ui, &format!("{label}: nao foi possivel iniciar"), ERR);
+                        } else if outcome.exit_code == 0 {
+                            widgets::badge(ui, &format!("{label}: concluido, nenhuma ameaca"), OK);
+                        } else if outcome.exit_code == 2 {
+                            widgets::badge(ui, &format!("{label}: ameaca encontrada (codigo 2)"), ERR);
+                        } else {
+                            widgets::badge(ui, &format!("{label}: falhou (codigo {})", outcome.exit_code), ERR);
+                        }
+                    });
+                    if !outcome.detections.is_empty() {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(format!("{} deteccao(oes) na saida:", outcome.detections.len())).color(ERR).strong().size(12.5));
+                        for d in outcome.detections.iter().take(20) {
+                            ui.label(RichText::new(format!("- {d}")).color(ERR).size(12.0));
+                        }
+                    }
+                    if outcome.canceled {
+                        ui.add_space(2.0);
+                        widgets::hint(ui, "Scan cancelado: a ameaca pode nao ter sido verificada por completo.");
+                    }
+                }
+            });
+            ui.add_space(10.0);
+
+            // ------------------------- Defender: ameacas -------------------------
+            widgets::card(ui, "Ameacas detectadas", |ui| {
+                if self.threats.is_empty() {
+                    widgets::hint(ui, "Nenhuma ameaca registrada pelo Defender (ou a lista ainda nao foi consultada).");
+                } else {
+                    egui::ScrollArea::vertical().max_height(200.0).auto_shrink([false, false]).show(ui, |ui| {
+                        egui::Grid::new("win-threat-grid").num_columns(6).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
+                            ui.strong("");
+                            ui.strong("Ameaca");
+                            ui.strong("Severidade");
+                            ui.strong("Recursos");
+                            ui.strong("Ativa");
+                            ui.strong("Detectada em");
+                            ui.end_row();
+                            for t in &self.threats {
+                                let id = threat_id(t);
+                                let mut checked = id.map(|i| self.threat_sel.get(&i).copied().unwrap_or(false)).unwrap_or(false);
+                                if ui.checkbox(&mut checked, "").changed() {
+                                    if let Some(i) = id {
+                                        self.threat_sel.insert(i, checked);
+                                    }
+                                }
+                                let name = field_str(t, "ThreatName");
+                                ui.label(if name.is_empty() { "desconhecida" } else { name.as_str() });
+                                let sev = field_num(t, "SeverityID");
+                                ui.label(match sev {
+                                    Some(n) => format!("{}", n as i64),
+                                    None => "-".to_string(),
+                                });
+                                let res = field_str(t, "Resources");
+                                ui.label(truncate(&res, 48));
+                                let active = t.get("IsActive").and_then(|x| x.as_bool()).unwrap_or(false);
+                                if active {
+                                    widgets::badge(ui, "sim", ERR);
+                                } else {
+                                    ui.label(RichText::new("nao").color(MUTED).size(12.0));
+                                }
+                                let det = field_str(t, "InitialDetectionTime");
+                                ui.label(if det.is_empty() { "-" } else { det.as_str() });
+                                ui.end_row();
+                            }
+                        });
+                    });
+                    let selected: Vec<i64> = self
+                        .threats
+                        .iter()
+                        .filter_map(threat_id)
+                        .filter(|i| self.threat_sel.get(i).copied().unwrap_or(false))
+                        .collect();
+                    ui.add_space(6.0);
+                    if ui.add_enabled(!selected.is_empty() && self.task.is_none(), widgets::danger_button("Remover selecionadas")).clicked() {
+                        let body = format!(
+                            "O comando Remove-MpThreat sera executado para {} ameaca(s) selecionada(s). A remocao e IRREVERSIVEL: o Defender apaga as deteccoes e pode remover os arquivos em quarentena.",
+                            selected.len()
+                        );
+                        self.confirm = Some(ConfirmState::new("Remover ameacas", body, "Remover", true));
+                        self.pending = Some(WinAction::RemoveThreats { ids: selected });
+                    }
+                }
+            });
+            ui.add_space(10.0);
+
+            // ------------------------- Reparo e sistema -------------------------
+            widgets::card(ui, "Reparo e sistema", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Unidade:");
+                    ui.add(egui::TextEdit::singleline(&mut self.drive).desired_width(70.0).hint_text("C:"));
+                    widgets::hint(ui, "usada por CHKDSK e Otimizar volume");
+                });
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Criar ponto de restauracao")).clicked() {
+                        let body = "Um ponto de restauracao do Windows sera criado com a descricao \"PC Sentinel\". Se a Protecao do Sistema estiver desativada, o PC Sentinel tenta habilita-la; sem permissao de administrador a criacao pode falhar. Criar o ponto nao altera arquivos existentes.";
+                        self.confirm = Some(ConfirmState::new("Criar ponto de restauracao", body, "Criar", false));
+                        self.pending = Some(WinAction::RestorePoint);
+                    }
+                    if ui.add_enabled(self.task.is_none(), widgets::danger_button("DISM Cleanup-Image")).clicked() {
+                        let body = "O DISM /Online /Cleanup-Image /StartComponentCleanup vai remover componentes antigos do WinSxS. A operacao e irreversivel e pode levar varios minutos; arquivos que dependem de versoes antigas de componentes podem ser afetados.";
+                        self.confirm = Some(ConfirmState::new("DISM Cleanup-Image", body, "Executar", true));
+                        self.pending = Some(WinAction::Dism);
+                    }
+                    if ui.add_enabled(self.task.is_none(), widgets::danger_button("SFC /scannow")).clicked() {
+                        let body = "O SFC /scannow verifica a integridade dos arquivos do Windows e SUBSTITUI os corrompidos pela copia boa do repositorio. A operacao altera o sistema e pode levar varios minutos.";
+                        self.confirm = Some(ConfirmState::new("SFC /scannow", body, "Executar", true));
+                        self.pending = Some(WinAction::Sfc);
+                    }
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("CHKDSK (/scan)")).clicked() {
+                        let drive = self.drive.trim().to_string();
+                        let body = format!(
+                            "O CHKDSK /scan vai varrer o volume {} em modo somente leitura (sem agendar reparo). A verificacao pode ser demorada e usa bastante disco, mas nao altera os dados.",
+                            if drive.is_empty() { "C:".to_string() } else { drive.clone() }
+                        );
+                        self.confirm = Some(ConfirmState::new("CHKDSK (leitura)", body, "Executar", false));
+                        self.pending = Some(WinAction::Chkdsk { drive });
+                    }
+                    if ui.add_enabled(self.task.is_none(), widgets::danger_button("Otimizar volume")).clicked() {
+                        let drive = self.drive.trim().to_string();
+                        let body = format!(
+                            "Otimizar-Volume vai aplicar TRIM e desfragmentacao no volume {}. A operacao altera o disco, pode levar varios minutos e deixa o sistema lento enquanto roda.",
+                            if drive.is_empty() { "C:".to_string() } else { drive.clone() }
+                        );
+                        self.confirm = Some(ConfirmState::new("Otimizar volume", body, "Executar", true));
+                        self.pending = Some(WinAction::OptimizeVolume { drive });
+                    }
+                });
+                widgets::hint(ui, "Todas essas acoes pedem administrador. A saida completa de cada comando fica no log abaixo.");
+
+                if let Some((label, r)) = &self.last_proc {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if r.ok() {
+                            widgets::badge(ui, &format!("{label}: concluido"), OK);
+                        } else if r.canceled {
+                            widgets::badge(ui, &format!("{label}: cancelado"), WARN);
+                        } else if r.timed_out {
+                            widgets::badge(ui, &format!("{label}: tempo esgotado"), ERR);
+                        } else {
+                            widgets::badge(ui, &format!("{label}: falhou (codigo {})", r.code), ERR);
+                        }
+                    });
+                }
+            });
+            ui.add_space(10.0);
+
+            // ------------------------- Rede -------------------------
+            widgets::card(ui, "Rede", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Limpar cache DNS")).clicked() {
+                        self.task = Some(TaskSlot::spawn("Limpando cache DNS", |_ctx, _p| {
+                            Ok(WinTask::DnsFlush(windows_tools::dns_flush()))
+                        }));
+                    }
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Benchmark DNS")).clicked() {
+                        self.task = Some(TaskSlot::spawn("Benchmark DNS", |_ctx, _p| {
+                            Ok(WinTask::Dns(windows_tools::dns_benchmark()))
+                        }));
+                    }
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Ver adaptadores")).clicked() {
+                        self.task = Some(TaskSlot::spawn("Lendo adaptadores de rede", |_ctx, _p| {
+                            Ok(WinTask::Net(windows_tools::net_config()))
+                        }));
+                    }
+                    if ui.add_enabled(self.task.is_none(), widgets::danger_button("Resetar Winsock")).clicked() {
+                        let body = "O netsh winsock reset vai REINICIAR a pilha de sockets do Windows e alterar a configuracao de rede. Exige REINICIAR o Windows para concluir. O PC Sentinel nao reinicia sozinho: voce precisa reiniciar manualmente.";
+                        self.confirm = Some(ConfirmState::new("Resetar Winsock", body, "Resetar", true));
+                        self.pending = Some(WinAction::Winsock);
+                    }
+                });
+
+                if let Some(probes) = &self.dns {
+                    ui.add_space(4.0);
+                    if probes.is_empty() {
+                        widgets::hint(ui, "O benchmark nao retornou resultados (sem rede ou DNS bloqueado).");
+                    } else {
+                        let best = probes.iter().filter(|p| p.ok).map(|p| p.ms).fold(f64::INFINITY, f64::min);
+                        egui::Grid::new("win-dns-grid").num_columns(4).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
+                            ui.strong("Servidor");
+                            ui.strong("Provedor");
+                            ui.strong("Tempo (ms)");
+                            ui.strong("Resultado");
+                            ui.end_row();
+                            for p in probes {
+                                ui.label(&p.server);
+                                ui.label(&p.label);
+                                ui.label(format!("{:.1}", p.ms));
+                                if !p.ok {
+                                    widgets::badge(ui, "falhou", ERR);
+                                } else if p.ms <= best + 0.05 {
+                                    widgets::badge(ui, "mais rapido", OK);
+                                } else {
+                                    ui.label(RichText::new("ok").color(MUTED).size(12.0));
+                                }
+                                ui.end_row();
+                            }
+                        });
+                    }
+                }
+
+                if let Some(v) = &self.net {
+                    ui.add_space(4.0);
+                    if let Some(err) = v.get("error").and_then(|x| x.as_str()) {
+                        ui.label(RichText::new(format!("Erro ao ler os adaptadores: {err}")).color(ERR).size(12.5));
+                    } else {
+                        let items: Vec<&Value> = match v {
+                            Value::Array(a) => a.iter().collect(),
+                            Value::Object(_) => vec![v],
+                            _ => Vec::new(),
+                        };
+                        if items.is_empty() {
+                            widgets::hint(ui, "Nenhum adaptador fisico ativo encontrado.");
+                        } else {
+                            egui::Grid::new("win-net-grid").num_columns(6).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
+                                ui.strong("Nome");
+                                ui.strong("Descricao");
+                                ui.strong("Status");
+                                ui.strong("Velocidade");
+                                ui.strong("IPv4");
+                                ui.strong("DNS");
+                                ui.end_row();
+                                for it in items {
+                                    ui.label(&field_str(it, "name"));
+                                    ui.label(&field_str(it, "description"));
+                                    let st = field_str(it, "status");
+                                    let st_col = if st.eq_ignore_ascii_case("up") { OK } else { MUTED };
+                                    ui.label(RichText::new(if st.is_empty() { "-" } else { st.as_str() }).color(st_col).size(12.5));
+                                    ui.label(&field_str(it, "speed"));
+                                    ui.label(&field_str(it, "ipv4"));
+                                    ui.label(&field_str(it, "dns"));
+                                    ui.end_row();
+                                }
+                            });
+                        }
+                    }
+                }
+            });
+            ui.add_space(10.0);
+
+            // ------------------------- Saida -------------------------
+            if !self.logs.lines.is_empty() || self.task.is_some() {
+                widgets::card(ui, "Saida", |ui| {
+                    self.logs.ui(ui, 180.0);
+                    ui.add_space(4.0);
+                    if ui.add_enabled(!self.logs.lines.is_empty(), egui::Button::new("Limpar saida")).clicked() {
+                        self.logs.clear();
+                    }
+                });
+            }
+            ui.add_space(12.0);
+        });
+
+        if let Some((p, d)) = persist {
+            cfg.set("win_disk_path", json!(p));
+            cfg.set("win_drive", json!(d));
+            let _ = cfg.save();
+        }
+    }
+
+    // ------------------------- Tarefas -------------------------
+
+    fn spawn_temp_scan(&mut self) {
+        if self.task.is_some() {
+            return;
+        }
+        self.task = Some(TaskSlot::spawn("Analisando temporarios", |ctx, _p| {
+            ctx.log("Varrendo pastas de temporarios...");
+            let cats = windows_tools::scan_temp();
+            let total: u64 = cats.iter().map(|c| c.bytes).sum();
+            ctx.log(format!(
+                "Analise concluida: {} categorias, {}",
+                cats.len(),
+                fmt_bytes(total)
+            ));
+            Ok(WinTask::Temp(cats))
+        }));
+    }
+
+    fn spawn_defender_refresh(&mut self) {
+        if self.task.is_some() {
+            return;
+        }
+        self.task = Some(TaskSlot::spawn(
+            "Consultando Microsoft Defender",
+            |ctx, _p| {
+                ctx.log("Lendo Get-MpComputerStatus...");
+                let status = windows_tools::defender_status();
+                ctx.log("Lendo historico de deteccoes...");
+                let threats = windows_tools::defender_threats();
+                Ok(WinTask::Defender { status, threats })
+            },
+        ));
+    }
+
+    fn spawn_disk_scan(&mut self, path: String) {
+        if self.task.is_some() {
+            return;
+        }
+        let pb = PathBuf::from(path);
+        self.task = Some(TaskSlot::spawn("Analisando disco", move |ctx, _p| {
+            ctx.log(format!("Percorrendo {}...", pb.display()));
+            let rep = windows_tools::analyze_disk(&pb, 15);
+            ctx.log(format!("Analise concluida: {}", fmt_bytes(rep.total_bytes)));
+            Ok(WinTask::Disk(rep))
+        }));
+    }
+
+    fn run_action(&mut self, action: WinAction) {
+        match action {
+            WinAction::CleanTemp { ids } => {
+                let ids2 = ids.clone();
+                self.task = Some(TaskSlot::spawn("Limpando temporarios", move |ctx, _p| {
+                    ctx.log(format!("Apagando {} categoria(s)...", ids2.len()));
+                    let r = windows_tools::clean_temp(&ids2, false);
+                    ctx.log(format!(
+                        "Liberados: {} | apagados: {} | falhas: {}",
+                        fmt_bytes(r.freed_bytes),
+                        r.deleted,
+                        r.failed
+                    ));
+                    Ok(WinTask::Clean(r))
+                }));
+            }
+            WinAction::DefenderScan {
+                kind,
+                detect_only,
+                path,
+                label,
+            } => {
+                let kind2 = kind.clone();
+                let path2 = path.clone();
+                let label2 = label.clone();
+                self.task = Some(TaskSlot::spawn(label.clone(), move |tctx, _p| {
+                    let mut log = |l: &str| tctx.log(l);
+                    let out = windows_tools::defender_scan(
+                        &kind2,
+                        path2.as_deref(),
+                        detect_only,
+                        Some(&tctx),
+                        &mut log,
+                    )?;
+                    Ok(WinTask::Scan {
+                        label: label2,
+                        outcome: out,
+                    })
+                }));
+            }
+            WinAction::UpdateSignatures => {
+                self.task = Some(TaskSlot::spawn(
+                    "Atualizar assinaturas do Defender",
+                    |tctx, _p| {
+                        tctx.log("Executando Update-MpSignature...");
+                        let mut log = |l: &str| tctx.log(l);
+                        let r = windows_tools::defender_update_signatures(Some(&tctx), &mut log);
+                        Ok(WinTask::Signatures(r))
+                    },
+                ));
+            }
+            WinAction::RemoveThreats { ids } => {
+                let ids2 = ids.clone();
+                self.task = Some(TaskSlot::spawn("Removendo ameacas", move |ctx, _p| {
+                    ctx.log(format!("Remove-MpThreat para {} id(s)...", ids2.len()));
+                    let r = windows_tools::defender_remove_threat(&ids2);
+                    Ok(WinTask::RemoveThreats(r))
+                }));
+            }
+            WinAction::RestorePoint => {
+                self.task = Some(TaskSlot::spawn("Ponto de restauracao", |tctx, _p| {
+                    let mut log = |l: &str| tctx.log(l);
+                    let r =
+                        windows_tools::create_restore_point("PC Sentinel", Some(&tctx), &mut log);
+                    Ok(WinTask::RestorePoint(r))
+                }));
+            }
+            WinAction::Dism => {
+                self.task = Some(TaskSlot::spawn("DISM Cleanup-Image", |tctx, _p| {
+                    let mut log = |l: &str| tctx.log(l);
+                    let r = windows_tools::dism_component_cleanup(Some(&tctx), &mut log);
+                    Ok(WinTask::Proc("DISM Cleanup-Image", r))
+                }));
+            }
+            WinAction::Sfc => {
+                self.task = Some(TaskSlot::spawn("SFC /scannow", |tctx, _p| {
+                    let mut log = |l: &str| tctx.log(l);
+                    let r = windows_tools::sfc_scan(Some(&tctx), &mut log);
+                    Ok(WinTask::Proc("SFC /scannow", r))
+                }));
+            }
+            WinAction::Chkdsk { drive } => {
+                let d = drive.clone();
+                self.task = Some(TaskSlot::spawn("CHKDSK (leitura)", move |tctx, _p| {
+                    let mut log = |l: &str| tctx.log(l);
+                    let r = windows_tools::chkdsk_readonly(&d, Some(&tctx), &mut log);
+                    Ok(WinTask::Proc("CHKDSK /scan", r))
+                }));
+            }
+            WinAction::OptimizeVolume { drive } => {
+                let d = drive.clone();
+                self.task = Some(TaskSlot::spawn("Otimizar volume", move |tctx, _p| {
+                    let mut log = |l: &str| tctx.log(l);
+                    let r = windows_tools::optimize_volume(&d, Some(&tctx), &mut log);
+                    Ok(WinTask::Proc("Otimizar volume", r))
+                }));
+            }
+            WinAction::Winsock => {
+                self.task = Some(TaskSlot::spawn("Reset Winsock", |tctx, _p| {
+                    let mut log = |l: &str| tctx.log(l);
+                    let r = windows_tools::reset_winsock(Some(&tctx), &mut log);
+                    Ok(WinTask::Proc("Reset Winsock", r))
+                }));
+            }
+        }
+    }
+
+    fn handle_result(&mut self, res: Result<WinTask, String>, toasts: &mut Toasts) {
+        match res {
+            Err(e) => {
+                toasts.err(format!("Falha na tarefa: {e}"));
+            }
+            Ok(WinTask::Temp(cats)) => {
+                let total: u64 = cats.iter().map(|c| c.bytes).sum();
+                let n = cats.len();
+                self.temp_sel = cats.iter().map(|c| c.category_id.clone()).collect();
+                self.temp = Some(cats);
+                toasts.ok(format!(
+                    "Analise de temporarios: {n} categorias, {}",
+                    fmt_bytes(total)
+                ));
+            }
+            Ok(WinTask::Clean(r)) => {
+                let freed = fmt_bytes(r.freed_bytes);
+                let deleted = r.deleted;
+                let failed = r.failed;
+                for d in &r.details {
+                    self.logs.push(format!("falhou: {d}"));
+                }
+                self.last_clean = Some(r);
+                if failed == 0 {
+                    toasts.ok(format!(
+                        "Limpeza concluida: {freed} liberados, {deleted} arquivo(s) apagado(s)"
+                    ));
+                } else {
+                    toasts.err(format!("Limpeza concluida com falhas: {freed} liberados, {deleted} apagado(s), {failed} falha(s)"));
+                }
+                self.pending_refresh = Some(Refresh::Temp);
+            }
+            Ok(WinTask::Disk(rep)) => {
+                let has_err = rep.error.is_some();
+                self.disk_report = Some(rep);
+                if has_err {
+                    toasts.err("Falha na analise de disco");
+                } else {
+                    toasts.ok("Analise de disco concluida");
+                }
+            }
+            Ok(WinTask::Defender { status, threats }) => {
+                self.sync_threat_sel(&threats);
+                self.def_status = Some(status);
+                self.threats = threats;
+            }
+            Ok(WinTask::Signatures(r)) => {
+                match r {
+                    Ok(m) => toasts.ok(m),
+                    Err(e) => toasts.err(format!("Falha ao atualizar assinaturas: {e}")),
+                }
+                self.pending_refresh = Some(Refresh::Defender);
+            }
+            Ok(WinTask::Scan { label, outcome }) => {
+                let det = outcome.detections.len();
+                for line in &outcome.output_tail {
+                    self.logs.push(line.clone());
+                }
+                self.last_scan = Some((label.clone(), outcome.clone()));
+                if outcome.canceled {
+                    toasts.err(format!("{label}: cancelado"));
+                } else if outcome.timed_out {
+                    toasts.err(format!(
+                        "{label}: tempo esgotado; o Defender nao concluiu o scan"
+                    ));
+                } else if outcome.spawn_failed {
+                    toasts.err(format!("{label}: nao foi possivel iniciar o MpCmdRun"));
+                } else if outcome.exit_code == 0 {
+                    toasts.ok(format!("{label}: concluido"));
+                } else if outcome.exit_code == 2 {
+                    toasts.err(format!("{label}: ameaca encontrada (codigo 2)"));
+                } else {
+                    toasts.err(format!(
+                        "{label}: terminou com codigo {}",
+                        outcome.exit_code
+                    ));
+                }
+                if det > 0 {
+                    toasts.err(format!("{label}: {det} deteccao(oes) na saida"));
+                }
+                if !outcome.canceled {
+                    self.pending_refresh = Some(Refresh::Defender);
+                }
+            }
+            Ok(WinTask::RemoveThreats(r)) => {
+                match r {
+                    Ok(m) => toasts.ok(m),
+                    Err(e) => toasts.err(format!("Falha ao remover ameacas: {e}")),
+                }
+                self.pending_refresh = Some(Refresh::Defender);
+            }
+            Ok(WinTask::RestorePoint(r)) => match r {
+                Ok(m) => toasts.ok(m),
+                Err(e) => toasts.err(format!("Falha ao criar ponto de restauracao: {e}")),
+            },
+            Ok(WinTask::Proc(label, r)) => {
+                self.last_proc = Some((label, r.clone()));
+                if r.ok() {
+                    toasts.ok(format!("{label}: concluido"));
+                } else if r.canceled {
+                    toasts.err(format!("{label}: cancelado"));
+                } else if r.timed_out {
+                    toasts.err(format!("{label}: tempo esgotado"));
+                } else {
+                    toasts.err(format!("{label}: falhou (codigo {})", r.code));
+                }
+            }
+            Ok(WinTask::DnsFlush(r)) => match r {
+                Ok(m) => toasts.ok(m),
+                Err(e) => toasts.err(format!("Falha ao limpar o cache DNS: {e}")),
+            },
+            Ok(WinTask::Dns(probes)) => {
+                let n = probes.len();
+                self.dns = Some(probes);
+                toasts.ok(format!("Benchmark DNS: {n} servidor(es) testado(s)"));
+            }
+            Ok(WinTask::Net(v)) => {
+                let has_err = v.get("error").and_then(|x| x.as_str()).is_some();
+                self.net = Some(v);
+                if has_err {
+                    toasts.err("Falha ao ler os adaptadores de rede");
+                } else {
+                    toasts.ok("Adaptadores de rede atualizados");
+                }
+            }
+        }
+    }
+
+    fn sync_threat_sel(&mut self, threats: &[Value]) {
+        let ids: Vec<i64> = threats.iter().filter_map(threat_id).collect();
+        self.threat_sel.retain(|k, _| ids.contains(k));
+        for id in ids {
+            self.threat_sel.entry(id).or_insert(false);
+        }
+    }
+
+    fn ask_scan(&mut self, label: &str, kind: &str, detect_only: bool, path: Option<PathBuf>) {
+        let (title, body, danger) = if detect_only {
+            (
+                format!("{label} (somente detectar)"),
+                "O Microsoft Defender vai varrer com MpCmdRun em modo SOMENTE DETECTAR (-DisableRemediation). Nada e removido automaticamente: o resultado aparece na tela e no log.".to_string(),
+                false,
+            )
+        } else {
+            (
+                format!("{label} (com remediacao)"),
+                "O Microsoft Defender pode REMEDIAR automaticamente: arquivos detectados podem ser colocados em QUARANTENA ou REMOVIDOS, sem nova confirmacao. Programas em uso podem ser interrompidos.".to_string(),
+                true,
+            )
+        };
+        self.confirm = Some(ConfirmState::new(title, body, "Executar", danger));
+        self.pending = Some(WinAction::DefenderScan {
+            kind: kind.to_string(),
+            detect_only,
+            path,
+            label: label.to_string(),
+        });
+    }
+}
+
+// ------------------------------- Utilitarios -------------------------------
+
+fn field_str(v: &Value, key: &str) -> String {
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn field_num(v: &Value, key: &str) -> Option<f64> {
+    v.get(key).and_then(|x| x.as_f64())
+}
+
+fn threat_id(v: &Value) -> Option<i64> {
+    v.get("ThreatID")
+        .and_then(|x| x.as_i64())
+        .or_else(|| field_num(v, "ThreatID").map(|n| n as i64))
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('\u{2026}');
+    out
+}
+
+fn am_mode_label(mode: &str) -> String {
+    match mode.trim() {
+        "0" => "Normal (0)".to_string(),
+        "1" => "Passivo (1)".to_string(),
+        "2" => "Desativado (2)".to_string(),
+        "" => "-".to_string(),
+        other => other.to_string(),
+    }
+}

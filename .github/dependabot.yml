@@ -1,0 +1,50 @@
+version: 2
+open-pull-requests-limit: 5
+labels:
+  - dependências
+  - dependabot
+
+updates:
+  - package-ecosystem: cargo
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Sao_Paulo
+    open-pull-requests-limit: 3
+    labels:
+      - dependências
+      - dependabot
+      - rust
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      rust-deps:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # Sempre audite a fundo antes de mergear atualização de dependência.
+      - dependency-name: "windows-sys"
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: America/Sao_Paulo
+    open-pull-requests-limit: 2
+    labels:
+      - dependências
+      - dependabot
+      - ci
+    commit-message:
+      prefix: "chore(ci)"
+    groups:
+      actions:
+        patterns:
+          - "*"

@@ -23,7 +23,11 @@ pub fn app_root() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             let pname = parent.file_name().and_then(|s| s.to_str()).unwrap_or("");
-            let gpname = parent.parent().and_then(|p| p.file_name()).and_then(|s| s.to_str()).unwrap_or("");
+            let gpname = parent
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
             if (pname == "debug" || pname == "release") && gpname == "target" {
                 return manifest_dir();
             }
@@ -42,20 +46,49 @@ pub fn data_dir() -> PathBuf {
     app_root().join("data")
 }
 
-pub fn cache_dir() -> PathBuf { data_dir().join("cache") }
-pub fn backups_dir() -> PathBuf { data_dir().join("backups") }
-pub fn reports_dir() -> PathBuf { data_dir().join("reports") }
-pub fn logs_dir() -> PathBuf { data_dir().join("logs") }
-pub fn scripts_dir() -> PathBuf { data_dir().join("scripts") }
-pub fn config_path() -> PathBuf { data_dir().join("config.json") }
-pub fn tron_runs_path() -> PathBuf { data_dir().join("tron_runs.json") }
-pub fn vt_usage_path() -> PathBuf { data_dir().join("vt_usage.json") }
-pub fn updates_last_path() -> PathBuf { data_dir().join("updates_last.json") }
-pub fn state_db_path() -> PathBuf { data_dir().join("scans.db") }
-pub fn tron_profiles_path() -> PathBuf { data_dir().join("tron_profiles.json") }
+pub fn cache_dir() -> PathBuf {
+    data_dir().join("cache")
+}
+pub fn backups_dir() -> PathBuf {
+    data_dir().join("backups")
+}
+pub fn reports_dir() -> PathBuf {
+    data_dir().join("reports")
+}
+pub fn logs_dir() -> PathBuf {
+    data_dir().join("logs")
+}
+pub fn scripts_dir() -> PathBuf {
+    data_dir().join("scripts")
+}
+pub fn config_path() -> PathBuf {
+    data_dir().join("config.json")
+}
+pub fn tron_runs_path() -> PathBuf {
+    data_dir().join("tron_runs.json")
+}
+pub fn vt_usage_path() -> PathBuf {
+    data_dir().join("vt_usage.json")
+}
+pub fn updates_last_path() -> PathBuf {
+    data_dir().join("updates_last.json")
+}
+pub fn state_db_path() -> PathBuf {
+    data_dir().join("scans.db")
+}
+pub fn tron_profiles_path() -> PathBuf {
+    data_dir().join("tron_profiles.json")
+}
 
 pub fn ensure_dirs() {
-    for d in [data_dir(), cache_dir(), backups_dir(), reports_dir(), logs_dir(), scripts_dir()] {
+    for d in [
+        data_dir(),
+        cache_dir(),
+        backups_dir(),
+        reports_dir(),
+        logs_dir(),
+        scripts_dir(),
+    ] {
         let _ = std::fs::create_dir_all(d);
     }
 }

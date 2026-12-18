@@ -55,15 +55,92 @@ pub fn temp_categories() -> Vec<TempCategory> {
     let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
     let sysdrive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
     vec![
-        TempCategory { id: "user_temp", label: "Temporarios do usuario (%TEMP%)", paths: vec![env_path("TEMP")], patterns: vec![], recurse: true, needs_admin: false, recycle_bin: false },
-        TempCategory { id: "windows_temp", label: "Temporarios do Windows", paths: vec![PathBuf::from(&windir).join("Temp")], patterns: vec![], recurse: true, needs_admin: true, recycle_bin: false },
-        TempCategory { id: "prefetch", label: "Prefetch", paths: vec![PathBuf::from(&windir).join("Prefetch")], patterns: vec![], recurse: false, needs_admin: true, recycle_bin: false },
-        TempCategory { id: "thumbcache", label: "Cache de miniaturas", paths: vec![local.join("Microsoft").join("Windows").join("Explorer")], patterns: vec!["thumbcache_*.db"], recurse: false, needs_admin: false, recycle_bin: false },
-        TempCategory { id: "wu_cache", label: "Cache do Windows Update", paths: vec![PathBuf::from(&windir).join("SoftwareDistribution").join("Download")], patterns: vec![], recurse: true, needs_admin: true, recycle_bin: false },
-        TempCategory { id: "inet_cache", label: "Cache da Internet", paths: vec![local.join("Microsoft").join("Windows").join("INetCache")], patterns: vec![], recurse: true, needs_admin: false, recycle_bin: false },
-        TempCategory { id: "crash_dumps", label: "Dumps de falha", paths: vec![local.join("CrashDumps"), PathBuf::from(&windir).join("Minidump")], patterns: vec![], recurse: true, needs_admin: false, recycle_bin: false },
-        TempCategory { id: "recycle_bin", label: "Lixeira", paths: vec![PathBuf::from(format!("{sysdrive}\\$Recycle.Bin"))], patterns: vec![], recurse: true, needs_admin: false, recycle_bin: true },
-        TempCategory { id: "dx_cache", label: "Cache DirectX (D3DSCache)", paths: vec![local.join("D3DSCache")], patterns: vec![], recurse: true, needs_admin: false, recycle_bin: false },
+        TempCategory {
+            id: "user_temp",
+            label: "Temporarios do usuario (%TEMP%)",
+            paths: vec![env_path("TEMP")],
+            patterns: vec![],
+            recurse: true,
+            needs_admin: false,
+            recycle_bin: false,
+        },
+        TempCategory {
+            id: "windows_temp",
+            label: "Temporarios do Windows",
+            paths: vec![PathBuf::from(&windir).join("Temp")],
+            patterns: vec![],
+            recurse: true,
+            needs_admin: true,
+            recycle_bin: false,
+        },
+        TempCategory {
+            id: "prefetch",
+            label: "Prefetch",
+            paths: vec![PathBuf::from(&windir).join("Prefetch")],
+            patterns: vec![],
+            recurse: false,
+            needs_admin: true,
+            recycle_bin: false,
+        },
+        TempCategory {
+            id: "thumbcache",
+            label: "Cache de miniaturas",
+            paths: vec![local.join("Microsoft").join("Windows").join("Explorer")],
+            patterns: vec!["thumbcache_*.db"],
+            recurse: false,
+            needs_admin: false,
+            recycle_bin: false,
+        },
+        TempCategory {
+            id: "wu_cache",
+            label: "Cache do Windows Update",
+            paths: vec![PathBuf::from(&windir)
+                .join("SoftwareDistribution")
+                .join("Download")],
+            patterns: vec![],
+            recurse: true,
+            needs_admin: true,
+            recycle_bin: false,
+        },
+        TempCategory {
+            id: "inet_cache",
+            label: "Cache da Internet",
+            paths: vec![local.join("Microsoft").join("Windows").join("INetCache")],
+            patterns: vec![],
+            recurse: true,
+            needs_admin: false,
+            recycle_bin: false,
+        },
+        TempCategory {
+            id: "crash_dumps",
+            label: "Dumps de falha",
+            paths: vec![
+                local.join("CrashDumps"),
+                PathBuf::from(&windir).join("Minidump"),
+            ],
+            patterns: vec![],
+            recurse: true,
+            needs_admin: false,
+            recycle_bin: false,
+        },
+        TempCategory {
+            id: "recycle_bin",
+            label: "Lixeira",
+            paths: vec![PathBuf::from(format!("{sysdrive}\\$Recycle.Bin"))],
+            patterns: vec![],
+            recurse: true,
+            needs_admin: false,
+            recycle_bin: true,
+        },
+        TempCategory {
+            id: "dx_cache",
+            label: "Cache DirectX (D3DSCache)",
+            paths: vec![local.join("D3DSCache")],
+            patterns: vec![],
+            recurse: true,
+            needs_admin: false,
+            recycle_bin: false,
+        },
     ]
 }
 
@@ -79,35 +156,49 @@ pub fn pattern_match(name: &str, pat: &str) -> bool {
     }
     let mut pos = parts[0].len();
     for part in &parts[1..parts.len() - 1] {
-        if part.is_empty() { continue; }
+        if part.is_empty() {
+            continue;
+        }
         match n[pos..].find(part) {
             Some(i) => pos += i + part.len(),
             None => return false,
         }
     }
     let last = parts[parts.len() - 1];
-    if last.is_empty() { true } else { n.len() >= pos + last.len() && n.ends_with(last) }
+    if last.is_empty() {
+        true
+    } else {
+        n.len() >= pos + last.len() && n.ends_with(last)
+    }
 }
 
 fn collect_files(paths: &[PathBuf], recurse: bool, patterns: &[&str]) -> Vec<(PathBuf, u64)> {
     let mut out = Vec::new();
     for root in paths {
-        if root.as_os_str().is_empty() { continue; }
+        if root.as_os_str().is_empty() {
+            continue;
+        }
         if root.is_file() {
             if let Ok(m) = root.metadata() {
                 out.push((root.clone(), m.len()));
             }
             continue;
         }
-        if !root.exists() { continue; }
+        if !root.exists() {
+            continue;
+        }
         let mut wd = WalkDir::new(root).follow_links(false);
         if !recurse {
             wd = wd.max_depth(1);
         }
         for entry in wd.into_iter().filter_map(Result::ok) {
-            if !entry.file_type().is_file() { continue; }
+            if !entry.file_type().is_file() {
+                continue;
+            }
             let name = entry.file_name().to_string_lossy();
-            if !patterns.is_empty() && !patterns.iter().any(|p| pattern_match(&name, p)) { continue; }
+            if !patterns.is_empty() && !patterns.iter().any(|p| pattern_match(&name, p)) {
+                continue;
+            }
             if let Ok(m) = entry.metadata() {
                 out.push((entry.path().to_path_buf(), m.len()));
             }
@@ -121,7 +212,12 @@ pub fn scan_paths(paths: &[PathBuf], recurse: bool, patterns: &[&str]) -> (u64, 
     (files.iter().map(|(_, s)| *s).sum(), files.len() as u64)
 }
 
-pub fn clean_paths(paths: &[PathBuf], recurse: bool, patterns: &[&str], dry_run: bool) -> CleanResult {
+pub fn clean_paths(
+    paths: &[PathBuf],
+    recurse: bool,
+    patterns: &[&str],
+    dry_run: bool,
+) -> CleanResult {
     let files = collect_files(paths, recurse, patterns);
     let mut res = CleanResult::default();
     for (p, size) in files {
@@ -138,7 +234,10 @@ pub fn clean_paths(paths: &[PathBuf], recurse: bool, patterns: &[&str], dry_run:
             Err(e) => {
                 res.failed += 1;
                 if res.details.len() < 25 {
-                    res.details.push(format!("{}: {e}", p.file_name().unwrap_or_default().to_string_lossy()));
+                    res.details.push(format!(
+                        "{}: {e}",
+                        p.file_name().unwrap_or_default().to_string_lossy()
+                    ));
                 }
             }
         }
@@ -147,22 +246,53 @@ pub fn clean_paths(paths: &[PathBuf], recurse: bool, patterns: &[&str], dry_run:
 }
 
 fn recycle_bin_info() -> (u64, u64) {
-    let script = "$shell = New-Object -ComObject Shell.Application; $bin = $shell.NameSpace(10); $b = [int64]0; $n = 0; foreach ($i in @($bin.Items())) { $b += $i.Size; $n++ }; @{ bytes = $b; files = $n }";
+    // Conta apenas itens cujo caminho original esta na unidade do sistema (o mesmo
+    // escopo de `Clear-RecycleBin -DriveLetter` usado na limpeza).
+    let script = "$shell = New-Object -ComObject Shell.Application; $bin = $shell.NameSpace(10); $b = [int64]0; $n = 0; $sd = [string]$env:SystemDrive; foreach ($i in @($bin.Items())) { $p = [string]$i.Path; if ($p -and $p.StartsWith($sd, [System.StringComparison]::OrdinalIgnoreCase)) { $b += $i.Size; $n++ } }; @{ bytes = $b; files = $n }";
     match proc::run_ps_json(script, None, 60) {
-        Ok(v) => (v["bytes"].as_u64().unwrap_or(0), v["files"].as_u64().unwrap_or(0)),
+        Ok(v) => (
+            v["bytes"].as_u64().unwrap_or(0),
+            v["files"].as_u64().unwrap_or(0),
+        ),
         Err(_) => (0, 0),
     }
 }
 
+/// Extrai a letra da unidade de entradas como `C:`, `C:\`, `"C:"` ou `c`.
+pub fn normalize_drive_letter(drive: &str) -> Result<char, String> {
+    let t = drive
+        .trim()
+        .trim_matches('"')
+        .trim_end_matches(['\\', '/'])
+        .trim_end_matches(':')
+        .trim();
+    let mut chars = t.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphabetic() => Ok(c.to_ascii_uppercase()),
+        _ => Err(format!(
+            "unidade invalida: {drive:?} (use uma letra, ex.: C:)"
+        )),
+    }
+}
+
 pub fn scan_temp() -> Vec<TempScan> {
-    temp_categories().into_iter().map(|c| {
-        let (bytes, files) = if c.recycle_bin {
-            recycle_bin_info()
-        } else {
-            scan_paths(&c.paths, c.recurse, &c.patterns)
-        };
-        TempScan { category_id: c.id.to_string(), label: c.label.to_string(), bytes, files, needs_admin: c.needs_admin }
-    }).collect()
+    temp_categories()
+        .into_iter()
+        .map(|c| {
+            let (bytes, files) = if c.recycle_bin {
+                recycle_bin_info()
+            } else {
+                scan_paths(&c.paths, c.recurse, &c.patterns)
+            };
+            TempScan {
+                category_id: c.id.to_string(),
+                label: c.label.to_string(),
+                bytes,
+                files,
+                needs_admin: c.needs_admin,
+            }
+        })
+        .collect()
 }
 
 pub fn clean_temp(category_ids: &[String], dry_run: bool) -> CleanResult {
@@ -174,13 +304,37 @@ pub fn clean_temp(category_ids: &[String], dry_run: bool) -> CleanResult {
         let mut r = if c.recycle_bin {
             let (bytes, files) = recycle_bin_info();
             if dry_run {
-                CleanResult { freed_bytes: bytes, deleted: files, failed: 0, details: vec![] }
+                CleanResult {
+                    freed_bytes: bytes,
+                    deleted: files,
+                    failed: 0,
+                    details: vec![],
+                }
             } else {
-                let (ok, out) = proc::run_ps("Clear-RecycleBin -Force -Confirm:$false -ErrorAction SilentlyContinue", None, 120);
+                let letter = normalize_drive_letter(
+                    &std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into()),
+                )
+                .unwrap_or('C')
+                .to_string();
+                let (ok, out) = proc::run_ps(
+                    "Clear-RecycleBin -DriveLetter $letter -Force -Confirm:$false -ErrorAction Stop; 'ok'",
+                    Some(&json!({"letter": letter})),
+                    120,
+                );
                 if ok {
-                    CleanResult { freed_bytes: bytes, deleted: files, failed: 0, details: vec![] }
+                    CleanResult {
+                        freed_bytes: bytes,
+                        deleted: files,
+                        failed: 0,
+                        details: vec![],
+                    }
                 } else {
-                    CleanResult { freed_bytes: 0, deleted: 0, failed: 1, details: vec![out] }
+                    CleanResult {
+                        freed_bytes: 0,
+                        deleted: 0,
+                        failed: 1,
+                        details: vec![out.chars().take(300).collect()],
+                    }
                 }
             }
         } else {
@@ -206,13 +360,22 @@ pub struct DiskReport {
 
 pub fn analyze_disk(path: &Path, top: usize) -> DiskReport {
     if !path.exists() {
-        return DiskReport { error: Some(format!("caminho nao encontrado: {}", path.display())), ..Default::default() };
+        return DiskReport {
+            error: Some(format!("caminho nao encontrado: {}", path.display())),
+            ..Default::default()
+        };
     }
     let mut total = 0u64;
     let mut dir_sizes: std::collections::HashMap<PathBuf, u64> = std::collections::HashMap::new();
     let mut files: Vec<(String, u64)> = Vec::new();
-    for entry in WalkDir::new(path).follow_links(false).into_iter().filter_map(Result::ok) {
-        if !entry.file_type().is_file() { continue; }
+    for entry in WalkDir::new(path)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
         total += size;
         let p = entry.path();
@@ -226,24 +389,41 @@ pub fn analyze_disk(path: &Path, top: usize) -> DiskReport {
         let s = p.to_string_lossy().into_owned();
         files.push((s, size));
     }
-    let mut top_dirs: Vec<(String, u64)> = dir_sizes.into_iter().map(|(k, v)| (k.to_string_lossy().into_owned(), v)).collect();
+    let mut top_dirs: Vec<(String, u64)> = dir_sizes
+        .into_iter()
+        .map(|(k, v)| (k.to_string_lossy().into_owned(), v))
+        .collect();
     top_dirs.sort_by(|a, b| b.1.cmp(&a.1));
     top_dirs.truncate(top);
     files.sort_by(|a, b| b.1.cmp(&a.1));
     files.truncate(top);
-    DiskReport { total_bytes: total, top_dirs, top_files: files, error: None }
+    DiskReport {
+        total_bytes: total,
+        top_dirs,
+        top_files: files,
+        error: None,
+    }
 }
 
 // ------------------------- Defender -------------------------
 
 pub fn find_mpcmdrun() -> Option<PathBuf> {
-    let platform = PathBuf::from(r"C:\ProgramData\Microsoft\Windows Defender\Platform");
+    let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
+    let platform = PathBuf::from(pd)
+        .join("Microsoft")
+        .join("Windows Defender")
+        .join("Platform");
     let mut best: Option<(Vec<u32>, PathBuf)> = None;
     if let Ok(rd) = std::fs::read_dir(&platform) {
         for e in rd.flatten() {
             let p = e.path().join("MpCmdRun.exe");
             if p.exists() {
-                let ver: Vec<u32> = e.file_name().to_string_lossy().split('.').filter_map(|x| x.parse().ok()).collect();
+                let ver: Vec<u32> = e
+                    .file_name()
+                    .to_string_lossy()
+                    .split('.')
+                    .filter_map(|x| x.parse().ok())
+                    .collect();
                 if best.as_ref().map(|(b, _)| ver > *b).unwrap_or(true) {
                     best = Some((ver, p));
                 }
@@ -253,8 +433,15 @@ pub fn find_mpcmdrun() -> Option<PathBuf> {
     if let Some((_, p)) = best {
         return Some(p);
     }
-    let fallback = PathBuf::from(r"C:\Program Files\Windows Defender\MpCmdRun.exe");
-    if fallback.exists() { Some(fallback) } else { None }
+    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let fallback = PathBuf::from(pf)
+        .join("Windows Defender")
+        .join("MpCmdRun.exe");
+    if fallback.exists() {
+        Some(fallback)
+    } else {
+        None
+    }
 }
 
 pub fn defender_status() -> Value {
@@ -308,9 +495,16 @@ $rows
     }
 }
 
-pub fn defender_update_signatures(task: Option<&TaskCtx>, log: &mut dyn FnMut(&str)) -> Result<String, String> {
+pub fn defender_update_signatures(
+    task: Option<&TaskCtx>,
+    log: &mut dyn FnMut(&str),
+) -> Result<String, String> {
     let r = proc::run_ps_streaming("Update-MpSignature", None, task, log);
-    if r.ok() { Ok("Assinaturas atualizadas".into()) } else { Err(r.stderr.chars().take(300).collect()) }
+    if r.ok() {
+        Ok("Assinaturas atualizadas".into())
+    } else {
+        Err(r.stderr.chars().take(300).collect())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -319,10 +513,52 @@ pub struct ScanOutcome {
     pub output_tail: Vec<String>,
     pub detections: Vec<String>,
     pub canceled: bool,
+    /// O teto de tempo estourou e o MpCmdRun foi encerrado: NAO conta como cobertura.
+    #[serde(default)]
+    pub timed_out: bool,
+    /// O processo nem iniciou (ex.: executavel ausente): NAO conta como cobertura.
+    #[serde(default)]
+    pub spawn_failed: bool,
+}
+
+impl ScanOutcome {
+    /// Exit codes documentados do MpCmdRun -Scan: 0 = nada encontrado, 2 = ameaca encontrada.
+    /// Qualquer outra coisa (erro de uso, timeout, cancelamento, falha ao iniciar) nao e cobertura valida.
+    pub fn scan_completed(&self) -> bool {
+        !self.canceled
+            && !self.timed_out
+            && !self.spawn_failed
+            && (self.exit_code == 0 || self.exit_code == 2)
+    }
+
+    pub fn described_failure(&self) -> Option<String> {
+        if self.scan_completed() {
+            return None;
+        }
+        if self.spawn_failed {
+            Some("MpCmdRun nao pode ser iniciado".into())
+        } else if self.canceled {
+            Some("scan cancelado pelo usuario".into())
+        } else if self.timed_out {
+            Some("scan excedeu o tempo limite e foi encerrado".into())
+        } else {
+            Some(format!(
+                "codigo de saida {} do MpCmdRun indica falha/uso invalido",
+                self.exit_code
+            ))
+        }
+    }
 }
 
 /// Roda MpCmdRun. kind: "Quick" | "Full" | "Custom"; path obrigatorio em Custom.
-pub fn defender_scan(kind: &str, path: Option<&Path>, disable_remediation: bool, task: Option<&TaskCtx>, log: &mut dyn FnMut(&str)) -> Result<ScanOutcome, String> {
+/// `-DisableRemediation` so tem efeito no scan Custom (limitacao documentada do MpCmdRun).
+pub fn defender_scan(
+    kind: &str,
+    path: Option<&Path>,
+    disable_remediation: bool,
+    task: Option<&TaskCtx>,
+    log: &mut dyn FnMut(&str),
+) -> Result<ScanOutcome, String> {
     let exe = find_mpcmdrun().ok_or("MpCmdRun.exe nao encontrado")?;
     let mut args: Vec<String> = vec!["-Scan".into(), "-ScanType".into()];
     let scan_type = match kind {
@@ -331,13 +567,19 @@ pub fn defender_scan(kind: &str, path: Option<&Path>, disable_remediation: bool,
         _ => "1",
     };
     args.push(scan_type.into());
-    if disable_remediation {
-        args.push("-DisableRemediation".into());
-    }
     if kind == "Custom" {
         let p = path.ok_or("caminho obrigatorio para scan Custom")?;
-        args.push("-FilePath".into());
+        if !p.exists() {
+            return Err(format!("caminho do scan nao encontrado: {}", p.display()));
+        }
+        if disable_remediation {
+            args.push("-DisableRemediation".into());
+        }
+        // O flag do MpCmdRun para -ScanType 3 e `-File` (nao `-FilePath`, que e do -Restore).
+        args.push("-File".into());
         args.push(p.to_string_lossy().into_owned());
+    } else if disable_remediation {
+        log("Aviso: -DisableRemediation so vale para scan Custom; no scan rapido/completo o Defender pode remediar.");
     }
     log(&format!("MpCmdRun {} {}", exe.display(), args.join(" ")));
     let r = proc::run_streaming(exe.to_string_lossy().as_ref(), &args, None, &[], task, log);
@@ -345,66 +587,191 @@ pub fn defender_scan(kind: &str, path: Option<&Path>, disable_remediation: bool,
     let mut detections = Vec::new();
     for l in &lines {
         let low = l.to_lowercase();
-        if low.contains("threat") || low.contains("found") || low.contains("detected") || low.contains("ameaça") || low.contains("ameaca") {
+        if low.contains("threat")
+            || low.contains("found")
+            || low.contains("detected")
+            || low.contains("ameaça")
+            || low.contains("ameaca")
+        {
             if !low.contains("no threat") && !low.contains("0 threat") && !low.contains("found 0") {
                 detections.push(l.trim().to_string());
             }
         }
     }
-    let tail: Vec<String> = lines.iter().rev().take(25).cloned().collect::<Vec<_>>().into_iter().rev().collect();
-    if r.code != 0 && r.stderr.trim().not_empty() {
+    let tail: Vec<String> = lines
+        .iter()
+        .rev()
+        .take(25)
+        .cloned()
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if r.code != 0 && !r.stderr.trim().is_empty() {
         log(&format!("MpCmdRun codigo {}: {}", r.code, r.stderr.trim()));
     }
-    Ok(ScanOutcome { exit_code: r.code, output_tail: if tail.is_empty() { r.stderr.lines().map(|s| s.to_string()).collect() } else { tail }, detections, canceled: r.canceled })
+    Ok(ScanOutcome {
+        exit_code: r.code,
+        output_tail: if tail.is_empty() {
+            r.stderr.lines().map(|s| s.to_string()).collect()
+        } else {
+            tail
+        },
+        detections,
+        canceled: r.canceled,
+        timed_out: r.timed_out,
+        spawn_failed: r.spawn_failed,
+    })
 }
 
-trait NotEmpty { fn not_empty(&self) -> bool; }
-impl NotEmpty for str { fn not_empty(&self) -> bool { !self.trim().is_empty() } }
-
 pub fn defender_remove_threat(ids: &[i64]) -> Result<String, String> {
-    if ids.is_empty() { return Err("nenhuma ameaca selecionada".into()); }
-    let list = ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
-    let script = format!("foreach ($id in @({list})) {{ Remove-MpThreat -ThreatID $id -ErrorAction Stop }}; 'ok'");
+    if ids.is_empty() {
+        return Err("nenhuma ameaca selecionada".into());
+    }
+    let list = ids
+        .iter()
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let script = format!(
+        "foreach ($id in @({list})) {{ Remove-MpThreat -ThreatID $id -ErrorAction Stop }}; 'ok'"
+    );
     let (ok, out) = proc::run_ps(&script, None, 120);
-    if ok { Ok("Ameaças removidas".into()) } else { Err(out.chars().take(400).collect()) }
+    if ok {
+        Ok("Ameaças removidas".into())
+    } else {
+        Err(out.chars().take(400).collect())
+    }
 }
 
 // ------------------------- Reparo / sistema / rede -------------------------
 
-pub fn run_stream(program: &str, args: &[String], task: Option<&TaskCtx>, log: &mut dyn FnMut(&str)) -> proc::ProcResult {
+pub fn run_stream(
+    program: &str,
+    args: &[String],
+    task: Option<&TaskCtx>,
+    log: &mut dyn FnMut(&str),
+) -> proc::ProcResult {
     log(&format!("> {program} {}", args.join(" ")));
-    proc::run_streaming(program, args, None, &[], task, log)
+    let exe = if program.contains(['\\', '/']) {
+        program.to_string()
+    } else {
+        proc::system32_exe(program)
+    };
+    proc::run_streaming(&exe, args, None, &[], task, log)
 }
 
-pub fn create_restore_point(desc: &str, task: Option<&TaskCtx>, log: &mut dyn FnMut(&str)) -> Result<String, String> {
-    // Habilita System Restore se necessario e cria o ponto (requer admin).
-    let script = "$ErrorActionPreference='Stop'; try { Enable-ComputerRestore -Drive \"$env:SystemDrive\\\" } catch {}; Checkpoint-Computer -Description $desc -RestorePointType 'MODIFY_SETTINGS'; 'ponto criado'";
-    let r = proc::run_ps_streaming(script, Some(&json!({"desc": desc})), task, log);
-    if r.ok() { Ok("Ponto de restauração criado".into()) } else { Err(format!("falha ao criar ponto: {}", r.stdout.chars().rev().take(300).collect::<String>())) }
+pub fn create_restore_point(
+    desc: &str,
+    _task: Option<&TaskCtx>,
+    log: &mut dyn FnMut(&str),
+) -> Result<String, String> {
+    // Habilita System Restore se necessario e cria o ponto (requer admin). Depois confere
+    // se o ponto existe de fato: o Checkpoint-Computer tem limite padrao de 1 ponto/24h e
+    // pode ser bloqueado silenciosamente.
+    let script = "\
+$ErrorActionPreference='Stop'
+try { Enable-ComputerRestore -Drive \"$env:SystemDrive\\\" } catch {}
+Checkpoint-Computer -Description $desc -RestorePointType 'MODIFY_SETTINGS'
+$last = Get-ComputerRestorePoint -ErrorAction SilentlyContinue | Sort-Object SequenceNumber -Descending | Select-Object -First 1
+if ($null -eq $last) { throw 'nenhum ponto de restauracao encontrado apos a tentativa (limite de 1 ponto a cada 24h ou Protecao do Sistema desativada)' }
+@{ seq = [int]$last.SequenceNumber; desc = [string]$last.Description; created = [string]$last.CreationTime }";
+    log(&format!("Criando ponto de restauracao: {desc}"));
+    match proc::run_ps_json(script, Some(&json!({"desc": desc})), 300) {
+        Ok(v) => {
+            let seq = v.get("seq").and_then(|x| x.as_i64()).unwrap_or(0);
+            let created = v.get("created").and_then(|x| x.as_str()).unwrap_or("");
+            let msg = format!("Ponto de restauração verificado (seq {seq}, {created})");
+            log(&msg);
+            Ok(msg)
+        }
+        Err(e) => Err(format!(
+            "falha ao criar ponto: {}",
+            e.chars().take(400).collect::<String>()
+        )),
+    }
 }
 
-pub fn dism_component_cleanup(task: Option<&TaskCtx>, log: &mut dyn FnMut(&str)) -> proc::ProcResult {
-    run_stream("dism.exe", &["/Online".into(), "/Cleanup-Image".into(), "/StartComponentCleanup".into()], task, log)
+pub fn dism_component_cleanup(
+    task: Option<&TaskCtx>,
+    log: &mut dyn FnMut(&str),
+) -> proc::ProcResult {
+    run_stream(
+        "dism.exe",
+        &[
+            "/Online".into(),
+            "/Cleanup-Image".into(),
+            "/StartComponentCleanup".into(),
+        ],
+        task,
+        log,
+    )
 }
 
 pub fn sfc_scan(task: Option<&TaskCtx>, log: &mut dyn FnMut(&str)) -> proc::ProcResult {
     run_stream("sfc.exe", &["/scannow".into()], task, log)
 }
 
-pub fn chkdsk_readonly(drive: &str, task: Option<&TaskCtx>, log: &mut dyn FnMut(&str)) -> proc::ProcResult {
-    let d = drive.trim_end_matches(':').trim_end_matches('\\');
-    run_stream("chkdsk.exe", &[format!("{d}:"), "/scan".into()], task, log)
+pub fn chkdsk_readonly(
+    drive: &str,
+    task: Option<&TaskCtx>,
+    log: &mut dyn FnMut(&str),
+) -> proc::ProcResult {
+    let letter = match normalize_drive_letter(drive) {
+        Ok(l) => l,
+        Err(e) => {
+            return proc::ProcResult {
+                code: -1,
+                stderr: e,
+                ..Default::default()
+            }
+        }
+    };
+    run_stream(
+        "chkdsk.exe",
+        &[format!("{letter}:"), "/scan".into()],
+        task,
+        log,
+    )
 }
 
-pub fn optimize_volume(drive: &str, task: Option<&TaskCtx>, log: &mut dyn FnMut(&str)) -> proc::ProcResult {
-    let d = drive.trim_end_matches(':').trim_end_matches('\\').trim_end_matches('"');
+pub fn optimize_volume(
+    drive: &str,
+    task: Option<&TaskCtx>,
+    log: &mut dyn FnMut(&str),
+) -> proc::ProcResult {
+    let letter = match normalize_drive_letter(drive) {
+        Ok(l) => l,
+        Err(e) => {
+            return proc::ProcResult {
+                code: -1,
+                stderr: e,
+                ..Default::default()
+            }
+        }
+    };
     let script = "Optimize-Volume -DriveLetter $drive -ReTrim -Defrag -Verbose";
-    proc::run_ps_streaming(script, Some(&json!({"drive": d})), task, log)
+    proc::run_ps_streaming(
+        script,
+        Some(&json!({"drive": letter.to_string()})),
+        task,
+        log,
+    )
 }
 
 pub fn dns_flush() -> Result<String, String> {
-    let r = proc::run_command("ipconfig.exe", &["/flushdns".into()], None, &[], Some(Duration::from_secs(30)));
-    if r.ok() { Ok("Cache DNS limpo".into()) } else { Err(r.stderr.chars().take(300).collect()) }
+    let r = proc::run_command(
+        &proc::system32_exe("ipconfig.exe"),
+        &["/flushdns".into()],
+        None,
+        &[],
+        Some(Duration::from_secs(30)),
+    );
+    if r.ok() {
+        Ok("Cache DNS limpo".into())
+    } else {
+        Err(r.stderr.chars().take(300).collect())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -416,12 +783,15 @@ pub struct DnsProbe {
 }
 
 pub fn parse_dns_benchmark(v: &Value) -> Vec<DnsProbe> {
-    as_array(v.clone()).into_iter().map(|item| DnsProbe {
-        server: item["server"].as_str().unwrap_or("").to_string(),
-        label: item["label"].as_str().unwrap_or("").to_string(),
-        ms: item["ms"].as_f64().unwrap_or(-1.0),
-        ok: item["ok"].as_bool().unwrap_or(false),
-    }).collect()
+    as_array(v.clone())
+        .into_iter()
+        .map(|item| DnsProbe {
+            server: item["server"].as_str().unwrap_or("").to_string(),
+            label: item["label"].as_str().unwrap_or("").to_string(),
+            ms: item["ms"].as_f64().unwrap_or(-1.0),
+            ok: item["ok"].as_bool().unwrap_or(false),
+        })
+        .collect()
 }
 
 pub fn dns_benchmark() -> Vec<DnsProbe> {
@@ -514,7 +884,11 @@ mod tests {
         let f = root.join("preso.tmp");
         std::fs::write(&f, b"abc").unwrap();
         // share mode 0 = sem compartilhamento: impede delete enquanto aberto
-        let handle = std::fs::OpenOptions::new().read(true).share_mode(0).open(&f).unwrap();
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&f)
+            .unwrap();
         let res = clean_paths(&[root.clone()], true, &[], false);
         assert_eq!(res.deleted, 0);
         assert_eq!(res.failed, 1);
@@ -565,7 +939,67 @@ mod tests {
         assert_eq!(probes[0].label, "Cloudflare");
         assert!((probes[0].ms - 12.5).abs() < 0.001);
         assert!(probes[1].ok);
-        let single = parse_dns_benchmark(&json!({"server":"9.9.9.9","label":"Quad9","ms":5,"ok":true}));
+        let single =
+            parse_dns_benchmark(&json!({"server":"9.9.9.9","label":"Quad9","ms":5,"ok":true}));
         assert_eq!(single.len(), 1);
+    }
+
+    #[test]
+    fn normalize_drive_letter_variants() {
+        for input in ["C:", "C:\\", "c:/", " \"C:\" ", "C"] {
+            assert_eq!(
+                normalize_drive_letter(input).unwrap(),
+                'C',
+                "entrada {input:?}"
+            );
+        }
+        assert!(normalize_drive_letter("").is_err());
+        assert!(normalize_drive_letter("CC").is_err());
+        assert!(normalize_drive_letter("1:").is_err());
+        assert!(normalize_drive_letter("C:\\pasta").is_err());
+    }
+
+    #[test]
+    fn scan_outcome_codes_define_coverage() {
+        let ok0 = ScanOutcome {
+            exit_code: 9,
+            ..Default::default()
+        };
+        assert_eq!(ok0.exit_code, 9);
+        let ok0 = ScanOutcome {
+            exit_code: -1,
+            ..Default::default()
+        };
+        assert!(
+            !ok0.scan_completed(),
+            "falha/uso invalido nao pode contar como cobertura"
+        );
+        assert!(ok0.described_failure().is_some());
+        let ok0 = ScanOutcome::default();
+        assert!(ok0.scan_completed(), "exit 0 = concluido");
+        let ok2 = ScanOutcome {
+            exit_code: 2,
+            detections: vec!["Threat found".into()],
+            ..Default::default()
+        };
+        assert!(ok2.scan_completed(), "exit 2 = concluido com deteccao");
+        let created = ScanOutcome {
+            exit_code: 0,
+            canceled: true,
+            ..Default::default()
+        };
+        assert!(!created.scan_completed());
+        let timeout = ScanOutcome {
+            exit_code: 0,
+            timed_out: true,
+            ..Default::default()
+        };
+        assert!(!timeout.scan_completed());
+        let nf = ScanOutcome {
+            exit_code: 0,
+            spawn_failed: true,
+            ..Default::default()
+        };
+        assert!(!nf.scan_completed());
     }
 }

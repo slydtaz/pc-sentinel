@@ -25,8 +25,14 @@ fn dpapi_protect(text: &str) -> Result<String, String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{CryptProtectData, CRYPT_INTEGER_BLOB};
     let raw = text.as_bytes().to_vec();
-    let in_blob = CRYPT_INTEGER_BLOB { cbData: raw.len() as u32, pbData: raw.as_ptr() as *mut u8 };
-    let mut out_blob = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: raw.len() as u32,
+        pbData: raw.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
     let ok = unsafe {
         CryptProtectData(
             &in_blob,
@@ -54,10 +60,20 @@ fn dpapi_protect(text: &str) -> Result<String, String> {
 fn dpapi_unprotect(token: &str) -> Result<String, String> {
     use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData, CRYPT_INTEGER_BLOB};
-    let Some(b64) = token.strip_prefix("dpapi:") else { return Ok(String::new()); };
-    let raw = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?;
-    let in_blob = CRYPT_INTEGER_BLOB { cbData: raw.len() as u32, pbData: raw.as_ptr() as *mut u8 };
-    let mut out_blob = CRYPT_INTEGER_BLOB { cbData: 0, pbData: std::ptr::null_mut() };
+    let Some(b64) = token.strip_prefix("dpapi:") else {
+        return Ok(String::new());
+    };
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|e| e.to_string())?;
+    let in_blob = CRYPT_INTEGER_BLOB {
+        cbData: raw.len() as u32,
+        pbData: raw.as_ptr() as *mut u8,
+    };
+    let mut out_blob = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: std::ptr::null_mut(),
+    };
     let ok = unsafe {
         CryptUnprotectData(
             &in_blob,
@@ -83,13 +99,18 @@ fn dpapi_unprotect(token: &str) -> Result<String, String> {
 
 #[cfg(not(windows))]
 fn dpapi_protect(text: &str) -> Result<String, String> {
-    Ok(format!("b64:{}", base64::engine::general_purpose::STANDARD.encode(text.as_bytes())))
+    Ok(format!(
+        "b64:{}",
+        base64::engine::general_purpose::STANDARD.encode(text.as_bytes())
+    ))
 }
 
 #[cfg(not(windows))]
 fn dpapi_unprotect(token: &str) -> Result<String, String> {
     if let Some(b) = token.strip_prefix("b64:") {
-        let raw = base64::engine::general_purpose::STANDARD.decode(b).map_err(|e| e.to_string())?;
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(b)
+            .map_err(|e| e.to_string())?;
         return Ok(String::from_utf8_lossy(&raw).into_owned());
     }
     Ok(String::new())
@@ -97,8 +118,12 @@ fn dpapi_unprotect(token: &str) -> Result<String, String> {
 
 pub fn mask_secret(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
-    if chars.is_empty() { return String::new(); }
-    if chars.len() <= 8 { return "*".repeat(chars.len()); }
+    if chars.is_empty() {
+        return String::new();
+    }
+    if chars.len() <= 8 {
+        return "*".repeat(chars.len());
+    }
     let first: String = chars[..4].iter().collect();
     let last: String = chars[chars.len() - 4..].iter().collect();
     format!("{first}…{last}")
@@ -118,13 +143,26 @@ impl Config {
                 merged.insert(k, v);
             }
         }
-        Self { data: merged, path: path.unwrap_or_else(paths::config_path) }
+        Self {
+            data: merged,
+            path: path.unwrap_or_else(paths::config_path),
+        }
     }
 
     pub fn load(path: Option<&Path>) -> Self {
-        let p = path.map(|x| x.to_path_buf()).unwrap_or_else(paths::config_path);
-        let data = std::fs::read_to_string(&p).ok()
-            .and_then(|s| serde_json::from_str::<Map<String, Value>>(&s).ok());
+        let p = path
+            .map(|x| x.to_path_buf())
+            .unwrap_or_else(paths::config_path);
+        let data = std::fs::read_to_string(&p).ok().and_then(|s| {
+            match serde_json::from_str::<Map<String, Value>>(&s) {
+                Ok(m) => Some(m),
+                Err(_) => {
+                    // Nao sobrescreve silenciosamente a config original: guarda copia para recuperacao manual.
+                    let _ = std::fs::write(p.with_extension("json.corrompido"), &s);
+                    None
+                }
+            }
+        });
         Self::new(data, Some(p))
     }
 
@@ -132,10 +170,17 @@ impl Config {
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let text = serde_json::to_string_pretty(&Value::Object(self.data.clone())).map_err(|e| e.to_string())?;
-        let tmp = self.path.with_extension("json.tmp");
+        let text = serde_json::to_string_pretty(&Value::Object(self.data.clone()))
+            .map_err(|e| e.to_string())?;
+        // tmp unico por processo (duas instancias nao colidem) + rename atomico.
+        let tmp = self
+            .path
+            .with_extension(format!("json.tmp-{}", std::process::id()));
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &self.path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })?;
         Ok(())
     }
 
@@ -144,11 +189,18 @@ impl Config {
     }
 
     pub fn get_str(&self, key: &str) -> Option<String> {
-        self.data.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())
+        self.data
+            .get(key)
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
     }
 
     pub fn get_bool(&self, key: &str) -> bool {
-        self.data.get(key).and_then(|v| v.as_bool()).unwrap_or(false)
+        self.data
+            .get(key)
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
     }
 
     pub fn get_i64(&self, key: &str) -> i64 {
@@ -156,8 +208,14 @@ impl Config {
     }
 
     pub fn get_string_list(&self, key: &str) -> Vec<String> {
-        self.data.get(key).and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+        self.data
+            .get(key)
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -176,7 +234,11 @@ impl Config {
         let Some(obj) = secrets.as_object_mut() else {
             *secrets = json!({});
             let obj = secrets.as_object_mut().unwrap();
-            if value.is_empty() { obj.remove(name); } else { obj.insert(name.into(), json!(dpapi_protect(value)?)); }
+            if value.is_empty() {
+                obj.remove(name);
+            } else {
+                obj.insert(name.into(), json!(dpapi_protect(value)?));
+            }
             return Ok(());
         };
         if value.is_empty() {
@@ -188,8 +250,15 @@ impl Config {
     }
 
     pub fn get_secret(&self, name: &str) -> String {
-        let token = self.data.get("secrets").and_then(|s| s.get(name)).and_then(|v| v.as_str()).unwrap_or("");
-        if token.is_empty() { return String::new(); }
+        let token = self
+            .data
+            .get("secrets")
+            .and_then(|s| s.get(name))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if token.is_empty() {
+            return String::new();
+        }
         dpapi_unprotect(token).unwrap_or_default()
     }
 }
@@ -206,7 +275,10 @@ mod tests {
 
     #[test]
     fn defaults_are_present() {
-        let cfg = Config::new(None, Some(std::env::temp_dir().join("pc-sentinel-cfg-test.json")));
+        let cfg = Config::new(
+            None,
+            Some(std::env::temp_dir().join("pc-sentinel-cfg-test.json")),
+        );
         assert_eq!(cfg.get_i64("vt_daily_budget"), 450);
         assert_eq!(cfg.get_str("tron_profile").as_deref(), Some("padrão"));
         assert!(!cfg.get_bool("vt_allow_upload"));
@@ -214,8 +286,12 @@ mod tests {
 
     #[test]
     fn dpapi_roundtrip_and_secret_not_plaintext() {
-        let mut cfg = Config::new(None, Some(std::env::temp_dir().join("pc-sentinel-cfg-secret.json")));
-        cfg.set_secret("vt_api_key", "chave-super-secreta-123").unwrap();
+        let mut cfg = Config::new(
+            None,
+            Some(std::env::temp_dir().join("pc-sentinel-cfg-secret.json")),
+        );
+        cfg.set_secret("vt_api_key", "chave-super-secreta-123")
+            .unwrap();
         let raw = serde_json::to_string(&cfg.data).unwrap();
         assert!(!raw.contains("chave-super-secreta-123"));
         // Em Windows DPAPI deve funcionar; se falhar, o segredo fica vazio e o teste avisa.

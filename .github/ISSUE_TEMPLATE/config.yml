@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Discussions (dúvidas e ideias)
+    url: https://github.com/slydtaz/pc-sentinel/discussions
+    about: Perguntas, ideias em aberto e uso do app. Use antes de abrir uma issue.
+  - name: Reportar vulnerabilidade (privado)
+    url: https://github.com/slydtaz/pc-sentinel/security/advisories/new
+    about: Canal privado do GitHub para problemas de segurança. Leia o SECURITY.md antes.
+  - name: Código de conduta
+    url: https://github.com/slydtaz/pc-sentinel/blob/main/CODE_OF_CONDUCT.md
+    about: Como reportar comportamento inadequado e quais são as expectativas da comunidade.

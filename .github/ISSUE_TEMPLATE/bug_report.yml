@@ -1,0 +1,102 @@
+name: Relatório de bug
+description: Relate um defeito do PC Sentinel (Tron, ferramentas do Windows, booster, jogos ou atualizações).
+title: "[BUG] "
+labels:
+  - bug
+  - triagem
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado pelo relato. Quanto mais preciso, mais rápido resolvemos.
+
+        **Não reporte aqui** vulnerabilidade de segurança: use o canal privado descrito em
+        `SECURITY.md`.
+
+  - type: input
+    id: app-version
+    attributes:
+      label: Versão do PC Sentinel
+      description: Versão mostrada na interface (ou `1.0.0` se não souber).
+      placeholder: "1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: windows-version
+    attributes:
+      label: Versão do Windows
+      description: Saída de `winver` — por exemplo `Windows 11 23H2 build 22631`.
+      placeholder: "Windows 11 23H2 build 22631"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área afetada
+      options:
+        - TronScript
+        - Ferramentas do Windows
+        - Booster (tweaks e reversão)
+        - Verificação de jogos
+        - Central de atualizações
+        - Configurações / segredos
+        - Interface
+        - Outro
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: O que aconteceu
+      description: O que o app fez (ou deixou de fazer) e o que você esperava.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Passos para reproduzir
+      description: Lista numerada, do estado inicial até o erro.
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Resultado esperado
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Resultado obtido
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log (opcional)
+      description: |
+        Trecho de `data/logs/sentinel.log`. **Revise antes de colar**: remova caminhos com seu
+        nome de usuário e qualquer chave ou token.
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Confirmações
+      options:
+        - label: Removi do log qualquer chave, token ou dado pessoal antes de colar.
+          required: true
+        - label: Este relato é sobre defeito do PC Sentinel, não pedido para burlar DRM, ativar jogos ou remover proteção.
+          required: true
+        - label: Este não é um relato de segurança (nesse caso, uso o canal privado de Security Advisories).
+          required: true

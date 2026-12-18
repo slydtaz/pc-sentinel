@@ -1,21 +1,17 @@
 pub mod core;
+pub mod ui;
 
 pub fn run() -> eframe::Result {
-    let options = eframe::NativeOptions::default();
+    let options = eframe::NativeOptions {
+        viewport: eframe::egui::ViewportBuilder::default()
+            .with_inner_size([1200.0, 800.0])
+            .with_min_inner_size([980.0, 640.0])
+            .with_title("PC Sentinel"),
+        ..Default::default()
+    };
     eframe::run_native(
         "PC Sentinel",
         options,
-        Box::new(|_cc| Ok(Box::new(Probe::default()))),
+        Box::new(|cc| Ok(Box::new(ui::App::new(cc)))),
     )
-}
-
-#[derive(Default)]
-struct Probe;
-
-impl eframe::App for Probe {
-    fn update(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
-        eframe::egui::CentralPanel::default().show(ctx, |ui| {
-            ui.heading("PC Sentinel");
-        });
-    }
 }

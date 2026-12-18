@@ -53,14 +53,16 @@ where
     let ctx = TaskCtx::new();
     let (tx, rx) = mpsc::channel();
     let ctx2 = ctx.clone();
-    let _ = thread::Builder::new().name(format!("task-{name}")).spawn(move || {
-        let res = f(ctx2.clone());
-        if let Err(e) = &res {
-            ctx2.log(format!("Erro: {e}"));
-        }
-        ctx2.done.store(true, Ordering::SeqCst);
-        let _ = tx.send(res);
-    });
+    let _ = thread::Builder::new()
+        .name(format!("task-{name}"))
+        .spawn(move || {
+            let res = f(ctx2.clone());
+            if let Err(e) = &res {
+                ctx2.log(format!("Erro: {e}"));
+            }
+            ctx2.done.store(true, Ordering::SeqCst);
+            let _ = tx.send(res);
+        });
     (ctx, rx)
 }
 
