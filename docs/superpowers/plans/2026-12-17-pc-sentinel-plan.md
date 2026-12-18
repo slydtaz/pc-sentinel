@@ -159,6 +159,20 @@
 - Tests: `test_parse_version_variants`, `test_compare`, `test_changed_since`, `test_markdown_report_contains_status`, `test_check_offline_returns_sem_conexao` (mock urlopen lançando URLError), `test_tron_check_newer_available` (mock resposta GitHub), `test_windows_check_19045_flags_eol`.
 - [ ] commit "feat: Central de Atualizações + Configurações".
 
+### Task 8b: Verificação de dependências/ativação/rede dos jogos (`core/game_deps.py`)
+
+**Files:** `app/core/game_deps.py`, `tests/test_game_deps.py`
+
+**Interfaces (Produces):**
+- `parse_pe_imports(path: Path) -> list[str]` (nomes de DLL do import directory; lista vazia para não-PE; nunca levanta exceção).
+- `@dataclass DepFinding (kind, severity, path, detail, evidence)`; `SYSTEM_DLLS` allowlist; `analyze_dependencies(game_dir: Path, task=None) -> list[DepFinding]` (dlls importadas ausentes/incomuns por exe; assinatura de instaladores/redistribuíveis via PowerShell em lote).
+- `analyze_activation(game_dir: Path) -> ActReport(findings, urls, ips)` — scripts/launchers/ativadores: padrões de downloader, persistência, evasão, coleta/exfiltração (regexes em `ACTIVATION_RULES`); `.lnk` targets suspeitos; URLs/IPs extraídos.
+- `vt_url_report(url, client) -> tuple[str, dict]` via `GET /api/v3/urls/{b64}` (opcional, consome orçamento).
+- `@dataclass NetEvent(ts, pid, process, remote_ip, remote_port, host, suspicious, reason)`; `monitor_game(game_dir: Path|None, exe: Path|None, seconds=120, attach=False, task=None, poll=2.0) -> list[NetEvent]` — usa PowerShell `Get-NetTCPConnection` + `Get-CimInstance Win32_Process` (árvore de PIDs do jogo), classifica portas/host/processos filhos suspeitos; `attach=True` procura processos já rodando com `ExecutablePath` dentro de `game_dir`.
+- Tests: `test_parse_pe_imports_nonexistent_and_text_returns_empty`, `test_parse_pe_imports_reads_real_system_exe` (ex.: `C:\Windows\System32\notepad.exe` → contém `kernel32.dll`/`KERNEL32.dll` case-insensitive), `test_analyze_activation_flags_downloader_and_exfil` (fixture .bat/.ps1 com `Invoke-WebRequest`, `Add-MpPreference -ExclusionPath`, webhook discord → achados alto + URL extraída), `test_analyze_activation_clean_folder_no_findings`, `test_lnk_target_suspicious` (cria .lnk binário? usar fixture com header LNK + target `powershell`), `test_missing_dll_flagged_medium` (PE sintético com import de `evil_dep.dll`), `test_net_event_classification` (porta 443 google = ok; porta 4444 IP sem PTR = suspeito; filho `powershell.exe` = suspeito).
+- Integração: `scanners.run_scan(opts={'deps': True})` inclui `dep_findings`, `activation_findings`, `urls`, `network` no `ScanResult`/relatório/`scans.db`; UI do jogo ganha "Dependências e comportamento" + "Monitorar rede do jogo".
+- [ ] commit "feat: verificação de dependências, ativação e rede dos jogos".
+
 ### Task 11: Acabamento, launcher, atalho, README, revisão final
 
 **Files:** `Sentinel.bat`, `README.md`, atalho `Desktop\PC Sentinel.lnk`, testes finais.
@@ -169,3 +183,12 @@
 - [ ] Smoke real (somente leitura): rodar script que importa tudo, detecta Tron (12.0.8, opções), Hydra (jogos instalados), Defender status, roda `run_all` de updates com rede (ou valida offline), e imprime resumo; abrir a UI por 2s em modo withdraw.
 - [ ] Revisão final por subagente `review` (procura bugs, regressões, riscos de segurança, critérios não atendidos no design) → corrigir achados → re-rodar testes.
 - [ ] Commit final "feat: PC Sentinel completo (4 frentes + central de atualizações)".
+
+### Task 12: Publicar no GitHub como open source (pedido do usuário em 2026-12-17)
+
+**Files:** `LICENSE` (MIT), `README.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `.github/ISSUE_TEMPLATE/{bug_report.yml,feature_request.yml,config.yml}`, `.github/PULL_REQUEST_TEMPLATE.md`, `.github/dependabot.yml`, `.github/workflows/ci.yml`, `requirements-dev.txt`, `pyproject.toml`.
+
+- [ ] Criar arquivos de comunidade + CI (windows-latest, Python 3.13, `compileall` + `unittest`) + Dependabot (`github-actions` + `pip`, semanal).
+- [ ] Varredura anti-segredo (`git grep -nEi "github_pat_|apikey|vt_api_key|ghp_" -- . ':!docs'`; conferir que `data/` não está versionado; `git status --ignored`).
+- [ ] `gh repo create slydtaz/pc-sentinel --public --description "..." --source=. --remote=origin --push`; `gh repo edit --add-topic ... --enable-issues`; criar labels; conferir `gh api repos/slydtaz/pc-sentinel` (has_issues, visibility public), `gh run list` (CI verde), `gh api repos/slydtaz/pc-sentinel/contents/.github/dependabot.yml`.
+- [ ] Commit/registro final no ledger com URL do repo e status do CI.
