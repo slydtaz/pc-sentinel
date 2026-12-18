@@ -1,0 +1,5 @@
+data/
+__pycache__/
+*.pyc
+tests/_tmp/
+docs/.ledger/
