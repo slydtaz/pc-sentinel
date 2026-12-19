@@ -287,6 +287,102 @@ fn folder_under_games(path: &Path, games_dirs: &[PathBuf]) -> Option<PathBuf> {
 }
 
 /// Interpreta o blob de bytes (LevelDB .ldb/.log) e cruza com o disco.
+fn norm_name(s: &str) -> String {
+    s.chars()
+        .flat_map(|c| c.to_lowercase())
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
+fn folder_matches_game(folder_name: &str, g: &HydraGame) -> bool {
+    let nf = norm_name(folder_name);
+    if nf.is_empty() {
+        return false;
+    }
+    let ng = norm_name(&g.folder_name);
+    if !ng.is_empty() && nf == ng {
+        return true;
+    }
+    let nt = norm_name(&g.title);
+    let contains =
+        |a: &str, b: &str| a.len() >= 4 && b.len() >= 4 && (a.contains(b) || b.contains(a));
+    !nt.is_empty() && contains(&nf, &nt)
+}
+
+/// Reconcilia `installed`/`install_dir`/`executable_path` com o que existe de fato nas pastas de jogos.
+/// O LevelDB do Hydra 5 fragmenta registros e o regex de `executablePath` pode associar o jogo errado;
+/// a pasta em disco com nome compativel com o titulo e a fonte de verdade.
+fn reconcile_installed_from_disk(games: &mut [HydraGame], games_dirs: &[PathBuf]) {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for gd in games_dirs {
+        let Ok(rd) = std::fs::read_dir(gd) else {
+            continue;
+        };
+        let mut ds: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        ds.sort();
+        dirs.extend(ds);
+    }
+    let mut claimed: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    // 1) valida pastas ja atribuidas (inclusive as derivadas dos downloads) pelo nome da pasta.
+    for g in games.iter_mut() {
+        let Some(dir) = g.install_dir.clone() else {
+            g.installed = false;
+            g.executable_path = None;
+            continue;
+        };
+        let fname = dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let under = games_dirs.iter().any(|gd| dir.starts_with(gd));
+        let exes =
+            if under && dir.is_dir() && folder_matches_game(&fname, g) && !claimed.contains(&dir) {
+                exe_candidates(&dir)
+            } else {
+                Vec::new()
+            };
+        if !exes.is_empty() {
+            claimed.insert(dir.clone());
+            g.folder_name = fname;
+            g.executable_path = exes.into_iter().next();
+            g.installed = true;
+        } else {
+            g.install_dir = None;
+            g.executable_path = None;
+            g.installed = false;
+        }
+    }
+    // 2) jogos sem pasta: procura pasta compativel ainda nao reivindicada que tenha executavel.
+    for g in games.iter_mut() {
+        if g.install_dir.is_some() {
+            continue;
+        }
+        for d in &dirs {
+            if claimed.contains(d) {
+                continue;
+            }
+            let fname = d.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if folder_matches_game(fname, g) {
+                let exes = exe_candidates(d);
+                if exes.is_empty() {
+                    continue;
+                }
+                claimed.insert(d.clone());
+                g.install_dir = Some(d.clone());
+                g.installed = true;
+                g.folder_name = fname.to_string();
+                g.executable_path = exes.into_iter().next();
+                break;
+            }
+        }
+    }
+}
+
 pub fn parse_library_blob(
     bytes: &[u8],
     games_dirs: &[PathBuf],
@@ -359,18 +455,11 @@ pub fn parse_library_blob(
         if !valid_record {
             continue;
         }
-        let mut install_dir: Option<PathBuf> = None;
-        let mut folder_name = String::new();
-        if let Some(ep) = &exe_path {
-            if let Some(folder) = folder_under_games(ep, games_dirs) {
-                install_dir = Some(folder.clone());
-                folder_name = folder
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_string();
-            }
-        }
+        // O LevelDB fragmentado pode parear `executablePath` de outro registro; o estado
+        // "instalado" e reconciliado pelo disco em `reconcile_installed_from_disk` abaixo.
+        let _ = &exe_path;
+        let install_dir: Option<PathBuf> = None;
+        let folder_name = String::new();
         let game = HydraGame {
             key: key.clone(),
             shop,
@@ -378,9 +467,8 @@ pub fn parse_library_blob(
             title,
             folder_name,
             download_path: String::new(),
-            executable_path: exe_path.filter(|p| p.exists()),
-            installed: install_dir.is_some()
-                && install_dir.as_ref().map(|d| d.is_dir()).unwrap_or(false),
+            executable_path: None,
+            installed: false,
             install_dir,
             size_bytes: size_hint,
             exe_candidates: Vec::new(),
@@ -429,6 +517,8 @@ pub fn parse_library_blob(
         }
     }
 
+    reconcile_installed_from_disk(&mut games, games_dirs);
+
     // fallback: pastas no disco que nao viraram jogo
     for gd in games_dirs {
         let Ok(rd) = std::fs::read_dir(gd) else {
@@ -455,6 +545,7 @@ pub fn parse_library_blob(
             if folder.is_empty() {
                 continue;
             }
+            let exes = exe_candidates(&d);
             games.push(HydraGame {
                 key: format!("folder:{folder}"),
                 shop: "local".into(),
@@ -462,8 +553,8 @@ pub fn parse_library_blob(
                 title: folder.clone(),
                 folder_name: folder,
                 download_path: gd.to_string_lossy().into_owned(),
-                executable_path: None,
-                installed: true,
+                executable_path: exes.first().cloned(),
+                installed: !exes.is_empty(),
                 install_dir: Some(d),
                 size_bytes: 0,
                 exe_candidates: Vec::new(),

@@ -544,12 +544,22 @@ pub enum ConfirmAnswer {
 }
 
 pub fn confirm(ctx: &Context, state: &mut Option<ConfirmState>) -> ConfirmAnswer {
+    confirm_with_id(ctx, state, "pc-sentinel-confirm")
+}
+
+/// Igual a `confirm`, mas com id de janela proprio (permite dois dialogos independentes,
+/// ex.: o de fechamento do app sem colidir com o confirm da view ativa).
+pub fn confirm_with_id(
+    ctx: &Context,
+    state: &mut Option<ConfirmState>,
+    window_id: &'static str,
+) -> ConfirmAnswer {
     let Some(s) = state.as_mut() else {
         return ConfirmAnswer::Pending;
     };
     let mut answer = ConfirmAnswer::Pending;
     egui::Window::new(RichText::new(&s.title).size(16.0).strong())
-        .id(egui::Id::new("pc-sentinel-confirm"))
+        .id(egui::Id::new(window_id))
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))

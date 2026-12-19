@@ -1,8 +1,36 @@
 //! Configuracao persistente + segredos protegidos com DPAPI.
 use crate::core::paths;
 use base64::Engine;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
+
+/// Limite de chaves do VirusTotal suportadas por configuracao.
+pub const VT_MAX_KEYS: usize = 8;
+
+/// Nome legado do segredo do VirusTotal (configuracao antiga: uma unica chave).
+pub const VT_LEGACY_SECRET: &str = "vt_api_key";
+
+/// Metadados de uma chave do VirusTotal.
+///
+/// O segredo **nao** fica aqui: ele vive em `secrets["vt_key_<id>"]` (DPAPI).
+/// O `id` e um identificador estavel (nao deriva do segredo), usado tambem
+/// como chave do estado de cota em `vt_usage.json`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VtKeyMeta {
+    /// Identificador da chave (ex.: "k1").
+    pub id: String,
+    /// Rotulo mostrado na interface.
+    #[serde(default)]
+    pub label: String,
+    /// Chave habilitada para uso nas consultas.
+    #[serde(default = "vt_key_enabled_default")]
+    pub enabled: bool,
+}
+
+fn vt_key_enabled_default() -> bool {
+    true
+}
 
 pub fn defaults() -> Map<String, Value> {
     let mut m = Map::new();
@@ -13,6 +41,7 @@ pub fn defaults() -> Map<String, Value> {
     m.insert("vt_scan_cap".into(), json!(250));
     m.insert("vt_allow_upload".into(), json!(false));
     m.insert("vt_include_all_files".into(), json!(false));
+    m.insert("vt_keys".into(), json!([]));
     m.insert("auto_remediate_games".into(), json!(false));
     m.insert("first_run".into(), json!(true));
     m.insert("tron_profile".into(), json!("padrão"));
@@ -143,10 +172,14 @@ impl Config {
                 merged.insert(k, v);
             }
         }
-        Self {
+        let mut cfg = Self {
             data: merged,
             path: path.unwrap_or_else(paths::config_path),
-        }
+        };
+        // Migracao em memoria: a chave unica legada vira a chave "k1" da lista.
+        // O arquivo so e reescrito no proximo `save`.
+        cfg.migrate_vt_keys();
+        cfg
     }
 
     pub fn load(path: Option<&Path>) -> Self {
@@ -229,27 +262,55 @@ impl Config {
         }
     }
 
+    /// Grava um segredo protegido com DPAPI.
+    ///
+    /// `vt_api_key` e o nome legado (configuracao antiga, uma unica chave): ele
+    /// continua funcionando e passa a gravar na **primeira chave habilitada** da
+    /// lista (ou cria a chave `k1` se ainda nao houver nenhuma). Valor vazio
+    /// limpa o segredo dessa chave — as demais chaves da lista nao sao tocadas.
+    /// Use `vt_add_key`/`vt_remove_key` para gerenciar a lista.
     pub fn set_secret(&mut self, name: &str, value: &str) -> Result<(), String> {
-        let secrets = self.data.entry("secrets").or_insert_with(|| json!({}));
-        let Some(obj) = secrets.as_object_mut() else {
-            *secrets = json!({});
-            let obj = secrets.as_object_mut().unwrap();
-            if value.is_empty() {
-                obj.remove(name);
-            } else {
-                obj.insert(name.into(), json!(dpapi_protect(value)?));
-            }
-            return Ok(());
-        };
-        if value.is_empty() {
-            obj.remove(name);
-        } else {
-            obj.insert(name.to_string(), json!(dpapi_protect(value)?));
+        if name != VT_LEGACY_SECRET {
+            return self.set_secret_raw(name, value);
         }
-        Ok(())
+        let keys = self.vt_keys();
+        let target = keys.iter().find(|k| k.enabled).or_else(|| keys.first());
+        match target {
+            Some(k) => {
+                let id = k.id.clone();
+                if value.trim().is_empty() {
+                    self.remove_secret_raw(&Self::vt_secret_name(&id));
+                    self.remove_secret_raw(VT_LEGACY_SECRET);
+                } else {
+                    self.set_secret_raw(&Self::vt_secret_name(&id), value.trim())?;
+                }
+                Ok(())
+            }
+            None => {
+                if value.trim().is_empty() {
+                    self.remove_secret_raw(VT_LEGACY_SECRET);
+                    Ok(())
+                } else {
+                    self.vt_add_key("Chave 1", value.trim()).map(|_| ())
+                }
+            }
+        }
     }
 
+    /// Le um segredo (descriptografado).
+    ///
+    /// `vt_api_key` (legado) devolve o segredo da primeira chave habilitada
+    /// com valor nao vazio, para o codigo antigo continuar funcionando.
     pub fn get_secret(&self, name: &str) -> String {
+        if name == VT_LEGACY_SECRET {
+            return self.vt_any_key_secret();
+        }
+        self.secret_raw(name)
+    }
+
+    // -------------------- Segredos (internos) --------------------
+
+    fn secret_raw(&self, name: &str) -> String {
         let token = self
             .data
             .get("secrets")
@@ -260,6 +321,168 @@ impl Config {
             return String::new();
         }
         dpapi_unprotect(token).unwrap_or_default()
+    }
+
+    fn set_secret_raw(&mut self, name: &str, value: &str) -> Result<(), String> {
+        let secrets = self.data.entry("secrets").or_insert_with(|| json!({}));
+        if !secrets.is_object() {
+            *secrets = json!({});
+        }
+        let obj = secrets.as_object_mut().expect("secrets e objeto");
+        if value.is_empty() {
+            obj.remove(name);
+        } else {
+            obj.insert(name.to_string(), json!(dpapi_protect(value)?));
+        }
+        Ok(())
+    }
+
+    fn remove_secret_raw(&mut self, name: &str) {
+        if let Some(obj) = self.data.get_mut("secrets").and_then(|s| s.as_object_mut()) {
+            obj.remove(name);
+        }
+    }
+
+    // -------------------- Chaves do VirusTotal --------------------
+
+    /// Nome do segredo que guarda a chave `id`.
+    fn vt_secret_name(id: &str) -> String {
+        format!("vt_key_{id}")
+    }
+
+    /// Metadados de todas as chaves do VirusTotal (na ordem da lista).
+    pub fn vt_keys(&self) -> Vec<VtKeyMeta> {
+        let Some(arr) = self.data.get("vt_keys").and_then(|v| v.as_array()) else {
+            return Vec::new();
+        };
+        arr.iter()
+            .filter_map(|v| serde_json::from_value::<VtKeyMeta>(v.clone()).ok())
+            .filter(|k| !k.id.trim().is_empty())
+            .enumerate()
+            .map(|(i, mut k)| {
+                if k.label.trim().is_empty() {
+                    k.label = format!("Chave {}", i + 1);
+                }
+                k
+            })
+            .collect()
+    }
+
+    fn set_vt_keys(&mut self, keys: &[VtKeyMeta]) {
+        let arr: Vec<Value> = keys
+            .iter()
+            .map(|k| serde_json::to_value(k).unwrap_or(Value::Null))
+            .collect();
+        self.data.insert("vt_keys".to_string(), Value::Array(arr));
+    }
+
+    /// Segredo (texto puro) de uma chave especifica.
+    pub fn vt_key_secret(&self, id: &str) -> String {
+        self.secret_raw(&Self::vt_secret_name(id))
+    }
+
+    /// Segredo da primeira chave habilitada que tenha valor (vazio se nenhuma).
+    pub fn vt_any_key_secret(&self) -> String {
+        for k in self.vt_keys() {
+            if !k.enabled {
+                continue;
+            }
+            let s = self.vt_key_secret(&k.id);
+            if !s.trim().is_empty() {
+                return s;
+            }
+        }
+        String::new()
+    }
+
+    /// Metadados da primeira chave habilitada.
+    pub fn vt_first_enabled(&self) -> Option<VtKeyMeta> {
+        self.vt_keys().into_iter().find(|k| k.enabled)
+    }
+
+    /// Adiciona uma chave (limite de {VT_MAX_KEYS}). Retorna o id gerado.
+    pub fn vt_add_key(&mut self, label: &str, secret: &str) -> Result<String, String> {
+        let secret = secret.trim();
+        if secret.is_empty() {
+            return Err("A chave não pode ficar vazia.".into());
+        }
+        let mut keys = self.vt_keys();
+        if keys.len() >= VT_MAX_KEYS {
+            return Err(format!(
+                "Limite de {VT_MAX_KEYS} chaves do VirusTotal atingido."
+            ));
+        }
+        let id = Self::next_vt_key_id(&keys);
+        let label = label.trim();
+        let label = if label.is_empty() {
+            format!("Chave {}", keys.len() + 1)
+        } else {
+            label.chars().take(40).collect::<String>()
+        };
+        self.set_secret_raw(&Self::vt_secret_name(&id), secret)?;
+        keys.push(VtKeyMeta {
+            id: id.clone(),
+            label,
+            enabled: true,
+        });
+        self.set_vt_keys(&keys);
+        Ok(id)
+    }
+
+    /// Remove uma chave (metadados + segredo protegido).
+    pub fn vt_remove_key(&mut self, id: &str) {
+        let mut keys = self.vt_keys();
+        keys.retain(|k| k.id != id);
+        self.set_vt_keys(&keys);
+        self.remove_secret_raw(&Self::vt_secret_name(id));
+    }
+
+    /// Habilita/desabilita uma chave (a cota e sempre contada por chave).
+    pub fn vt_set_key_enabled(&mut self, id: &str, enabled: bool) {
+        let mut keys = self.vt_keys();
+        for k in keys.iter_mut() {
+            if k.id == id {
+                k.enabled = enabled;
+            }
+        }
+        self.set_vt_keys(&keys);
+    }
+
+    /// Proximo id livre ("k1", "k2", ...). O id nunca deriva do segredo.
+    fn next_vt_key_id(keys: &[VtKeyMeta]) -> String {
+        let mut n = 1usize;
+        loop {
+            let cand = format!("k{n}");
+            if !keys.iter().any(|k| k.id == cand) {
+                return cand;
+            }
+            n += 1;
+        }
+    }
+
+    /// Migracao da configuracao antiga (uma unica chave em `secrets.vt_api_key`)
+    /// para a lista de chaves. Roda em memoria no load; o arquivo e reescrito
+    /// apenas no proximo `save`.
+    fn migrate_vt_keys(&mut self) {
+        if !self.vt_keys().is_empty() {
+            return;
+        }
+        let legacy = self.secret_raw(VT_LEGACY_SECRET);
+        if legacy.trim().is_empty() {
+            return;
+        }
+        let id = "k1".to_string();
+        if self
+            .set_secret_raw(&Self::vt_secret_name(&id), legacy.trim())
+            .is_ok()
+        {
+            self.set_vt_keys(&[VtKeyMeta {
+                id,
+                label: "Chave 1".into(),
+                enabled: true,
+            }]);
+            self.remove_secret_raw(VT_LEGACY_SECRET);
+        }
     }
 }
 
@@ -306,5 +529,133 @@ mod tests {
         assert_eq!(mask_secret(""), "");
         assert_eq!(mask_secret("abc"), "***");
         assert_eq!(mask_secret("1234567890abcdef"), "1234…cdef");
+    }
+
+    #[test]
+    fn migra_chave_unica_legada_para_lista() {
+        let dir = std::env::temp_dir().join(format!("pcs-cfg-mig-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        // Configuracao antiga: uma unica chave em secrets.vt_api_key.
+        let mut legacy = Map::new();
+        let mut secrets = Map::new();
+        secrets.insert(
+            VT_LEGACY_SECRET.to_string(),
+            json!(dpapi_protect("chave-legada-abc").unwrap()),
+        );
+        legacy.insert("secrets".into(), json!(secrets));
+        std::fs::write(&path, serde_json::to_string(&legacy).unwrap()).unwrap();
+
+        let cfg = Config::load(Some(&path));
+        let keys = cfg.vt_keys();
+        assert_eq!(keys.len(), 1, "a chave legada deve virar 1 chave na lista");
+        assert_eq!(keys[0].id, "k1");
+        assert_eq!(keys[0].label, "Chave 1");
+        assert!(keys[0].enabled);
+        assert_eq!(cfg.vt_key_secret("k1"), "chave-legada-abc");
+        // compatibilidade: o nome legado devolve a primeira chave habilitada.
+        assert_eq!(cfg.get_secret(VT_LEGACY_SECRET), "chave-legada-abc");
+        assert_eq!(cfg.vt_any_key_secret(), "chave-legada-abc");
+        assert!(cfg.vt_first_enabled().is_some());
+        // o segredo legado some da configuracao (o arquivo so muda no proximo save).
+        let raw = serde_json::to_string(&cfg.data).unwrap();
+        assert!(!raw.contains("chave-legada-abc"), "segredo em texto puro");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migra_sem_zerar_o_segredo_ja_protegido() {
+        let dir = std::env::temp_dir().join(format!("pcs-cfg-mig2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut legacy = Map::new();
+        let mut secrets = Map::new();
+        secrets.insert(
+            VT_LEGACY_SECRET.to_string(),
+            json!(dpapi_protect("segredo-top").unwrap()),
+        );
+        legacy.insert("secrets".into(), json!(secrets));
+        std::fs::write(&path, serde_json::to_string(&legacy).unwrap()).unwrap();
+        let cfg = Config::load(Some(&path));
+        assert_eq!(cfg.vt_key_secret("k1"), "segredo-top");
+        assert_eq!(cfg.get_secret(VT_LEGACY_SECRET), "segredo-top");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gerencia_lista_de_chaves() {
+        let mut cfg = Config::new(
+            None,
+            Some(std::env::temp_dir().join("pc-sentinel-cfg-keys.json")),
+        );
+        let id1 = cfg.vt_add_key("Conta principal", "segredo-1").unwrap();
+        let id2 = cfg.vt_add_key("", "segredo-2").unwrap();
+        assert_ne!(id1, id2);
+        assert_eq!(cfg.vt_keys().len(), 2);
+        assert_eq!(cfg.vt_keys()[1].label, "Chave 2", "label padrao");
+        assert_eq!(cfg.vt_key_secret(&id2), "segredo-2");
+        assert_eq!(cfg.get_secret(VT_LEGACY_SECRET), "segredo-1");
+        // desabilitar a primeira: get_secret legado passa a devolver a segunda.
+        cfg.vt_set_key_enabled(&id1, false);
+        assert_eq!(cfg.get_secret(VT_LEGACY_SECRET), "segredo-2");
+        assert_eq!(cfg.vt_first_enabled().unwrap().id, id2);
+        // remover limpa o segredo tambem.
+        cfg.vt_remove_key(&id1);
+        assert_eq!(cfg.vt_keys().len(), 1);
+        assert_eq!(cfg.vt_key_secret(&id1), "");
+    }
+
+    #[test]
+    fn limite_de_oito_chaves() {
+        let mut cfg = Config::new(
+            None,
+            Some(std::env::temp_dir().join("pc-sentinel-cfg-limite.json")),
+        );
+        for i in 0..VT_MAX_KEYS {
+            cfg.vt_add_key("", &format!("segredo-{i}")).unwrap();
+        }
+        assert_eq!(cfg.vt_keys().len(), VT_MAX_KEYS);
+        let err = cfg.vt_add_key("", "excedente").unwrap_err();
+        assert!(err.contains("8"), "erro deve citar o limite: {err}");
+        assert_eq!(
+            cfg.vt_keys().len(),
+            VT_MAX_KEYS,
+            "nao pode passar do limite"
+        );
+    }
+
+    #[test]
+    fn set_secret_legado_cria_k1_quando_nao_ha_chaves() {
+        let mut cfg = Config::new(
+            None,
+            Some(std::env::temp_dir().join("pc-sentinel-cfg-legacy.json")),
+        );
+        cfg.set_secret(VT_LEGACY_SECRET, "primeira").unwrap();
+        let keys = cfg.vt_keys();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].id, "k1");
+        assert_eq!(cfg.get_secret(VT_LEGACY_SECRET), "primeira");
+        // set legado sobrescreve a primeira chave habilitada
+        cfg.set_secret(VT_LEGACY_SECRET, "segunda-versao").unwrap();
+        assert_eq!(cfg.vt_key_secret("k1"), "segunda-versao");
+        assert_eq!(cfg.vt_keys().len(), 1, "nao cria chave extra");
+        // valor vazio limpa
+        cfg.set_secret(VT_LEGACY_SECRET, "").unwrap();
+        assert_eq!(cfg.get_secret(VT_LEGACY_SECRET), "");
+    }
+
+    #[test]
+    fn segredo_nunca_aparece_em_plano_e_nem_no_arquivo() {
+        let mut cfg = Config::new(
+            None,
+            Some(std::env::temp_dir().join("pc-sentinel-cfg-seg.json")),
+        );
+        cfg.vt_add_key("Chave 1", "0123456789abcdefSECRETO")
+            .unwrap();
+        let raw = serde_json::to_string(&cfg.data).unwrap();
+        assert!(!raw.contains("SECRETO"));
+        assert!(raw.contains("vt_key_k1"), "o segredo fica em vt_key_<id>");
     }
 }

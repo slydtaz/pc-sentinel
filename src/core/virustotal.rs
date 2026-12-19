@@ -1,4 +1,5 @@
-//! Cliente VirusTotal API v3: orcamento diario, rate limit, cache SQLite e consulta de hash/URL.
+//! Cliente VirusTotal API v3: orcamento diario **por chave**, rate limit, cache SQLite
+//! e consulta de hash/URL com fallback automatico entre varias chaves.
 use crate::core::tasks::TaskCtx;
 use base64::Engine;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -6,7 +7,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -18,12 +19,21 @@ const RPM_WINDOW_SECS: u64 = 60;
 /// Espera maxima pelo cooldown de `Retry-After` dentro de `wait_slot`.
 /// Acima disso devolvemos "sem cota agora" em vez de travar o scan.
 const MAX_COOLDOWN_WAIT_SECS: u64 = 30;
+/// Requisicoes por minuto aceitas pelo VirusTotal (por chave).
+pub const VT_RPM: u32 = 4;
+/// Tempo que uma chave fica marcada como invalida depois de um 401/403.
+const AUTH_INVALID_SECS: u64 = 24 * 3600;
+/// `Retry-After` assumido quando o 429 nao traz o header.
+const DEFAULT_RETRY_AFTER_SECS: u64 = 60;
+/// Base da API do VirusTotal (usada pela UI para testar as chaves).
+pub const VT_API_BASE: &str = "https://www.virustotal.com/api/v3";
 
 #[derive(Debug, Clone)]
 pub enum VTError {
     Auth(String),
     RateLimited(String),
-    Quota,
+    /// Orcamento diario esgotado (a mensagem explica quantas chaves falharam).
+    Quota(String),
     Network(String),
     Parse(String),
     /// O arquivo mudou entre a consulta e o envio (sha256 divergente).
@@ -35,7 +45,7 @@ impl fmt::Display for VTError {
         match self {
             VTError::Auth(s) => write!(f, "chave do VirusTotal invalida ({s})"),
             VTError::RateLimited(s) => write!(f, "limite do VirusTotal atingido ({s})"),
-            VTError::Quota => write!(f, "orcamento diario do VirusTotal esgotado"),
+            VTError::Quota(s) => write!(f, "orcamento diario do VirusTotal esgotado ({s})"),
             VTError::Network(s) => write!(f, "falha de rede: {s}"),
             VTError::Parse(s) => write!(f, "resposta invalida do VirusTotal: {s}"),
             VTError::Changed(s) => write!(f, "arquivo alterado: {s}"),
@@ -87,17 +97,84 @@ impl VTResult {
     }
 }
 
-/// Arquivo de uso persistido: dia, contador diario, janela de rate limit e cooldown de 429.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct UsageFile {
+// ------------------------- Estado de uso (schema 2) -------------------------
+
+/// Estado de uso de **uma** chave (a cota do VirusTotal e por chave).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct KeyUsage {
+    /// Dia de referencia do contador (ex.: "2026-12-19").
+    #[serde(default)]
     day: String,
+    /// Requisicoes consumidas no dia.
+    #[serde(default)]
     used: u32,
     /// Epoch das requisicoes dentro da janela de 60s (rate limit de 4/min).
     #[serde(default)]
-    recent: Vec<u64>,
+    recent: VecDeque<u64>,
     /// Epoch ate o qual o servidor mandou esperar (`Retry-After` de um 429).
     #[serde(default)]
     cooldown_until: u64,
+    /// Epoch ate o qual a chave esta marcada como invalida (401/403).
+    #[serde(default)]
+    auth_invalid_until: u64,
+}
+
+/// Arquivo de uso (schema 2): uma entrada por chave.
+///
+/// `{ "schema": 2, "keys": { "<id>": { day, used, recent, cooldown_until, auth_invalid_until } } }`
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UsageFile {
+    #[serde(default = "usage_schema")]
+    schema: u32,
+    #[serde(default)]
+    keys: BTreeMap<String, KeyUsage>,
+}
+
+fn usage_schema() -> u32 {
+    2
+}
+
+/// Formato antigo (schema 1): estado unico da chave unica.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UsageFileV1 {
+    day: String,
+    #[serde(default)]
+    used: u32,
+    #[serde(default)]
+    recent: Vec<u64>,
+    #[serde(default)]
+    cooldown_until: u64,
+}
+
+/// Resultado da leitura do arquivo de uso (compatibilidade v1/v2).
+#[derive(Debug, Clone)]
+enum ParsedUsage {
+    V2(UsageFile),
+    V1(UsageFileV1),
+    Invalid,
+}
+
+/// Le o arquivo de uso aceitando o schema 2 (novo) e o schema 1 (antigo).
+fn parse_usage(text: &str) -> ParsedUsage {
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return ParsedUsage::Invalid;
+    };
+    let looks_v2 = v
+        .get("schema")
+        .and_then(|s| s.as_u64())
+        .map(|s| s >= 2)
+        .unwrap_or(false)
+        || v.get("keys").is_some();
+    if looks_v2 {
+        return match serde_json::from_str::<UsageFile>(text) {
+            Ok(f) => ParsedUsage::V2(f),
+            Err(_) => ParsedUsage::Invalid,
+        };
+    }
+    match serde_json::from_str::<UsageFileV1>(text) {
+        Ok(v1) => ParsedUsage::V1(v1),
+        Err(_) => ParsedUsage::Invalid,
+    }
 }
 
 fn day_string(epoch_secs: u64) -> String {
@@ -106,51 +183,53 @@ fn day_string(epoch_secs: u64) -> String {
         .unwrap_or_else(|| "1970-01-01".into())
 }
 
-/// Estado interno do limitador (protegido por Mutex e compartilhado por `usage_path`).
-#[derive(Debug, Clone)]
+/// Estado interno do arquivo de uso (protegido por Mutex e compartilhado por processo).
+///
+/// O arquivo guarda o estado de **todas** as chaves; cada `RateLimiter` trabalha
+/// apenas com a sua entrada (`key_id`), dentro deste estado compartilhado.
+#[derive(Debug, Clone, Default)]
 struct LimiterInner {
-    /// Dia de referencia do contador (vazio enquanto desconhecido).
+    /// Uso por chave (id -> estado).
+    keys: BTreeMap<String, KeyUsage>,
+    /// Estado do schema 1 ainda nao atribuido a nenhuma chave (migracao).
+    legacy: Option<UsageFileV1>,
+    /// Dia do arquivo (usado na virada de dia e no arquivo corrompido).
     day: String,
     /// `day_known`: o dia acima e confiavel.
     day_known: bool,
-    /// Requisicoes consumidas no dia.
-    used_today: u32,
-    /// Epoch das requisicoes dentro da janela de rate limit.
-    timestamps: VecDeque<u64>,
-    /// Epoch ate o qual nao devemos enviar (`Retry-After`).
-    cooldown_until: u64,
-    /// Arquivo de uso existe mas esta ilegivel: dia bloqueado (orcamento = 0).
+    /// Arquivo existe mas esta ilegivel: dia bloqueado (orcamento = 0).
     blocked: bool,
     /// Backup valido (`.bak`) usado para tentar recuperar um arquivo corrompido.
-    recovered: Option<UsageFile>,
+    recovered: Option<ParsedUsage>,
 }
 
 impl LimiterInner {
     fn empty() -> Self {
-        LimiterInner {
-            day: String::new(),
-            day_known: false,
-            used_today: 0,
-            timestamps: VecDeque::new(),
-            cooldown_until: 0,
-            blocked: false,
-            recovered: None,
-        }
+        LimiterInner::default()
     }
 
     /// Le o arquivo de uso. Arquivo corrompido -> dia bloqueado (nunca zera em silencio).
     fn from_file(path: &Path) -> Self {
         let mut inner = LimiterInner::empty();
         match std::fs::read_to_string(path) {
-            Ok(text) => match serde_json::from_str::<UsageFile>(&text) {
-                Ok(u) => {
-                    inner.day_known = !u.day.is_empty();
-                    inner.day = u.day;
-                    inner.used_today = u.used;
-                    inner.timestamps = u.recent.into_iter().collect();
-                    inner.cooldown_until = u.cooldown_until;
+            Ok(text) => match parse_usage(&text) {
+                ParsedUsage::V2(f) => {
+                    let day = f
+                        .keys
+                        .values()
+                        .find(|e| !e.day.is_empty())
+                        .map(|e| e.day.clone());
+                    inner.keys = f.keys;
+                    inner.day_known = day.is_some();
+                    inner.day = day.unwrap_or_default();
                 }
-                Err(_) => {
+                ParsedUsage::V1(v1) => {
+                    // Schema 1: o estado pertence a primeira chave que tocar o arquivo.
+                    inner.day_known = !v1.day.is_empty();
+                    inner.day = v1.day.clone();
+                    inner.legacy = Some(v1);
+                }
+                ParsedUsage::Invalid => {
                     // Arquivo existe mas esta corrompido: guarda o backup (mesmo dia) e bloqueia.
                     inner.recovered = read_backup(path);
                     inner.blocked = true;
@@ -184,10 +263,8 @@ impl LimiterState {
     /// Persiste o estado (checagem + incremento sob o mesmo lock -> sem lost update).
     fn save(&self, inner: &LimiterInner) {
         let u = UsageFile {
-            day: inner.day.clone(),
-            used: inner.used_today,
-            recent: inner.timestamps.iter().copied().collect(),
-            cooldown_until: inner.cooldown_until,
+            schema: 2,
+            keys: inner.keys.clone(),
         };
         if let Ok(content) = serde_json::to_string(&u) {
             write_usage_atomic(&self.path, &content);
@@ -196,6 +273,10 @@ impl LimiterState {
 }
 
 /// Registro global de estado por caminho de arquivo de uso (um estado por processo e arquivo).
+///
+/// O estado e compartilhado entre as chaves; o que distingue uma chave da outra e
+/// a entrada `key_id` dentro do arquivo (cota, janela RPM, cooldown e marca de
+/// chave invalida sao **por chave**).
 fn limiter_registry() -> &'static Mutex<HashMap<String, Arc<LimiterState>>> {
     static REG: OnceLock<Mutex<HashMap<String, Arc<LimiterState>>>> = OnceLock::new();
     REG.get_or_init(|| Mutex::new(HashMap::new()))
@@ -244,9 +325,12 @@ fn backup_path(path: &Path) -> PathBuf {
 }
 
 /// Le o backup do arquivo de uso (usado quando o arquivo principal esta corrompido).
-fn read_backup(path: &Path) -> Option<UsageFile> {
+fn read_backup(path: &Path) -> Option<ParsedUsage> {
     let text = std::fs::read_to_string(backup_path(path)).ok()?;
-    serde_json::from_str::<UsageFile>(&text).ok()
+    match parse_usage(&text) {
+        ParsedUsage::Invalid => None,
+        other => Some(other),
+    }
 }
 
 /// Grava o arquivo de uso de forma atomica (tmp unico -> rename) guardando backup do conteudo anterior valido.
@@ -255,7 +339,7 @@ fn write_usage_atomic(path: &Path, content: &str) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(old) = std::fs::read_to_string(path) {
-        if serde_json::from_str::<UsageFile>(&old).is_ok() {
+        if !matches!(parse_usage(&old), ParsedUsage::Invalid) {
             let _ = atomic_write(&backup_path(path), &old);
         }
     }
@@ -299,16 +383,20 @@ fn prune_timestamps(ts: &mut VecDeque<u64>, now: u64) {
     }
 }
 
-/// Ajusta o estado ao dia atual. Retorna true quando houve mudanca a persistir.
-fn refresh_inner_day(inner: &mut LimiterInner, today: &str) -> bool {
+/// Ajusta o estado do ARQUIVO ao dia atual (virada de dia zera tudo).
+fn refresh_store_day(inner: &mut LimiterInner, today: &str) -> bool {
     let mut changed = false;
     if inner.day_known && inner.day != today {
         // Virada de dia: contador, janela RPM e cooldown zeram; o bloqueio por arquivo
         // corrompido tambem e liberado (o dia novo comeca limpo).
         inner.day = today.to_string();
-        inner.used_today = 0;
-        inner.timestamps.clear();
-        inner.cooldown_until = 0;
+        for e in inner.keys.values_mut() {
+            e.day = today.to_string();
+            e.used = 0;
+            e.recent.clear();
+            e.cooldown_until = 0;
+        }
+        inner.legacy = None;
         inner.blocked = false;
         inner.recovered = None;
         changed = true;
@@ -319,19 +407,75 @@ fn refresh_inner_day(inner: &mut LimiterInner, today: &str) -> bool {
     }
     if inner.blocked {
         // Arquivo de uso ilegivel: so liberamos se o backup valido for do mesmo dia.
-        if let Some(b) = inner.recovered.take() {
-            if b.day == today {
-                inner.used_today = b.used;
-                inner.timestamps = b.recent.into_iter().collect();
-                inner.cooldown_until = b.cooldown_until;
-                inner.blocked = false;
-                changed = true;
-            }
-            // Backup ausente ou de outro dia: o consumo de hoje e desconhecido ->
-            // mantemos o dia bloqueado (nunca resetar para 0 em silencio).
+        if try_recover(inner, today) {
+            changed = true;
         }
     }
     changed
+}
+
+/// Tenta recuperar o dia a partir do backup (mesmo dia). Nunca zera em silencio.
+fn try_recover(inner: &mut LimiterInner, today: &str) -> bool {
+    let Some(rec) = inner.recovered.take() else {
+        return false;
+    };
+    match rec {
+        ParsedUsage::V2(f) => {
+            let mut restored = false;
+            for (k, e) in f.keys {
+                if e.day == today {
+                    inner.keys.insert(k, e);
+                    restored = true;
+                }
+            }
+            if restored {
+                inner.blocked = false;
+            }
+            restored
+        }
+        ParsedUsage::V1(v1) => {
+            if v1.day == today {
+                inner.legacy = Some(v1);
+                inner.blocked = false;
+                true
+            } else {
+                // Backup de outro dia: o consumo de hoje e desconhecido ->
+                // mantemos o dia bloqueado (nunca resetar para 0 em silencio).
+                false
+            }
+        }
+        ParsedUsage::Invalid => false,
+    }
+}
+
+/// Atribui o estado legado (schema 1) a primeira chave que tocar o arquivo.
+fn claim_legacy(inner: &mut LimiterInner, key_id: &str) {
+    if let Some(v1) = inner.legacy.take() {
+        inner.keys.entry(key_id.to_string()).or_insert(KeyUsage {
+            day: v1.day,
+            used: v1.used,
+            recent: v1.recent.into_iter().collect(),
+            cooldown_until: v1.cooldown_until,
+            auth_invalid_until: 0,
+        });
+    }
+}
+
+/// Ajusta o estado de UMA chave ao dia atual. Retorna true quando houve mudanca a persistir.
+fn refresh_key_day(entry: &mut KeyUsage, today: &str) -> bool {
+    if entry.day.is_empty() {
+        // Primeiro uso da chave: ancora o dia sem mexer no contador.
+        entry.day = today.to_string();
+        false
+    } else if entry.day != today {
+        entry.day = today.to_string();
+        entry.used = 0;
+        entry.recent.clear();
+        entry.cooldown_until = 0;
+        true
+    } else {
+        false
+    }
 }
 
 /// Limite de 4 req/min + orcamento diario persistido em JSON. Clock injetavel para testes.
@@ -339,10 +483,15 @@ fn refresh_inner_day(inner: &mut LimiterInner, today: &str) -> bool {
 /// O estado (janela de rate limit + contador diario) e compartilhado por processo entre
 /// todos os limitadores que usam o mesmo `usage_path`: mesmo que cada chamada crie o seu
 /// proprio limitador, o teto de 4/min e o orcamento diario valem para todos.
+///
+/// A cota e **por chave**: cada `RateLimiter` tem um `key_id` e so enxerga a sua entrada
+/// dentro do arquivo de uso (`vt_usage.json`, schema 2).
+#[derive(Clone)]
 pub struct RateLimiter {
     pub rpm: u32,
     pub daily_budget: u32,
-    usage_path: PathBuf,
+    /// Chave a que este limitador pertence (a cota e por chave).
+    key_id: String,
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     state: Arc<LimiterState>,
     /// Espelho do estado compartilhado (mantido em dia a cada acesso).
@@ -351,6 +500,7 @@ pub struct RateLimiter {
 }
 
 impl RateLimiter {
+    /// Limitador de uma unica chave (id legado "default").
     pub fn new(rpm: u32, daily_budget: u32, usage_path: PathBuf) -> Self {
         Self::with_clock(
             rpm,
@@ -360,17 +510,40 @@ impl RateLimiter {
         )
     }
 
+    /// Limitador de uma unica chave (id legado "default") com relogio injetado.
     pub fn with_clock(
         rpm: u32,
         daily_budget: u32,
         usage_path: PathBuf,
         clock: Box<dyn Fn() -> u64 + Send + Sync>,
     ) -> Self {
+        Self::with_clock_for_key(rpm, daily_budget, usage_path, "default", clock)
+    }
+
+    /// Limitador de uma chave especifica (cota por chave).
+    pub fn for_key(rpm: u32, daily_budget: u32, usage_path: PathBuf, key_id: &str) -> Self {
+        Self::with_clock_for_key(
+            rpm,
+            daily_budget,
+            usage_path,
+            key_id,
+            Box::new(|| Utc::now().timestamp().max(0) as u64),
+        )
+    }
+
+    /// Limitador de uma chave especifica com relogio injetado (testes).
+    pub fn with_clock_for_key(
+        rpm: u32,
+        daily_budget: u32,
+        usage_path: PathBuf,
+        key_id: &str,
+        clock: Box<dyn Fn() -> u64 + Send + Sync>,
+    ) -> Self {
         let state = state_for(&usage_path);
         let mut rl = Self {
             rpm,
             daily_budget,
-            usage_path: state.path.clone(),
+            key_id: key_id.to_string(),
             clock: Arc::from(clock),
             state,
             used_today: 0,
@@ -380,17 +553,9 @@ impl RateLimiter {
         rl
     }
 
-    /// Novo limitador que compartilha o mesmo estado (mesmo arquivo de uso) e o mesmo relogio.
-    fn sibling(&self) -> RateLimiter {
-        RateLimiter {
-            rpm: self.rpm,
-            daily_budget: self.daily_budget,
-            usage_path: self.usage_path.clone(),
-            clock: self.clock.clone(),
-            state: Arc::clone(&self.state),
-            used_today: self.used_today,
-            day: self.day.clone(),
-        }
+    /// Id da chave deste limitador.
+    pub fn key_id(&self) -> &str {
+        &self.key_id
     }
 
     fn now(&self) -> u64 {
@@ -398,17 +563,29 @@ impl RateLimiter {
     }
 
     /// Executa `f` sob o lock do estado compartilhado (virada de dia + espelho local em dia).
-    fn with_state<R>(&mut self, f: impl FnOnce(&mut LimiterInner, u64, &LimiterState) -> R) -> R {
+    fn with_state<R>(
+        &mut self,
+        f: impl FnOnce(&mut LimiterInner, &str, u64, &LimiterState) -> R,
+    ) -> R {
         let now = self.now();
         let today = day_string(now);
         let state = Arc::clone(&self.state);
+        let key_id = self.key_id.clone();
         let mut inner = state.lock();
-        if refresh_inner_day(&mut inner, &today) {
+        let mut changed = refresh_store_day(&mut inner, &today);
+        claim_legacy(&mut inner, &key_id);
+        {
+            let entry = inner.keys.entry(key_id.clone()).or_default();
+            changed |= refresh_key_day(entry, &today);
+        }
+        if changed {
             state.save(&inner);
         }
-        let out = f(&mut inner, now, &state);
-        self.used_today = inner.used_today;
-        self.day = inner.day.clone();
+        let out = f(&mut inner, &key_id, now, &state);
+        if let Some(e) = inner.keys.get(&key_id) {
+            self.used_today = e.used;
+            self.day = e.day.clone();
+        }
         out
     }
 
@@ -417,59 +594,149 @@ impl RateLimiter {
         let now = self.now();
         let today = day_string(now);
         let state = Arc::clone(&self.state);
+        let key_id = self.key_id.clone();
         let mut inner = state.lock();
-        if refresh_inner_day(&mut inner, &today) {
+        let mut changed = refresh_store_day(&mut inner, &today);
+        claim_legacy(&mut inner, &key_id);
+        {
+            let entry = inner.keys.entry(key_id.clone()).or_default();
+            changed |= refresh_key_day(entry, &today);
+        }
+        if changed {
             state.save(&inner);
         }
-        self.used_today = inner.used_today;
-        self.day = inner.day.clone();
+        self.used_today = inner.keys.get(&key_id).map(|e| e.used).unwrap_or(0);
+        self.day = inner
+            .keys
+            .get(&key_id)
+            .map(|e| e.day.clone())
+            .unwrap_or_default();
     }
 
-    /// Requisicoes ainda disponiveis hoje (0 = orcamento esgotado ou dia bloqueado).
+    /// Requisicoes ainda disponiveis hoje para ESTA chave (0 = orcamento esgotado ou dia bloqueado).
     pub fn remaining_today(&mut self) -> u32 {
         self.refresh_day();
         let state = Arc::clone(&self.state);
+        let key_id = self.key_id.clone();
         let inner = state.lock();
         if inner.blocked {
             return 0;
         }
-        self.daily_budget.saturating_sub(inner.used_today)
+        let used = inner.keys.get(&key_id).map(|e| e.used).unwrap_or(0);
+        self.daily_budget.saturating_sub(used)
     }
 
     /// Ha cota (janela de 4/min + orcamento diario + cooldown de 429) para consumir agora?
     pub fn can_consume(&mut self) -> bool {
         let rpm = self.rpm;
         let budget = self.daily_budget;
-        self.with_state(|inner, now, _state| {
-            prune_timestamps(&mut inner.timestamps, now);
-            if inner.blocked {
+        self.with_state(|inner, key_id, now, _state| {
+            let blocked = inner.blocked;
+            let entry = inner.keys.entry(key_id.to_string()).or_default();
+            prune_timestamps(&mut entry.recent, now);
+            if blocked {
                 return false;
             }
-            inner.used_today < budget
-                && (inner.timestamps.len() as u32) < rpm
-                && inner.cooldown_until <= now
+            entry.used < budget
+                && (entry.recent.len() as u32) < rpm
+                && entry.cooldown_until <= now
+                && entry.auth_invalid_until <= now
+        })
+    }
+
+    /// Ha espaco na janela de rate limit (4/min) desta chave agora?
+    pub fn can_use_window(&mut self) -> bool {
+        let rpm = self.rpm;
+        self.with_state(|inner, key_id, now, _state| {
+            let blocked = inner.blocked;
+            let entry = inner.keys.entry(key_id.to_string()).or_default();
+            prune_timestamps(&mut entry.recent, now);
+            !blocked && (entry.recent.len() as u32) < rpm
         })
     }
 
     /// Consome 1 requisicao (contador diario + janela RPM) e persiste.
     pub fn consume(&mut self) {
-        self.with_state(|inner, now, state| {
+        self.with_state(|inner, key_id, now, state| {
             if inner.blocked {
                 // Dia bloqueado por arquivo ilegivel: nao consome cota (nada e enviado).
                 return;
             }
-            inner.timestamps.push_back(now);
-            inner.used_today += 1;
+            {
+                let entry = inner.keys.entry(key_id.to_string()).or_default();
+                entry.recent.push_back(now);
+                entry.used += 1;
+            }
             state.save(inner);
         });
     }
 
-    /// Registra o `Retry-After` de um 429 no estado compartilhado: nenhuma requisicao antes do prazo.
+    /// Registra a requisicao apenas na janela de rate limit (sem gastar o orcamento diario).
+    /// Usado pelo teste manual de chaves.
+    pub fn consume_window_only(&mut self) {
+        self.with_state(|inner, key_id, now, state| {
+            if inner.blocked {
+                return;
+            }
+            {
+                let entry = inner.keys.entry(key_id.to_string()).or_default();
+                entry.recent.push_back(now);
+            }
+            state.save(inner);
+        });
+    }
+
+    /// Registra o `Retry-After` de um 429 no estado da chave: nenhuma requisicao antes do prazo.
     pub fn note_retry_after(&mut self, seconds: u64) {
-        self.with_state(|inner, now, state| {
+        self.with_state(|inner, key_id, now, state| {
             let until = now.saturating_add(seconds);
-            if until > inner.cooldown_until {
-                inner.cooldown_until = until;
+            let changed = {
+                let entry = inner.keys.entry(key_id.to_string()).or_default();
+                if until > entry.cooldown_until {
+                    entry.cooldown_until = until;
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                state.save(inner);
+            }
+        });
+    }
+
+    /// Marca a chave como invalida (401/403) por `seconds` (padrao: 24h).
+    pub fn note_auth_invalid(&mut self, seconds: u64) {
+        self.with_state(|inner, key_id, now, state| {
+            let until = now.saturating_add(seconds);
+            let changed = {
+                let entry = inner.keys.entry(key_id.to_string()).or_default();
+                if until > entry.auth_invalid_until {
+                    entry.auth_invalid_until = until;
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
+                state.save(inner);
+            }
+        });
+    }
+
+    /// Limpa a marca de chave invalida (usado depois de um "Testar" manual bem-sucedido).
+    pub fn clear_auth_invalid(&mut self) {
+        self.with_state(|inner, key_id, _now, state| {
+            let changed = {
+                let entry = inner.keys.entry(key_id.to_string()).or_default();
+                if entry.auth_invalid_until > 0 {
+                    entry.auth_invalid_until = 0;
+                    true
+                } else {
+                    false
+                }
+            };
+            if changed {
                 state.save(inner);
             }
         });
@@ -480,7 +747,23 @@ impl RateLimiter {
         let now = self.now();
         let state = Arc::clone(&self.state);
         let inner = state.lock();
-        inner.cooldown_until.saturating_sub(now)
+        inner
+            .keys
+            .get(&self.key_id)
+            .map(|e| e.cooldown_until.saturating_sub(now))
+            .unwrap_or(0)
+    }
+
+    /// Segundos restantes de bloqueio por 401/403. 0 se a chave pode ser usada.
+    pub fn auth_invalid_remaining(&self) -> u64 {
+        let now = self.now();
+        let state = Arc::clone(&self.state);
+        let inner = state.lock();
+        inner
+            .keys
+            .get(&self.key_id)
+            .map(|e| e.auth_invalid_until.saturating_sub(now))
+            .unwrap_or(0)
     }
 
     /// Espera ate haver slot de rate limit (respeitando cancelamento). Retorna false se cancelado
@@ -489,18 +772,20 @@ impl RateLimiter {
         let rpm = self.rpm;
         let budget = self.daily_budget;
         loop {
-            let (ok, sem_cota) = self.with_state(|inner, now, _state| {
-                prune_timestamps(&mut inner.timestamps, now);
-                if inner.blocked || inner.used_today >= budget {
+            let (ok, sem_cota) = self.with_state(|inner, key_id, now, _state| {
+                let blocked = inner.blocked;
+                let entry = inner.keys.entry(key_id.to_string()).or_default();
+                prune_timestamps(&mut entry.recent, now);
+                if blocked || entry.used >= budget {
                     // Sem cota: orcamento diario esgotado ou arquivo de uso bloqueado.
                     return (false, true);
                 }
-                let cooldown = inner.cooldown_until.saturating_sub(now);
+                let cooldown = entry.cooldown_until.saturating_sub(now);
                 if cooldown > 0 {
                     // 429 do servidor: respeitamos o Retry-After, mas nao travamos o scan.
                     return (false, cooldown > MAX_COOLDOWN_WAIT_SECS);
                 }
-                ((inner.timestamps.len() as u32) < rpm, false)
+                ((entry.recent.len() as u32) < rpm, false)
             });
             if ok {
                 return true;
@@ -626,25 +911,292 @@ fn retry_after_secs(resp: &ureq::Response) -> Option<u64> {
         .and_then(|v| v.trim().parse::<u64>().ok())
 }
 
+fn build_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(20))
+        .build()
+}
+
+// ------------------------- Pool de chaves -------------------------
+
+/// Uma chave do VirusTotal dentro do pool.
+#[derive(Clone)]
+pub struct KeySlot {
+    /// Id estavel da chave (usado como chave do estado de cota).
+    pub id: String,
+    /// Rotulo mostrado na interface (nunca o segredo).
+    pub label: String,
+    /// Segredo da chave (nunca aparece em log/relatorio).
+    pub secret: String,
+    /// Limitador (cota) desta chave.
+    pub limiter: RateLimiter,
+}
+
+/// Pool de chaves com fallback automatico.
+#[derive(Clone)]
+pub struct KeyPool {
+    pub slots: Vec<KeySlot>,
+    /// Indice da ultima chave que respondeu bem (preferida na proxima chamada).
+    last_good: Arc<Mutex<usize>>,
+}
+
+/// Resultado do teste de uma chave.
+#[derive(Debug, Clone)]
+pub struct KeyCheck {
+    pub id: String,
+    pub label: String,
+    /// ok | invalida | sem_chave | erro
+    pub status: String,
+    pub detail: String,
+    pub ok: bool,
+}
+
+impl KeyPool {
+    pub fn new(slots: Vec<KeySlot>) -> Self {
+        Self {
+            slots,
+            last_good: Arc::new(Mutex::new(0)),
+        }
+    }
+
+    /// Monta o pool com as chaves **habilitadas** da configuracao (as sem valor sao ignoradas).
+    pub fn from_config(
+        cfg: &crate::core::config::Config,
+        usage_path: PathBuf,
+    ) -> Result<Self, String> {
+        let budget = cfg.get_i64("vt_daily_budget").max(0) as u32;
+        let mut slots = Vec::new();
+        for meta in cfg.vt_keys() {
+            if !meta.enabled {
+                continue;
+            }
+            let secret = cfg.vt_key_secret(&meta.id);
+            if secret.trim().is_empty() {
+                continue;
+            }
+            let limiter = RateLimiter::for_key(VT_RPM, budget, usage_path.clone(), &meta.id);
+            slots.push(KeySlot {
+                id: meta.id.clone(),
+                label: meta.label.clone(),
+                secret,
+                limiter,
+            });
+        }
+        if slots.is_empty() {
+            return Err("Nenhuma chave do VirusTotal habilitada.".into());
+        }
+        Ok(Self::new(slots))
+    }
+
+    pub fn len(&self) -> usize {
+        self.slots.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
+    pub fn slot(&self, id: &str) -> Option<&KeySlot> {
+        self.slots.iter().find(|s| s.id == id)
+    }
+
+    /// Ordem de tentativa: a ultima que funcionou primeiro, depois round-robin.
+    fn candidate_order(&self) -> Vec<usize> {
+        let n = self.slots.len();
+        if n == 0 {
+            return Vec::new();
+        }
+        let start = {
+            let g = self.last_good.lock().unwrap_or_else(|e| e.into_inner());
+            if *g >= n {
+                0
+            } else {
+                *g
+            }
+        };
+        (0..n).map(|i| (start + i) % n).collect()
+    }
+
+    fn mark_good(&self, idx: usize) {
+        let mut g = self.last_good.lock().unwrap_or_else(|e| e.into_inner());
+        *g = idx;
+    }
+
+    /// Testa cada chave uma vez em `/users/current`.
+    ///
+    /// `persist = true` grava a marcacao de chave invalida (e limpa a marca quando o
+    /// teste passa) — usado pelo "Testar" manual da interface.
+    pub fn verify_all(&self, base_url: &str) -> Vec<KeyCheck> {
+        let agent = build_agent();
+        self.slots
+            .iter()
+            .map(|s| verify_slot(&agent, base_url, s, true))
+            .collect()
+    }
+
+    /// Igual a `verify_all`, mas sem alterar o estado persistido (checagem automatica).
+    pub fn probe_all(&self, base_url: &str) -> Vec<KeyCheck> {
+        let agent = build_agent();
+        self.slots
+            .iter()
+            .map(|s| verify_slot(&agent, base_url, s, false))
+            .collect()
+    }
+}
+
+/// Testa uma chave em `/users/current` (sem imprimir/mascarar o segredo).
+fn verify_slot(agent: &ureq::Agent, base_url: &str, slot: &KeySlot, persist: bool) -> KeyCheck {
+    let secret = slot.secret.trim();
+    if secret.is_empty() {
+        return KeyCheck {
+            id: slot.id.clone(),
+            label: slot.label.clone(),
+            status: "sem_chave".into(),
+            detail: "Nenhum valor configurado.".into(),
+            ok: false,
+        };
+    }
+    let url = format!("{}/users/current", base_url.trim_end_matches('/'));
+    let mut lim = slot.limiter.clone();
+    match agent.get(&url).set("x-apikey", secret).call() {
+        Ok(_) => {
+            if persist {
+                // "Testar" manual bem-sucedido: a chave volta a ser usada.
+                lim.clear_auth_invalid();
+                lim.consume_window_only();
+            }
+            KeyCheck {
+                id: slot.id.clone(),
+                label: slot.label.clone(),
+                status: "ok".into(),
+                detail: "Chave válida.".into(),
+                ok: true,
+            }
+        }
+        Err(ureq::Error::Status(code, _)) if code == 401 || code == 403 => {
+            if persist {
+                lim.note_auth_invalid(AUTH_INVALID_SECS);
+            }
+            KeyCheck {
+                id: slot.id.clone(),
+                label: slot.label.clone(),
+                status: "invalida".into(),
+                detail: format!("Rejeitada pelo VirusTotal (HTTP {code})."),
+                ok: false,
+            }
+        }
+        Err(ureq::Error::Status(429, _)) => KeyCheck {
+            id: slot.id.clone(),
+            label: slot.label.clone(),
+            status: "erro".into(),
+            detail: "Limite de requisições do VirusTotal (HTTP 429).".into(),
+            ok: false,
+        },
+        Err(ureq::Error::Status(code, _)) => KeyCheck {
+            id: slot.id.clone(),
+            label: slot.label.clone(),
+            status: "erro".into(),
+            detail: format!("HTTP {code}"),
+            ok: false,
+        },
+        Err(e) => KeyCheck {
+            id: slot.id.clone(),
+            label: slot.label.clone(),
+            status: "erro".into(),
+            detail: e.to_string(),
+            ok: false,
+        },
+    }
+}
+
+// ------------------------- Cliente -------------------------
+
+/// Motivo de falha de uma chave (permite tentar a proxima chave do pool).
+enum KeyFailure {
+    /// 401/403: chave invalida (marcar e pular).
+    Auth(u16),
+    /// 429: limite do servidor (registrar Retry-After).
+    RateLimited(Option<u64>),
+    /// Erro de rede/5xx (nao invalida a chave).
+    Network(String),
+    /// Resposta invalida.
+    Parse(String),
+}
+
+/// Motivo pelo qual a chave nao pode ser usada agora (cota local).
+enum AcquireFail {
+    /// Orcamento diario da chave esgotado.
+    Quota,
+    /// Janela de 4/min cheia.
+    Busy,
+    /// Cooldown de 429 ativo.
+    Cooldown(u64),
+    /// Chave marcada como invalida (401/403).
+    AuthInvalid(u64),
+}
+
 pub struct VTClient {
+    /// Primeira chave habilitada (compatibilidade com o codigo antigo).
     pub api_key: String,
+    /// Limitador da primeira chave (compatibilidade).
     pub limiter: RateLimiter,
     pub db_path: PathBuf,
     pub base_url: String,
     agent: ureq::Agent,
+    /// Pool com todas as chaves (fallback automatico).
+    pool: KeyPool,
 }
 
 impl VTClient {
+    /// Cliente de uma unica chave (compatibilidade com os testes e o codigo antigo).
     pub fn new(api_key: impl Into<String>, limiter: RateLimiter, db_path: PathBuf) -> Self {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(20))
-            .build();
+        let api_key = api_key.into();
+        let slot = KeySlot {
+            id: "default".into(),
+            label: "Chave 1".into(),
+            secret: api_key.clone(),
+            limiter: limiter.clone(),
+        };
+        let pool = KeyPool::new(vec![slot]);
         Self {
-            api_key: api_key.into(),
+            api_key,
             limiter,
             db_path,
-            base_url: "https://www.virustotal.com/api/v3".into(),
-            agent,
+            base_url: VT_API_BASE.into(),
+            agent: build_agent(),
+            pool,
+        }
+    }
+
+    /// Cliente com todas as chaves habilitadas da configuracao.
+    /// Erro claro quando nao ha nenhuma chave habilitada.
+    pub fn from_config(
+        cfg: &crate::core::config::Config,
+        db_path: PathBuf,
+    ) -> Result<Self, String> {
+        let pool = KeyPool::from_config(cfg, crate::core::paths::vt_usage_path())?;
+        Ok(Self::from_pool(pool, db_path))
+    }
+
+    /// Cliente a partir de um pool ja montado.
+    pub fn from_pool(pool: KeyPool, db_path: PathBuf) -> Self {
+        let api_key = pool
+            .slots
+            .first()
+            .map(|s| s.secret.clone())
+            .unwrap_or_default();
+        let limiter = pool
+            .slots
+            .first()
+            .map(|s| s.limiter.clone())
+            .unwrap_or_else(|| RateLimiter::new(VT_RPM, 0, PathBuf::from("vt_usage.json")));
+        Self {
+            api_key,
+            limiter,
+            db_path,
+            base_url: VT_API_BASE.into(),
+            agent: build_agent(),
+            pool,
         }
     }
 
@@ -653,49 +1205,192 @@ impl VTClient {
         self
     }
 
-    fn check_key(&self) -> Result<(), VTError> {
-        if self.api_key.trim().is_empty() {
-            Err(VTError::Auth("sem chave".into()))
+    /// Pool de chaves deste cliente.
+    pub fn pool(&self) -> &KeyPool {
+        &self.pool
+    }
+
+    /// Quantas chaves este cliente pode usar.
+    pub fn keys_count(&self) -> usize {
+        self.pool.len()
+    }
+
+    /// Alguma chave ainda tem cota hoje?
+    pub fn any_quota_left(&self) -> bool {
+        self.pool
+            .slots
+            .iter()
+            .any(|s| s.limiter.clone().remaining_today() > 0)
+    }
+
+    /// Testa todas as chaves do pool (uma chamada `/users/current` por chave).
+    pub fn verify_all(&self) -> Vec<KeyCheck> {
+        self.pool.verify_all(&self.base_url)
+    }
+
+    /// Garante cota local da chave (orcamento do dia, janela de 4/min, cooldown) e
+    /// consome 1 requisicao do orcamento **dela**.
+    fn acquire(&self, slot: &KeySlot) -> Result<(), AcquireFail> {
+        let mut lim = slot.limiter.clone();
+        let auth = lim.auth_invalid_remaining();
+        if auth > 0 {
+            return Err(AcquireFail::AuthInvalid(auth));
+        }
+        if lim.remaining_today() == 0 {
+            return Err(AcquireFail::Quota);
+        }
+        let cd = lim.cooldown_remaining();
+        if cd > 0 {
+            // Cooldown do servidor: so espera se for a unica chave e o prazo for curto.
+            if self.pool.len() == 1 && cd <= MAX_COOLDOWN_WAIT_SECS {
+                if !lim.wait_slot(None) {
+                    return Err(AcquireFail::Cooldown(lim.cooldown_remaining().max(1)));
+                }
+            } else {
+                return Err(AcquireFail::Cooldown(cd));
+            }
+        } else if !lim.can_consume() {
+            // Janela de 4/min cheia (o orcamento do dia ja foi conferido acima).
+            if self.pool.len() == 1 {
+                if !lim.wait_slot(None) {
+                    return Err(AcquireFail::Quota);
+                }
+            } else {
+                return Err(AcquireFail::Busy);
+            }
+        }
+        lim.consume();
+        Ok(())
+    }
+
+    /// Executa a operacao com uma chave do pool: em caso de falha recuperavel
+    /// (401/403, 429, cota local, rede/5xx) tenta a **proxima** chave, uma vez cada.
+    /// Se todas falharem, devolve o erro tipado com a mensagem "todas as N chaves...".
+    fn with_key<T>(
+        &self,
+        op: &mut dyn FnMut(&KeySlot) -> Result<T, KeyFailure>,
+    ) -> Result<T, VTError> {
+        let order = self.pool.candidate_order();
+        if order.is_empty() {
+            return Err(VTError::Auth("sem chave configurada".into()));
+        }
+        let total = order.len();
+        let mut notes: Vec<String> = Vec::new();
+        let mut saw_auth = false;
+        let mut saw_rl = false;
+        let mut saw_quota = false;
+        let mut saw_busy = false;
+        let mut net_err: Option<String> = None;
+        let mut parse_err: Option<String> = None;
+
+        for &idx in &order {
+            let slot = &self.pool.slots[idx];
+            if slot.secret.trim().is_empty() {
+                saw_auth = true;
+                notes.push(format!("{}: sem valor configurado", slot.label));
+                continue;
+            }
+            if let Err(reason) = self.acquire(slot) {
+                match reason {
+                    AcquireFail::Quota => {
+                        saw_quota = true;
+                        notes.push(format!("{}: cota do dia esgotada", slot.label));
+                    }
+                    AcquireFail::Busy => {
+                        saw_busy = true;
+                        notes.push(format!(
+                            "{}: janela de {} req/min cheia",
+                            slot.label, VT_RPM
+                        ));
+                    }
+                    AcquireFail::Cooldown(cd) => {
+                        saw_rl = true;
+                        notes.push(format!("{}: em cooldown por {cd}s", slot.label));
+                    }
+                    AcquireFail::AuthInvalid(cd) => {
+                        saw_auth = true;
+                        notes.push(format!(
+                            "{}: marcada como inválida por mais {cd}s",
+                            slot.label
+                        ));
+                    }
+                }
+                continue;
+            }
+            match op(slot) {
+                Ok(v) => {
+                    self.pool.mark_good(idx);
+                    return Ok(v);
+                }
+                Err(KeyFailure::Auth(code)) => {
+                    let mut lim = slot.limiter.clone();
+                    lim.note_auth_invalid(AUTH_INVALID_SECS);
+                    saw_auth = true;
+                    notes.push(format!("{}: rejeitada (HTTP {code})", slot.label));
+                }
+                Err(KeyFailure::RateLimited(ra)) => {
+                    let secs = ra.unwrap_or(DEFAULT_RETRY_AFTER_SECS);
+                    let mut lim = slot.limiter.clone();
+                    lim.note_retry_after(secs);
+                    saw_rl = true;
+                    notes.push(format!(
+                        "{}: limite do servidor (HTTP 429, Retry-After {secs}s)",
+                        slot.label
+                    ));
+                }
+                Err(KeyFailure::Network(m)) => {
+                    net_err = Some(m);
+                    notes.push(format!("{}: falha de rede", slot.label));
+                }
+                Err(KeyFailure::Parse(m)) => {
+                    parse_err = Some(m);
+                    notes.push(format!("{}: resposta inválida", slot.label));
+                }
+            }
+        }
+
+        // Todas as chaves falharam: devolve o erro tipado mais informativo.
+        let resumo = if notes.is_empty() {
+            "nenhuma chave disponivel".to_string()
         } else {
-            Ok(())
+            notes.join("; ")
+        };
+        let prefix = format!("todas as {total} chaves falharam");
+        if saw_rl {
+            Err(VTError::RateLimited(format!("{prefix}: {resumo}")))
+        } else if saw_quota {
+            Err(VTError::Quota(format!("{prefix}: {resumo}")))
+        } else if saw_auth {
+            Err(VTError::Auth(format!("{prefix}: {resumo}")))
+        } else if saw_busy {
+            Err(VTError::RateLimited(format!("{prefix}: {resumo}")))
+        } else if let Some(m) = net_err {
+            Err(VTError::Network(format!("{prefix}: {m}")))
+        } else if let Some(m) = parse_err {
+            Err(VTError::Parse(format!("{prefix}: {m}")))
+        } else {
+            Err(VTError::Network(format!("{prefix}: {resumo}")))
         }
     }
 
     /// Consulta hash com cache (7 dias; nao_encontrado 24h) e orcamento.
+    /// O cache vem **antes** de qualquer chave/cota.
     pub fn lookup_hash(&self, sha256: &str) -> Result<Option<VTResult>, VTError> {
         let conn = open_db(&self.db_path)?;
         if let Some(hit) = cache_get(&conn, "vt_cache", "sha256", sha256) {
             return Ok(Some(hit));
         }
-        self.check_key()?;
-        // O limitador divide o estado com o da VTClient (mesmo arquivo de uso).
-        let mut limiter = self.limiter.sibling();
-        if limiter.remaining_today() == 0 {
-            return Err(VTError::Quota);
-        }
-        if !limiter.wait_slot(None) {
-            let cd = limiter.cooldown_remaining();
-            if cd > 0 {
-                return Err(VTError::RateLimited(format!(
-                    "cooldown de {cd}s (Retry-After)"
-                )));
-            }
-            return Err(VTError::Quota);
-        }
-        limiter.consume();
         let url = format!("{}/files/{}", self.base_url, sha256);
-        match self.agent.get(&url).set("x-apikey", &self.api_key).call() {
-            Ok(resp) => {
-                let body: Value = resp
-                    .into_json()
-                    .map_err(|e| VTError::Parse(e.to_string()))?;
-                let stats = body["data"]["attributes"]["last_analysis_stats"].clone();
-                let result = VTResult::from_stats(sha256, &stats, body);
-                cache_put(&conn, "vt_cache", sha256, &result, None);
-                Ok(Some(result))
-            }
-            Err(ureq::Error::Status(404, _)) => {
-                let result = VTResult {
+        let mut op = |slot: &KeySlot| -> Result<Option<VTResult>, KeyFailure> {
+            match self.agent.get(&url).set("x-apikey", &slot.secret).call() {
+                Ok(resp) => {
+                    let body: Value = resp
+                        .into_json()
+                        .map_err(|e| KeyFailure::Parse(e.to_string()))?;
+                    let stats = body["data"]["attributes"]["last_analysis_stats"].clone();
+                    Ok(Some(VTResult::from_stats(sha256, &stats, body)))
+                }
+                Err(ureq::Error::Status(404, _)) => Ok(Some(VTResult {
                     id: sha256.to_string(),
                     status: "nao_encontrado".into(),
                     malicious: 0,
@@ -706,30 +1401,28 @@ impl VTClient {
                     fetched_at: Utc::now().to_rfc3339(),
                     raw: json!({}),
                     from_cache: false,
-                };
-                cache_put(&conn, "vt_cache", sha256, &result, None);
-                Ok(Some(result))
-            }
-            Err(ureq::Error::Status(401, _)) => Err(VTError::Auth("401".into())),
-            Err(ureq::Error::Status(429, resp)) => {
-                // 429 = sem cota agora: registra o Retry-After e devolve o erro tipado.
-                let ra = retry_after_secs(&resp);
-                if let Some(secs) = ra {
-                    limiter.note_retry_after(secs);
+                })),
+                Err(ureq::Error::Status(code, _)) if code == 401 || code == 403 => {
+                    Err(KeyFailure::Auth(code))
                 }
-                Err(VTError::RateLimited(match ra {
-                    Some(secs) => format!("429 (Retry-After: {secs}s)"),
-                    None => "429".into(),
-                }))
+                Err(ureq::Error::Status(429, resp)) => {
+                    Err(KeyFailure::RateLimited(retry_after_secs(&resp)))
+                }
+                Err(ureq::Error::Status(code, _)) => {
+                    Err(KeyFailure::Network(format!("HTTP {code}")))
+                }
+                Err(e) => Err(KeyFailure::Network(e.to_string())),
             }
-            Err(ureq::Error::Status(code, _)) => Err(VTError::Network(format!("HTTP {code}"))),
-            Err(e) => Err(VTError::Network(e.to_string())),
+        };
+        let res = self.with_key(&mut op)?;
+        if let Some(r) = &res {
+            cache_put(&conn, "vt_cache", sha256, r, None);
         }
+        Ok(res)
     }
 
-    /// Envia arquivo <=32MB (somente com opt-in). Consome 1 req de orcamento.
+    /// Envia arquivo <=32MB (somente com opt-in). Consome 1 req de orcamento da chave usada.
     pub fn upload_file(&self, path: &Path, sha256: &str) -> Result<Option<VTResult>, VTError> {
-        self.check_key()?;
         let meta = std::fs::metadata(path).map_err(|e| VTError::Network(e.to_string()))?;
         if meta.len() > 32 * 1024 * 1024 {
             return Err(VTError::Network("arquivo maior que 32MB".into()));
@@ -742,20 +1435,6 @@ impl VTClient {
                 path.display()
             )));
         }
-        let mut limiter = self.limiter.sibling();
-        if limiter.remaining_today() == 0 {
-            return Err(VTError::Quota);
-        }
-        if !limiter.wait_slot(None) {
-            let cd = limiter.cooldown_remaining();
-            if cd > 0 {
-                return Err(VTError::RateLimited(format!(
-                    "cooldown de {cd}s (Retry-After)"
-                )));
-            }
-            return Err(VTError::Quota);
-        }
-        limiter.consume();
         let data = std::fs::read(path).map_err(|e| VTError::Network(e.to_string()))?;
         let boundary = format!("----PCSentinel{}", std::process::id());
         let fname = path
@@ -767,64 +1446,63 @@ impl VTClient {
         body.extend_from_slice(&data);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
         let url = format!("{}/files", self.base_url);
-        match self
-            .agent
-            .post(&url)
-            .set("x-apikey", &self.api_key)
-            .set(
-                "content-type",
-                &format!("multipart/form-data; boundary={boundary}"),
-            )
-            .send_bytes(&body)
-        {
-            Ok(resp) => {
-                let parsed: Value = resp.into_json().unwrap_or(Value::Null);
-                // `id` = sha256 (e a chave do cache); o analysis id da VT fica em raw["data"]["id"].
-                let result = VTResult {
-                    id: sha256.to_string(),
-                    status: "enviado".into(),
-                    malicious: 0,
-                    suspicious: 0,
-                    undetected: 0,
-                    harmless: 0,
-                    engines: 0,
-                    fetched_at: Utc::now().to_rfc3339(),
-                    raw: parsed,
-                    from_cache: false,
-                };
-                let conn = open_db(&self.db_path)?;
-                // Chave do cache = sha256: o proximo lookup acha o registro "enviado"
-                // (e substitui o "nao_encontrado" antigo do mesmo sha).
-                cache_put(&conn, "vt_cache", sha256, &result, None);
-                Ok(Some(result))
-            }
-            Err(ureq::Error::Status(401, _)) => Err(VTError::Auth("401".into())),
-            Err(ureq::Error::Status(429, resp)) => {
-                let ra = retry_after_secs(&resp);
-                if let Some(secs) = ra {
-                    limiter.note_retry_after(secs);
+        let mut op = |slot: &KeySlot| -> Result<Option<VTResult>, KeyFailure> {
+            match self
+                .agent
+                .post(&url)
+                .set("x-apikey", &slot.secret)
+                .set(
+                    "content-type",
+                    &format!("multipart/form-data; boundary={boundary}"),
+                )
+                .send_bytes(&body)
+            {
+                Ok(resp) => {
+                    let parsed: Value = resp.into_json().unwrap_or(Value::Null);
+                    // `id` = sha256 (e a chave do cache); o analysis id da VT fica em raw["data"]["id"].
+                    Ok(Some(VTResult {
+                        id: sha256.to_string(),
+                        status: "enviado".into(),
+                        malicious: 0,
+                        suspicious: 0,
+                        undetected: 0,
+                        harmless: 0,
+                        engines: 0,
+                        fetched_at: Utc::now().to_rfc3339(),
+                        raw: parsed,
+                        from_cache: false,
+                    }))
                 }
-                Err(VTError::RateLimited(match ra {
-                    Some(secs) => format!("429 (Retry-After: {secs}s)"),
-                    None => "429".into(),
-                }))
+                Err(ureq::Error::Status(code, _)) if code == 401 || code == 403 => {
+                    Err(KeyFailure::Auth(code))
+                }
+                Err(ureq::Error::Status(429, resp)) => {
+                    Err(KeyFailure::RateLimited(retry_after_secs(&resp)))
+                }
+                Err(ureq::Error::Status(code, _)) => {
+                    Err(KeyFailure::Network(format!("HTTP {code}")))
+                }
+                Err(e) => Err(KeyFailure::Network(e.to_string())),
             }
-            Err(ureq::Error::Status(code, _)) => Err(VTError::Network(format!("HTTP {code}"))),
-            Err(e) => Err(VTError::Network(e.to_string())),
+        };
+        let res = self.with_key(&mut op)?;
+        if let Some(r) = &res {
+            let conn = open_db(&self.db_path)?;
+            // Chave do cache = sha256: o proximo lookup acha o registro "enviado"
+            // (e substitui o "nao_encontrado" antigo do mesmo sha).
+            cache_put(&conn, "vt_cache", sha256, r, None);
         }
+        Ok(res)
     }
 
+    /// Testa a primeira chave (compatibilidade com a interface antiga).
     pub fn verify_key(&self) -> (String, String) {
-        if self.api_key.trim().is_empty() {
+        let Some(slot) = self.pool.slots.first() else {
             return ("sem_chave".into(), "Nenhuma chave configurada".into());
-        }
-        let url = format!("{}/users/current", self.base_url);
-        match self.agent.get(&url).set("x-apikey", &self.api_key).call() {
-            Ok(_) => ("ok".into(), "Chave válida".into()),
-            Err(ureq::Error::Status(401, _)) => ("invalida".into(), "Chave rejeitada (401)".into()),
-            Err(ureq::Error::Status(code, _)) => ("rede".into(), format!("HTTP {code}")),
-            Err(e) => ("rede".into(), e.to_string()),
-        }
+        };
+        let agent = build_agent();
+        let c = verify_slot(&agent, &self.base_url, slot, true);
+        (c.status, c.detail)
     }
 
     /// Consulta reputacao de URL (id = base64url sem padding), com cache e orcamento.
@@ -834,58 +1512,45 @@ impl VTClient {
         if let Some(hit) = cache_get(&conn, "vt_url_cache", "url_id", &id) {
             return Ok(Some(hit));
         }
-        self.check_key()?;
-        let mut limiter = self.limiter.sibling();
-        if limiter.remaining_today() == 0 {
-            return Err(VTError::Quota);
-        }
-        if !limiter.wait_slot(None) {
-            let cd = limiter.cooldown_remaining();
-            if cd > 0 {
-                return Err(VTError::RateLimited(format!(
-                    "cooldown de {cd}s (Retry-After)"
-                )));
-            }
-            return Err(VTError::Quota);
-        }
-        limiter.consume();
         let url = format!("{}/urls/{}", self.base_url, id);
-        match self.agent.get(&url).set("x-apikey", &self.api_key).call() {
-            Ok(resp) => {
-                let body: Value = resp
-                    .into_json()
-                    .map_err(|e| VTError::Parse(e.to_string()))?;
-                let stats = body["data"]["attributes"]["last_analysis_stats"].clone();
-                let result = VTResult::from_stats(&id, &stats, body);
-                cache_put(&conn, "vt_url_cache", &id, &result, Some(target_url));
-                Ok(Some(result))
-            }
-            Err(ureq::Error::Status(404, _)) => Ok(Some(VTResult {
-                id,
-                status: "nao_encontrado".into(),
-                malicious: 0,
-                suspicious: 0,
-                undetected: 0,
-                harmless: 0,
-                engines: 0,
-                fetched_at: Utc::now().to_rfc3339(),
-                raw: json!({}),
-                from_cache: false,
-            })),
-            Err(ureq::Error::Status(401, _)) => Err(VTError::Auth("401".into())),
-            Err(ureq::Error::Status(429, resp)) => {
-                let ra = retry_after_secs(&resp);
-                if let Some(secs) = ra {
-                    limiter.note_retry_after(secs);
+        let mut op = |slot: &KeySlot| -> Result<Option<VTResult>, KeyFailure> {
+            match self.agent.get(&url).set("x-apikey", &slot.secret).call() {
+                Ok(resp) => {
+                    let body: Value = resp
+                        .into_json()
+                        .map_err(|e| KeyFailure::Parse(e.to_string()))?;
+                    let stats = body["data"]["attributes"]["last_analysis_stats"].clone();
+                    Ok(Some(VTResult::from_stats(&id, &stats, body)))
                 }
-                Err(VTError::RateLimited(match ra {
-                    Some(secs) => format!("429 (Retry-After: {secs}s)"),
-                    None => "429".into(),
-                }))
+                Err(ureq::Error::Status(404, _)) => Ok(Some(VTResult {
+                    id: id.clone(),
+                    status: "nao_encontrado".into(),
+                    malicious: 0,
+                    suspicious: 0,
+                    undetected: 0,
+                    harmless: 0,
+                    engines: 0,
+                    fetched_at: Utc::now().to_rfc3339(),
+                    raw: json!({}),
+                    from_cache: false,
+                })),
+                Err(ureq::Error::Status(code, _)) if code == 401 || code == 403 => {
+                    Err(KeyFailure::Auth(code))
+                }
+                Err(ureq::Error::Status(429, resp)) => {
+                    Err(KeyFailure::RateLimited(retry_after_secs(&resp)))
+                }
+                Err(ureq::Error::Status(code, _)) => {
+                    Err(KeyFailure::Network(format!("HTTP {code}")))
+                }
+                Err(e) => Err(KeyFailure::Network(e.to_string())),
             }
-            Err(ureq::Error::Status(code, _)) => Err(VTError::Network(format!("HTTP {code}"))),
-            Err(e) => Err(VTError::Network(e.to_string())),
+        };
+        let res = self.with_key(&mut op)?;
+        if let Some(r) = &res {
+            cache_put(&conn, "vt_url_cache", &id, r, Some(target_url));
         }
+        Ok(res)
     }
 }
 
@@ -911,7 +1576,6 @@ pub fn scan_hashes(
 ) -> VTQueueReport {
     let mut rep = VTQueueReport::default();
     let total = items.len().min(scan_cap);
-    let mut limiter = client.limiter.sibling();
     for (idx, (sha, path)) in items.iter().take(scan_cap).enumerate() {
         if task.map(|t| t.cancelled()).unwrap_or(false) {
             rep.pending_quota += total.saturating_sub(idx);
@@ -925,7 +1589,7 @@ pub fn scan_hashes(
                 // (24h) impediria o reenvio/consulta do arquivo.
                 if desconhecido && allow_upload {
                     if let Some(p) = path {
-                        if limiter.remaining_today() > 0 {
+                        if client.any_quota_left() {
                             match client.upload_file(p, sha) {
                                 Ok(Some(up)) => {
                                     rep.uploaded += 1;
@@ -935,7 +1599,8 @@ pub fn scan_hashes(
                                     continue;
                                 }
                                 Ok(None) => {}
-                                Err(VTError::Quota) => {
+                                Err(VTError::Quota(msg)) => {
+                                    rep.errors.push(msg);
                                     rep.pending_quota += total.saturating_sub(idx);
                                     break;
                                 }
@@ -962,7 +1627,8 @@ pub fn scan_hashes(
                 rep.results.push(r);
             }
             Ok(None) => {}
-            Err(VTError::Quota) => {
+            Err(VTError::Quota(msg)) => {
+                rep.errors.push(msg);
                 rep.pending_quota += total.saturating_sub(idx);
                 break;
             }
@@ -987,8 +1653,9 @@ pub fn scan_hashes(
     rep
 }
 
+/// Existe ao menos uma chave do VirusTotal habilitada e com valor?
 pub fn has_vt_key(cfg: &crate::core::config::Config) -> bool {
-    !cfg.get_secret("vt_api_key").trim().is_empty()
+    !cfg.vt_any_key_secret().trim().is_empty()
 }
 
 #[cfg(test)]
@@ -1049,24 +1716,29 @@ mod tests {
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                 let _ = stream.read(&mut buf);
                 hits2.fetch_add(1, Ordering::SeqCst);
-                let code = resp.code;
-                let reason = match code {
-                    200 => "OK",
-                    401 => "Unauthorized",
-                    404 => "Not Found",
-                    429 => "Too Many Requests",
-                    _ => "Error",
-                };
-                let mut extra = String::new();
-                for (k, v) in &resp.headers {
-                    extra.push_str(&format!("{k}: {v}\r\n"));
-                }
-                let out = format!("HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{}", resp.body.len(), resp.body);
-                let _ = stream.write_all(out.as_bytes());
-                let _ = stream.flush();
+                write_mock(&mut stream, &resp);
             }
         });
         (format!("http://{}", addr), hits, handle)
+    }
+
+    fn write_mock(stream: &mut std::net::TcpStream, resp: &MockResponse) {
+        let code = resp.code;
+        let reason = match code {
+            200 => "OK",
+            401 => "Unauthorized",
+            403 => "Forbidden",
+            404 => "Not Found",
+            429 => "Too Many Requests",
+            _ => "Error",
+        };
+        let mut extra = String::new();
+        for (k, v) in &resp.headers {
+            extra.push_str(&format!("{k}: {v}\r\n"));
+        }
+        let out = format!("HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{}", resp.body.len(), resp.body);
+        let _ = stream.write_all(out.as_bytes());
+        let _ = stream.flush();
     }
 
     fn mock_server(
@@ -1082,6 +1754,105 @@ mod tests {
                 })
                 .collect(),
         )
+    }
+
+    /// Extrai um header do pedido HTTP recebido.
+    fn header_of(req: &str, name: &str) -> String {
+        for line in req.lines() {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case(name) {
+                    return v.trim().to_string();
+                }
+            }
+        }
+        String::new()
+    }
+
+    /// Servidor HTTP de mentira que registra a chave (`x-apikey`) usada em cada pedido.
+    fn mock_server_recording(
+        responses: Vec<MockResponse>,
+    ) -> (String, Arc<Mutex<Vec<String>>>, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        let handle = std::thread::spawn(move || {
+            listener.set_nonblocking(true).ok();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            for resp in responses {
+                let mut stream = None;
+                while stream.is_none() {
+                    match listener.accept() {
+                        Ok((s, _)) => {
+                            s.set_nonblocking(false).ok();
+                            stream = Some(s);
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            if Instant::now() > deadline {
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(_) => break,
+                    }
+                }
+                let Some(mut stream) = stream else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                seen2
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(header_of(&req, "x-apikey"));
+                write_mock(&mut stream, &resp);
+            }
+        });
+        (format!("http://{}", addr), seen, handle)
+    }
+
+    /// Pool de teste: (id, label, segredo, orcamento diario).
+    fn pool_with(usage: &Path, keys: &[(&str, &str, &str, u32)]) -> KeyPool {
+        let slots = keys
+            .iter()
+            .map(|(id, label, secret, budget)| KeySlot {
+                id: (*id).to_string(),
+                label: (*label).to_string(),
+                secret: (*secret).to_string(),
+                limiter: RateLimiter::with_clock_for_key(
+                    VT_RPM,
+                    *budget,
+                    usage.to_path_buf(),
+                    id,
+                    Box::new(|| 1_700_000_000),
+                ),
+            })
+            .collect();
+        KeyPool::new(slots)
+    }
+
+    fn usage_keys(path: &Path) -> BTreeMap<String, KeyUsage> {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        match parse_usage(&text) {
+            ParsedUsage::V2(f) => f.keys,
+            ParsedUsage::V1(v1) => {
+                let mut m = BTreeMap::new();
+                m.insert(
+                    "default".to_string(),
+                    KeyUsage {
+                        day: v1.day,
+                        used: v1.used,
+                        recent: v1.recent.into_iter().collect(),
+                        cooldown_until: v1.cooldown_until,
+                        auth_invalid_until: 0,
+                    },
+                );
+                m
+            }
+            ParsedUsage::Invalid => BTreeMap::new(),
+        }
     }
 
     #[test]
@@ -1146,6 +1917,27 @@ mod tests {
     }
 
     #[test]
+    fn cota_e_por_chave() {
+        let dir = tmp("perkey");
+        let usage = dir.join("usage.json");
+        let mut a =
+            RateLimiter::with_clock_for_key(4, 2, usage.clone(), "k1", Box::new(|| 1_700_000_000));
+        let mut b =
+            RateLimiter::with_clock_for_key(4, 2, usage.clone(), "k2", Box::new(|| 1_700_000_000));
+        a.consume();
+        a.consume();
+        assert_eq!(a.remaining_today(), 0, "a cota da k1 acabou");
+        assert_eq!(b.remaining_today(), 2, "a k2 tem a cota dela");
+        assert!(a.can_consume() == false);
+        assert!(b.can_consume());
+        // as janelas de 4/min tambem sao por chave
+        let mut c =
+            RateLimiter::with_clock_for_key(4, 2, usage.clone(), "k1", Box::new(|| 1_700_000_000));
+        assert!(!c.can_consume(), "a k1 continua com a janela cheia");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn orcamento_diario_esgotado_zera_permitidos() {
         let dir = tmp("budget");
         let usage = dir.join("usage.json");
@@ -1195,12 +1987,14 @@ mod tests {
         let mut rl = RateLimiter::with_clock(4, 10, usage.clone(), Box::new(|| 1_700_000_000));
         rl.consume();
         rl.consume();
-        // roundtrip: o arquivo gravado e valido e traz dia/contador/janela
+        // roundtrip: o arquivo gravado e valido e traz dia/contador/janela (schema 2)
         let texto = std::fs::read_to_string(&usage).unwrap();
         let u: UsageFile = serde_json::from_str(&texto).unwrap();
-        assert_eq!(u.day, day_string(1_700_000_000));
-        assert_eq!(u.used, 2);
-        assert_eq!(u.recent.len(), 2);
+        assert_eq!(u.schema, 2);
+        let e = u.keys.get("default").expect("entrada da chave");
+        assert_eq!(e.day, day_string(1_700_000_000));
+        assert_eq!(e.used, 2);
+        assert_eq!(e.recent.len(), 2);
         // nao pode sobrar temporario na pasta
         let sobras: Vec<String> = std::fs::read_dir(&dir)
             .unwrap()
@@ -1213,6 +2007,55 @@ mod tests {
         let mut rl2 = RateLimiter::with_clock(4, 10, usage.clone(), Box::new(|| 1_700_000_000));
         assert_eq!(rl2.used_today, 2);
         assert_eq!(rl2.remaining_today(), 8);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migra_uso_v1_para_v2_sem_zerar_o_dia() {
+        let dir = tmp("usagev1");
+        let usage = dir.join("usage.json");
+        // Arquivo antigo (schema 1): estado unico da chave unica.
+        std::fs::write(
+            &usage,
+            serde_json::to_string(&UsageFileV1 {
+                day: day_string(1_700_000_000),
+                used: 3,
+                recent: vec![1_700_000_000],
+                cooldown_until: 0,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        let mut rl =
+            RateLimiter::with_clock_for_key(4, 10, usage.clone(), "k1", Box::new(|| 1_700_000_000));
+        assert_eq!(rl.used_today, 3, "o estado antigo nao pode ser zerado");
+        assert_eq!(rl.remaining_today(), 7);
+        rl.consume();
+        // o arquivo passa a ser schema 2, com a entrada da chave
+        let keys = usage_keys(&usage);
+        assert!(keys.contains_key("k1"));
+        assert_eq!(keys["k1"].used, 4);
+        let texto = std::fs::read_to_string(&usage).unwrap();
+        assert!(
+            texto.contains("\"schema\":2"),
+            "arquivo deve virar schema 2"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn usage_corrompido_bloqueia_todas_as_chaves() {
+        let dir = tmp("usagev2corrupt");
+        let usage = dir.join("usage.json");
+        std::fs::write(&usage, "{quebrado").unwrap();
+        let mut a =
+            RateLimiter::with_clock_for_key(4, 10, usage.clone(), "k1", Box::new(|| 1_700_000_000));
+        let mut b =
+            RateLimiter::with_clock_for_key(4, 10, usage.clone(), "k2", Box::new(|| 1_700_000_000));
+        assert_eq!(a.remaining_today(), 0);
+        assert_eq!(b.remaining_today(), 0);
+        assert!(!a.can_consume());
+        assert!(!b.can_consume());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1402,6 +2245,432 @@ mod tests {
         let lim = RateLimiter::with_clock(4, 0, dir.join("u.json"), Box::new(|| 1_700_000_000));
         let c = VTClient::new("", lim, dir.join("s.db"));
         assert_eq!(c.verify_key().0, "sem_chave");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -------------------- Fallback entre chaves --------------------
+
+    #[test]
+    fn chave_401_usa_a_proxima_e_marca_invalida() {
+        let dir = tmp("fallback401");
+        let usage = dir.join("usage.json");
+        let (base, seen, handle) = mock_server_recording(vec![
+            MockResponse {
+                code: 401,
+                body: "{}".into(),
+                headers: Vec::new(),
+            },
+            MockResponse {
+                code: 200,
+                body: vt_json(0, 0),
+                headers: Vec::new(),
+            },
+        ]);
+        let pool = pool_with(
+            &usage,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 10),
+                ("k2", "Chave B", "segredo-BBB", 10),
+            ],
+        );
+        let client = VTClient::from_pool(pool, dir.join("scans.db")).with_base_url(&base);
+        let r = client
+            .lookup_hash("c".repeat(64).as_str())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            r.status, "limpo",
+            "a segunda chave deve concluir a consulta"
+        );
+        let usadas = seen.lock().unwrap().clone();
+        assert_eq!(usadas, vec!["segredo-AAA", "segredo-BBB"]);
+        // a chave rejeitada fica marcada como invalida (persistido, sem o segredo)
+        let keys = usage_keys(&usage);
+        assert!(keys["k1"].auth_invalid_until > 0, "k1 deve ficar marcada");
+        assert_eq!(keys["k2"].auth_invalid_until, 0);
+        let bruto = std::fs::read_to_string(&usage).unwrap();
+        assert!(
+            !bruto.contains("segredo-AAA"),
+            "o segredo nao vai para o disco"
+        );
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chave_429_usa_a_proxima_e_respeita_o_cooldown() {
+        let dir = tmp("fallback429");
+        let usage = dir.join("usage.json");
+        let (base, seen, handle) = mock_server_recording(vec![
+            MockResponse {
+                code: 429,
+                body: "{}".into(),
+                headers: vec![("Retry-After".into(), "60".into())],
+            },
+            MockResponse {
+                code: 200,
+                body: vt_json(0, 0),
+                headers: Vec::new(),
+            },
+        ]);
+        let pool = pool_with(
+            &usage,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 10),
+                ("k2", "Chave B", "segredo-BBB", 10),
+            ],
+        );
+        let client = VTClient::from_pool(pool, dir.join("scans.db")).with_base_url(&base);
+        let r = client
+            .lookup_hash("d".repeat(64).as_str())
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.status, "limpo");
+        let usadas = seen.lock().unwrap().clone();
+        assert_eq!(usadas, vec!["segredo-AAA", "segredo-BBB"]);
+        // o cooldown fica registrado na chave que recebeu o 429
+        let keys = usage_keys(&usage);
+        assert!(keys["k1"].cooldown_until > 0, "k1 deve entrar em cooldown");
+        assert_eq!(keys["k2"].cooldown_until, 0);
+        // durante o cooldown a k1 nao pode ser usada
+        let pool2 = pool_with(
+            &usage,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 10),
+                ("k2", "Chave B", "segredo-BBB", 10),
+            ],
+        );
+        let k1 = pool2.slot("k1").unwrap();
+        assert!(k1.limiter.cooldown_remaining() > 0);
+        let mut k1lim = k1.limiter.clone();
+        assert!(!k1lim.can_consume(), "k1 em cooldown nao consome cota");
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cota_esgotada_da_primeira_chave_usa_a_segunda() {
+        let dir = tmp("fallbackquota");
+        let usage = dir.join("usage.json");
+        let (base, seen, handle) = mock_server_recording(vec![MockResponse {
+            code: 200,
+            body: vt_json(0, 0),
+            headers: Vec::new(),
+        }]);
+        let pool = pool_with(
+            &usage,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 1),
+                ("k2", "Chave B", "segredo-BBB", 10),
+            ],
+        );
+        // esgota a cota da k1
+        {
+            let mut k1 = pool.slot("k1").unwrap().limiter.clone();
+            k1.consume();
+            assert_eq!(k1.remaining_today(), 0);
+        }
+        let client = VTClient::from_pool(pool, dir.join("scans.db")).with_base_url(&base);
+        let r = client
+            .lookup_hash("e".repeat(64).as_str())
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.status, "limpo");
+        let usadas = seen.lock().unwrap().clone();
+        assert_eq!(
+            usadas,
+            vec!["segredo-BBB"],
+            "a k1 sem cota nao pode ser chamada: {usadas:?}"
+        );
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn todas_as_chaves_429_da_erro_tipado_sem_martelar() {
+        let dir = tmp("all429");
+        let usage = dir.join("usage.json");
+        let (base, seen, handle) = mock_server_recording(vec![
+            MockResponse {
+                code: 429,
+                body: "{}".into(),
+                headers: vec![("Retry-After".into(), "60".into())],
+            },
+            MockResponse {
+                code: 429,
+                body: "{}".into(),
+                headers: vec![("Retry-After".into(), "60".into())],
+            },
+        ]);
+        let pool = pool_with(
+            &usage,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 10),
+                ("k2", "Chave B", "segredo-BBB", 10),
+            ],
+        );
+        let client = VTClient::from_pool(pool, dir.join("scans.db")).with_base_url(&base);
+        let e = client.lookup_hash("f".repeat(64).as_str()).unwrap_err();
+        assert!(
+            matches!(e, VTError::RateLimited(_)),
+            "esperado RateLimited, veio {e:?}"
+        );
+        let msg = e.to_string();
+        assert!(msg.contains("todas as 2 chaves"), "mensagem: {msg}");
+        assert!(
+            !msg.contains("segredo-AAA"),
+            "o segredo nao pode vazar: {msg}"
+        );
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            2,
+            "cada chave pode ser tentada uma vez (sem martelar)"
+        );
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn todas_as_chaves_401_da_erro_de_autenticacao() {
+        let dir = tmp("all401");
+        let usage = dir.join("usage.json");
+        let (base, seen, handle) = mock_server_recording(vec![
+            MockResponse {
+                code: 401,
+                body: "{}".into(),
+                headers: Vec::new(),
+            },
+            MockResponse {
+                code: 401,
+                body: "{}".into(),
+                headers: Vec::new(),
+            },
+        ]);
+        let pool = pool_with(
+            &usage,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 10),
+                ("k2", "Chave B", "segredo-BBB", 10),
+            ],
+        );
+        let client = VTClient::from_pool(pool, dir.join("scans.db")).with_base_url(&base);
+        let e = client.lookup_hash("0".repeat(64).as_str()).unwrap_err();
+        assert!(matches!(e, VTError::Auth(_)), "esperado Auth, veio {e:?}");
+        let msg = e.to_string();
+        assert!(msg.contains("todas as 2 chaves"), "mensagem: {msg}");
+        assert!(!msg.contains("segredo"), "o segredo nao pode vazar: {msg}");
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_hit_nao_consome_nenhuma_chave() {
+        let dir = tmp("cachehit");
+        let usage = dir.join("usage.json");
+        let db = dir.join("scans.db");
+        let (base, seen, handle) = mock_server_recording(vec![MockResponse {
+            code: 200,
+            body: vt_json(0, 0),
+            headers: Vec::new(),
+        }]);
+        let pool = pool_with(
+            &usage,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 10),
+                ("k2", "Chave B", "segredo-BBB", 10),
+            ],
+        );
+        let client = VTClient::from_pool(pool, db.clone()).with_base_url(&base);
+        let sha = "1".repeat(64);
+        client.lookup_hash(&sha).unwrap().unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        // agora um pool sem cota nenhuma: o cache hit nao pode nem tentar sair
+        let pool_zero = pool_with(
+            &usage,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 0),
+                ("k2", "Chave B", "segredo-BBB", 0),
+            ],
+        );
+        let client_zero = VTClient::from_pool(pool_zero, db).with_base_url(&base);
+        let hit = client_zero.lookup_hash(&sha).unwrap().unwrap();
+        assert!(hit.from_cache, "deve vir do cache");
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "cache hit nao pode chamar HTTP nem gastar cota"
+        );
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upload_faz_fallback_e_mantem_o_hash() {
+        let dir = tmp("uploadfallback");
+        let usage = dir.join("usage.json");
+        let db = dir.join("scans.db");
+        let arquivo = dir.join("amostra.bin");
+        std::fs::write(&arquivo, b"conteudo de teste do upload").unwrap();
+        let sha = sha256_of_file(&arquivo).unwrap();
+        let (base, seen, handle) = mock_server_recording(vec![
+            MockResponse {
+                code: 401,
+                body: "{}".into(),
+                headers: Vec::new(),
+            },
+            MockResponse {
+                code: 200,
+                body: json!({"data":{"id":"ANALYSIS-XYZ-123"}}).to_string(),
+                headers: Vec::new(),
+            },
+        ]);
+        let pool = pool_with(
+            &usage,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 10),
+                ("k2", "Chave B", "segredo-BBB", 10),
+            ],
+        );
+        let client = VTClient::from_pool(pool, db).with_base_url(&base);
+        let up = client.upload_file(&arquivo, &sha).unwrap().unwrap();
+        assert_eq!(up.status, "enviado");
+        assert_eq!(up.id, sha, "o cache continua sendo pelo sha256");
+        let usadas = seen.lock().unwrap().clone();
+        assert_eq!(usadas, vec!["segredo-AAA", "segredo-BBB"]);
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_all_testa_cada_chave_sem_vazar_segredo() {
+        let dir = tmp("verifyall");
+        let usage = dir.join("usage.json");
+        let (base, _seen, handle) = mock_server_recording(vec![
+            MockResponse {
+                code: 200,
+                body: "{}".into(),
+                headers: Vec::new(),
+            },
+            MockResponse {
+                code: 401,
+                body: "{}".into(),
+                headers: Vec::new(),
+            },
+        ]);
+        let pool = pool_with(
+            &usage,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 10),
+                ("k2", "Chave B", "segredo-BBB", 10),
+            ],
+        );
+        let checks = pool.verify_all(&base);
+        assert_eq!(checks.len(), 2);
+        assert_eq!(checks[0].status, "ok");
+        assert!(checks[0].ok);
+        assert_eq!(checks[1].status, "invalida");
+        assert!(!checks[1].ok);
+        for c in &checks {
+            assert!(
+                !c.detail.contains("segredo"),
+                "detalhe nao pode ter o segredo"
+            );
+            assert!(!c.label.contains("segredo"));
+        }
+        // a chave rejeitada no teste manual fica marcada
+        let keys = usage_keys(&usage);
+        assert!(keys["k2"].auth_invalid_until > 0);
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dois_clientes_compartilham_a_cota_da_mesma_chave() {
+        let dir = tmp("compartilha");
+        let usage = dir.join("usage.json");
+        let (base, seen, handle) = mock_server_recording(vec![
+            MockResponse {
+                code: 200,
+                body: vt_json(0, 0),
+                headers: Vec::new(),
+            },
+            MockResponse {
+                code: 200,
+                body: vt_json(0, 0),
+                headers: Vec::new(),
+            },
+        ]);
+        let pool1 = pool_with(&usage, &[("k1", "Chave A", "segredo-AAA", 1)]);
+        let pool2 = pool_with(&usage, &[("k1", "Chave A", "segredo-AAA", 1)]);
+        let c1 = VTClient::from_pool(pool1, dir.join("s1.db")).with_base_url(&base);
+        let c2 = VTClient::from_pool(pool2, dir.join("s2.db")).with_base_url(&base);
+        c1.lookup_hash(&"a".repeat(64)).unwrap().unwrap();
+        // a cota da k1 acabou: o outro cliente (mesmo arquivo de uso) nao pode mais
+        let e = c2.lookup_hash(&"b".repeat(64)).unwrap_err();
+        assert!(matches!(e, VTError::Quota(_)), "esperado Quota, veio {e:?}");
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            1,
+            "o 2o cliente nao pode chamar o servidor sem cota"
+        );
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn from_config_sem_chaves_da_erro() {
+        let dir = tmp("noconfig");
+        let cfg = crate::core::config::Config::new(None, Some(dir.join("config.json")));
+        let err = VTClient::from_config(&cfg, dir.join("scans.db"))
+            .err()
+            .unwrap();
+        assert!(err.contains("chave"), "erro deve ser claro: {err}");
+        // e o pool tambem
+        let err2 = KeyPool::from_config(&cfg, dir.join("usage.json"))
+            .err()
+            .unwrap();
+        assert!(err2.contains("chave"), "erro deve ser claro: {err2}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn from_config_usa_todas_as_chaves_habilitadas() {
+        let dir = tmp("configkeys");
+        let mut cfg = crate::core::config::Config::new(None, Some(dir.join("config.json")));
+        let id1 = cfg.vt_add_key("Chave A", "segredo-AAA").unwrap();
+        let id2 = cfg.vt_add_key("Chave B", "segredo-BBB").unwrap();
+        cfg.vt_set_key_enabled(&id2, false);
+        let client = VTClient::from_config(&cfg, dir.join("scans.db")).unwrap();
+        assert_eq!(
+            client.keys_count(),
+            1,
+            "chave desabilitada nao entra no pool"
+        );
+        let pool = KeyPool::from_config(&cfg, dir.join("usage.json")).unwrap();
+        assert_eq!(pool.len(), 1);
+        assert_eq!(pool.slots[0].id, id1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn relatorio_do_scan_nao_contem_o_segredo() {
+        let dir = tmp("nosecret");
+        let usage = dir.join("usage.json");
+        let (base, _seen, handle) = mock_server_recording(vec![MockResponse {
+            code: 401,
+            body: "{}".into(),
+            headers: Vec::new(),
+        }]);
+        let pool = pool_with(&usage, &[("k1", "Chave A", "segredo-AAA", 10)]);
+        let client = VTClient::from_pool(pool, dir.join("scans.db")).with_base_url(&base);
+        let items: Vec<(String, Option<PathBuf>)> =
+            (0..2).map(|i| (format!("{:064x}", i), None)).collect();
+        let rep = scan_hashes(&client, &items, 250, false, None, &mut |_a, _b, _c| {});
+        let blob = rep.errors.join(" | ");
+        assert!(!blob.contains("segredo-AAA"), "segredo vazou: {blob}");
+        assert!(!blob.contains("segredo"), "segredo vazou: {blob}");
+        let _ = handle.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

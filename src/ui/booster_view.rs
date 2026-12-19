@@ -8,6 +8,7 @@ use crate::core::{booster, paths, proc, safety};
 use eframe::egui::{self, RichText};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 /// Resultado de uma tarefa em background da view.
 enum BoosterTask {
@@ -64,6 +65,7 @@ pub struct BoosterView {
     pending: Option<BoosterAction>,
     admin: bool,
     loaded: bool,
+    last_refresh: Option<Instant>,
 }
 
 impl BoosterView {
@@ -79,11 +81,39 @@ impl BoosterView {
             pending: None,
             admin: proc::is_admin(),
             loaded: false,
+            last_refresh: None,
         }
     }
 
     pub fn busy(&self) -> bool {
         self.task.is_some()
+    }
+
+    /// Auto-load na abertura do app: comeca a detectar tweaks + saude + recibos em background.
+    pub fn preload(&mut self, _cfg: &Config) {
+        if !self.loaded {
+            self.loaded = true;
+            self.start_refresh(false);
+        }
+    }
+
+    /// Ao abrir a aba: se passou do cooldown (45 s), re-detecta tudo em background (silencioso).
+    pub fn refresh_if_changed(&mut self, _cfg: &mut Config) {
+        if !self.loaded {
+            self.loaded = true;
+            self.start_refresh(false);
+            return;
+        }
+        if self.task.is_some() {
+            return;
+        }
+        let stale = self
+            .last_refresh
+            .map(|t| t.elapsed() >= Duration::from_secs(45))
+            .unwrap_or(true);
+        if stale {
+            self.start_refresh(true);
+        }
     }
 
     pub fn ui(
@@ -217,7 +247,7 @@ impl BoosterView {
                         }
                     }
                     ui.add_space(8.0);
-                    if ui.button("Atualizar recibos").clicked() {
+                    if ui.button("Atualizar recibos").on_hover_text("Relê os recibos (journal) salvos em data/backups.").clicked() {
                         intent.reload_receipts = true;
                     }
                     widgets::hint(
@@ -311,6 +341,7 @@ impl BoosterView {
 
     /// Detecta todos os tweaks + saude do sistema + recibos em background.
     fn start_refresh(&mut self, quiet: bool) {
+        self.last_refresh = Some(Instant::now());
         let cat = self.catalog.clone();
         self.task = Some(TaskSlot::spawn("Verificar booster", move |tctx, p| {
             let total = cat.len().max(1);

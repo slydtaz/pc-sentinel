@@ -11,6 +11,7 @@ use eframe::egui::{self, RichText};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 /// Resultado tipado das tarefas de fundo desta view.
 enum WinTask {
@@ -96,6 +97,8 @@ pub struct WindowsView {
     // rede
     dns: Option<Vec<DnsProbe>>,
     net: Option<Value>,
+    def_refreshed_at: Option<Instant>,
+    temp_scanned_at: Option<Instant>,
 }
 
 impl WindowsView {
@@ -123,6 +126,8 @@ impl WindowsView {
             drive: "C:".to_string(),
             last_proc: None,
             pending_reboot: windows_tools::pending_reboot_reasons(),
+            def_refreshed_at: None,
+            temp_scanned_at: None,
             dns: None,
             net: None,
         }
@@ -130,6 +135,46 @@ impl WindowsView {
 
     pub fn busy(&self) -> bool {
         self.task.is_some()
+    }
+
+    /// Auto-load na abertura do app: reinício pendente (rápido) + Defender/ameaças em background.
+    pub fn preload(&mut self, _cfg: &Config) {
+        self.pending_reboot = windows_tools::pending_reboot_reasons();
+        self.loaded = true;
+        self.spawn_defender_refresh();
+    }
+
+    /// Ao abrir a aba Windows: revalida reinício pendente e, com cooldown, Defender e temporários.
+    pub fn refresh_if_changed(&mut self, _cfg: &mut Config) {
+        if !self.loaded {
+            self.loaded = true;
+            self.pending_reboot = windows_tools::pending_reboot_reasons();
+            self.spawn_defender_refresh();
+            return;
+        }
+        self.pending_reboot = windows_tools::pending_reboot_reasons();
+        let need_def = self
+            .def_refreshed_at
+            .map(|t| t.elapsed() >= Duration::from_secs(30))
+            .unwrap_or(true);
+        let need_temp = self
+            .temp_scanned_at
+            .map(|t| t.elapsed() >= Duration::from_secs(120))
+            .unwrap_or(true);
+        if need_temp && self.pending_refresh.is_none() {
+            self.pending_refresh = Some(Refresh::Temp);
+        }
+        if need_def && self.task.is_none() {
+            self.spawn_defender_refresh();
+        }
+        if self.task.is_none() {
+            if let Some(r) = self.pending_refresh.take() {
+                match r {
+                    Refresh::Temp => self.spawn_temp_scan(),
+                    Refresh::Defender => self.spawn_defender_refresh(),
+                }
+            }
+        }
     }
 
     pub fn ui(
@@ -166,6 +211,7 @@ impl WindowsView {
         // Primeira abertura da view: status do Defender + ameaças.
         if !self.loaded {
             self.loaded = true;
+            self.pending_reboot = windows_tools::pending_reboot_reasons();
             self.spawn_defender_refresh();
         }
 
@@ -303,7 +349,7 @@ impl WindowsView {
                 ui.horizontal(|ui| {
                     ui.label("Caminho:");
                     ui.add(egui::TextEdit::singleline(&mut self.disk_path).desired_width(300.0).hint_text("C:\\"));
-                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Analisar disco")).clicked() {
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Analisar disco")).on_hover_text("Percorre o caminho informado e lista as maiores pastas/arquivos (somente leitura; pode demorar em C:).").clicked() {
                         let path = self.disk_path.trim().to_string();
                         if path.is_empty() {
                             toasts.err("Informe um caminho para analisar");
@@ -381,7 +427,7 @@ impl WindowsView {
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Atualizar status e ameaças")).clicked() {
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Atualizar status e ameaças")).on_hover_text("Consulta o Microsoft Defender agora (status e histórico de detecções).").clicked() {
                         self.spawn_defender_refresh();
                     }
                     let can_update = self.task.is_none() && self.admin;
@@ -414,13 +460,13 @@ impl WindowsView {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let custom_only = self.custom_detect_only;
-                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Scan rápido")).clicked() {
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Scan rápido")).on_hover_text("Scan rápido do Defender: pode REMEDIAR (quarentena/remover). Requer confirmação.").clicked() {
                         self.ask_scan("Scan rápido", "Quick", false, None);
                     }
-                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Scan completo")).clicked() {
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Scan completo")).on_hover_text("Scan completo (pode levar horas) e pode REMEDIAR arquivos. Roda em background cancelável; requer confirmação.").clicked() {
                         self.ask_scan("Scan completo", "Full", false, None);
                     }
-                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Scan de pasta")).clicked() {
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Scan de pasta")).on_hover_text("Scan do Defender na pasta informada; use 'só detectar' para evitar remoção automática.").clicked() {
                         let p = self.custom_path.trim().to_string();
                         if p.is_empty() {
                             toasts.err("Informe a pasta do scan");
@@ -534,7 +580,7 @@ impl WindowsView {
                 });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Criar ponto de restauração")).clicked() {
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Criar ponto de restauração")).on_hover_text("Cria um ponto de restauração do Windows (requer admin; limite de 1 a cada 24h).").clicked() {
                         let body = "Um ponto de restauração do Windows sera criado com a descrição \"PC Sentinel\". Se a Protecao do Sistema estiver desativada, o PC Sentinel tenta habilita-la; sem permissão de administrador a criacao pode falhar. Criar o ponto não altera arquivos existentes.";
                         self.confirm = Some(ConfirmState::new("Criar ponto de restauração", body, "Criar", false));
                         self.pending = Some(WinAction::RestorePoint);
@@ -549,7 +595,7 @@ impl WindowsView {
                         self.confirm = Some(ConfirmState::new("SFC /scannow", body, "Executar", true).typed("CONFIRMAR"));
                         self.pending = Some(WinAction::Sfc);
                     }
-                    if ui.add_enabled(self.task.is_none(), egui::Button::new("CHKDSK (/scan)")).clicked() {
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("CHKDSK (/scan)")).on_hover_text("Verifica a unidade em modo somente leitura (/scan), sem agendar reparo.").clicked() {
                         let drive = self.drive.trim().to_string();
                         let body = format!(
                             "O CHKDSK /scan vai varrer o volume {} em modo somente leitura (sem agendar reparo). A verificação pode ser demorada e usa bastante disco, mas não altera os dados.",
@@ -602,17 +648,17 @@ impl WindowsView {
             // ------------------------- Rede -------------------------
             widgets::card(ui, "Rede", |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Limpar cache DNS")).clicked() {
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Limpar cache DNS")).on_hover_text("Executa ipconfig /flushdns (rápido, não reinicia nem altera configurações).").clicked() {
                         self.task = Some(TaskSlot::spawn("Limpando cache DNS", |_ctx, _p| {
                             Ok(WinTask::DnsFlush(windows_tools::dns_flush()))
                         }));
                     }
-                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Benchmark DNS")).clicked() {
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Benchmark DNS")).on_hover_text("Mede a latência de 4 resolvers públicos (consultas DNS reais, sem alterar configuração).").clicked() {
                         self.task = Some(TaskSlot::spawn("Benchmark DNS", |_ctx, _p| {
                             Ok(WinTask::Dns(windows_tools::dns_benchmark()))
                         }));
                     }
-                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Ver adaptadores")).clicked() {
+                    if ui.add_enabled(self.task.is_none(), egui::Button::new("Ver adaptadores")).on_hover_text("Lista adaptadores físicos ativos, IP e DNS (somente leitura).").clicked() {
                         self.task = Some(TaskSlot::spawn("Lendo adaptadores de rede", |_ctx, _p| {
                             Ok(WinTask::Net(windows_tools::net_config()))
                         }));
@@ -697,7 +743,7 @@ impl WindowsView {
                 widgets::card(ui, "Saída", |ui| {
                     self.logs.ui(ui, 180.0);
                     ui.add_space(4.0);
-                    if ui.add_enabled(!self.logs.lines.is_empty(), egui::Button::new("Limpar saída")).clicked() {
+                    if ui.add_enabled(!self.logs.lines.is_empty(), egui::Button::new("Limpar saída")).on_hover_text("Limpa o log de saída mostrado na tela.").clicked() {
                         self.logs.clear();
                     }
                 });
@@ -718,6 +764,7 @@ impl WindowsView {
         if self.task.is_some() {
             return;
         }
+        self.temp_scanned_at = Some(Instant::now());
         self.task = Some(TaskSlot::spawn("Analisando temporários", |ctx, _p| {
             ctx.log("Varrendo pastas de temporários...");
             let cats = windows_tools::scan_temp();
@@ -735,6 +782,7 @@ impl WindowsView {
         if self.task.is_some() {
             return;
         }
+        self.def_refreshed_at = Some(Instant::now());
         self.task = Some(TaskSlot::spawn(
             "Consultando Microsoft Defender",
             |ctx, _p| {

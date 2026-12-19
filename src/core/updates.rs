@@ -1,5 +1,6 @@
 //! Central de atualizacoes: checkers paralelos, comparacao de versoes e relatorio.
 use crate::core::config::Config;
+use crate::core::virustotal::KeyPool;
 use crate::core::{hydra, paths, proc, tron, windows_tools};
 use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
@@ -481,46 +482,78 @@ fn check_defender() -> UpdateItem {
 
 fn check_vt(cfg: &Config, base: &str) -> UpdateItem {
     let now = Local::now().to_rfc3339();
-    let key = cfg.get_secret("vt_api_key");
     let url = "https://www.virustotal.com/gui/my-apikey".to_string();
-    if key.trim().is_empty() {
-        return UpdateItem {
-            id: "virustotal".into(),
-            nome: "VirusTotal API".into(),
-            instalado: "sem chave".into(),
-            disponivel: String::new(),
-            status: "nao_configurado".into(),
-            detalhe:
-                "Configure a chave em Configurações para habilitar a consulta por hash dos jogos."
-                    .into(),
-            url,
-            verificado_em: now,
-        };
-    }
-    let ag = agent();
-    // /users/current valida a chave sem depender de um arquivo específico
-    let ping_url = format!("{}/users/current", base.trim_end_matches('/'));
-    let (status, detalhe) = match get_json(&ag, &ping_url, &[("x-apikey", &key)]) {
-        Ok(_) => ("ok", "Chave válida (HTTP 200).".to_string()),
-        Err((401, _)) => (
+    // Pool com todas as chaves habilitadas (cada uma testada uma vez em /users/current).
+    let pool = match KeyPool::from_config(cfg, paths::vt_usage_path()) {
+        Ok(p) => p,
+        Err(_) => {
+            return UpdateItem {
+                id: "virustotal".into(),
+                nome: "VirusTotal API".into(),
+                instalado: "sem chave".into(),
+                disponivel: String::new(),
+                status: "nao_configurado".into(),
+                detalhe:
+                    "Configure a chave em Configurações para habilitar a consulta por hash dos jogos."
+                        .into(),
+                url,
+                verificado_em: now,
+            };
+        }
+    };
+    let checks = pool.probe_all(base);
+    let total = checks.len();
+    let ok = checks.iter().filter(|c| c.ok).count();
+    let invalidas = checks.iter().filter(|c| c.status == "invalida").count();
+    let em_cooldown = pool
+        .slots
+        .iter()
+        .filter(|s| s.limiter.cooldown_remaining() > 0)
+        .count();
+    let outros = total.saturating_sub(ok + invalidas);
+    let limite_429 = checks.iter().any(|c| c.detail.contains("429"));
+    let (status, detalhe) = if ok > 0 {
+        (
+            "ok",
+            format!(
+                "{ok} de {total} chaves válidas; {invalidas} inválida(s), {em_cooldown} em cooldown, {outros} com erro."
+            ),
+        )
+    } else if invalidas > 0 {
+        // Detalhe sem nenhum fragmento do segredo: só rótulo e status HTTP.
+        let mut dets: Vec<String> = Vec::new();
+        for c in checks.iter().filter(|c| c.status == "invalida") {
+            if !dets.contains(&c.detail) {
+                dets.push(c.detail.clone());
+            }
+        }
+        (
             "erro",
-            "Chave rejeitada pelo VirusTotal (HTTP 401).".to_string(),
-        ),
-        Err((429, _)) => (
+            format!(
+                "Nenhuma das {total} chaves é válida. {invalidas} rejeitada(s) pelo VirusTotal. {}",
+                dets.join(" ")
+            ),
+        )
+    } else if limite_429 {
+        (
             "desatualizado",
-            "Limite de requisições do VirusTotal atingido (HTTP 429); tente mais tarde."
-                .to_string(),
-        ),
-        Err((code, msg)) => (
+            format!(
+                "O VirusTotal limitou as requisições (HTTP 429) em {total} chave(s); tente mais tarde."
+            ),
+        )
+    } else {
+        (
             "sem_conexao",
-            format!("Falha ao contatar o VirusTotal (HTTP {code}): {msg}"),
-        ),
+            format!(
+                "Nenhuma das {total} chaves respondeu ao VirusTotal ({outros} erro(s) de comunicação)."
+            ),
+        )
     };
     UpdateItem {
         id: "virustotal".into(),
         nome: "VirusTotal API".into(),
         // Nunca gravar nem um fragmento da chave em relatorio/arquivo: o relatorio pode ser copiado e compartilhado.
-        instalado: "chave configurada (protegida por DPAPI)".into(),
+        instalado: format!("{total} chave(s) habilitada(s) (protegidas por DPAPI)"),
         disponivel: String::new(),
         status: status.into(),
         detalhe,
@@ -1198,6 +1231,85 @@ mod tests {
         );
         assert!(!blob.contains("ABCD"), "fragmento da chave vazou: {blob}");
         assert!(!blob.contains("7890"), "fragmento da chave vazou: {blob}");
+    }
+
+    fn mock_many(responses: Vec<(u16, String)>) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let h = std::thread::spawn(move || {
+            for (code, body) in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                let _ = stream.read(&mut buf);
+                let reason = match code {
+                    200 => "OK",
+                    401 => "Unauthorized",
+                    403 => "Forbidden",
+                    _ => "Error",
+                };
+                let resp = format!("HTTP/1.1 {code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+        (format!("http://{}", addr), h)
+    }
+
+    #[test]
+    fn vt_relata_quantas_chaves_validas_sem_vazar_segredo() {
+        // 1a chave rejeitada (401), 2a aceita (200): o item deve ficar "ok" com 1 de 2.
+        let (base, h) = mock_many(vec![(401, "{}".into()), (200, "{}".into())]);
+        let mut cfg = Config::new(
+            None,
+            Some(std::env::temp_dir().join("pcs-upd-cfg-multichave.json")),
+        );
+        cfg.vt_add_key("Chave 1", "segredo-AAA").unwrap();
+        cfg.vt_add_key("Chave 2", "segredo-BBB").unwrap();
+        let item = check_vt(&cfg, &base);
+        let _ = h.join();
+        assert_eq!(item.status, "ok", "detalhe: {}", item.detalhe);
+        assert!(
+            item.detalhe.contains("1 de 2"),
+            "detalhe deve contar as chaves: {}",
+            item.detalhe
+        );
+        let blob = format!(
+            "{} {} {} {}",
+            item.instalado, item.detalhe, item.status, item.nome
+        );
+        assert!(!blob.contains("segredo"), "segredo vazou: {blob}");
+        assert!(!blob.contains("AAA"), "fragmento vazou: {blob}");
+    }
+
+    #[test]
+    fn vt_sem_chaves_ou_com_todas_invalidas() {
+        // Todas rejeitadas -> erro (sem trecho de chave).
+        let (base, h) = mock_many(vec![(401, "{}".into()), (401, "{}".into())]);
+        let mut cfg = Config::new(
+            None,
+            Some(std::env::temp_dir().join("pcs-upd-cfg-todasruins.json")),
+        );
+        cfg.vt_add_key("Chave 1", "segredo-AAA").unwrap();
+        cfg.vt_add_key("Chave 2", "segredo-BBB").unwrap();
+        let item = check_vt(&cfg, &base);
+        let _ = h.join();
+        assert_eq!(item.status, "erro");
+        assert!(item.detalhe.contains("401"), "detalhe: {}", item.detalhe);
+        let blob = format!(
+            "{} {} {} {}",
+            item.instalado, item.detalhe, item.status, item.nome
+        );
+        assert!(!blob.contains("segredo"), "segredo vazou: {blob}");
+        // Sem nenhuma chave -> nao_configurado (sem rede).
+        let cfg_empty = Config::new(
+            None,
+            Some(std::env::temp_dir().join("pcs-upd-cfg-vazia.json")),
+        );
+        let item2 = check_vt(&cfg_empty, "http://127.0.0.1:1");
+        assert_eq!(item2.status, "nao_configurado");
     }
 
     #[test]

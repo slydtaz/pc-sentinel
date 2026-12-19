@@ -6,24 +6,112 @@ use crate::core::{
     updates::{self, UpdatesReport},
 };
 use eframe::egui::{self, RichText};
+use std::time::{Duration, Instant};
 
 pub struct UpdatesView {
     report: Option<UpdatesReport>,
     task: Option<TaskSlot<UpdatesReport>>,
     logs: LogView,
+    last_attempt: Option<Instant>,
+    file_stamp: Option<(u64, u64, u64)>,
 }
 
 impl UpdatesView {
     pub fn new() -> Self {
+        let path = paths::updates_last_path();
         Self {
-            report: updates::load_last(&paths::updates_last_path()),
+            report: updates::load_last(&path),
             task: None,
             logs: LogView::default(),
+            last_attempt: None,
+            file_stamp: Self::stamp(&path),
         }
     }
 
     pub fn busy(&self) -> bool {
         self.task.is_some()
+    }
+
+    fn stamp(path: &std::path::Path) -> Option<(u64, u64, u64)> {
+        let m = std::fs::metadata(path).ok()?;
+        let mt = m
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        Some((mt, m.len(), mt))
+    }
+
+    fn stale(&self) -> bool {
+        let path = paths::updates_last_path();
+        match std::fs::metadata(&path).and_then(|m| m.modified()) {
+            Ok(mt) => mt
+                .elapsed()
+                .map(|e| e >= Duration::from_secs(600))
+                .unwrap_or(true),
+            Err(_) => true,
+        }
+    }
+
+    fn start_check(&mut self, cfg2: Config) {
+        if self.task.is_some() {
+            return;
+        }
+        self.last_attempt = Some(Instant::now());
+        self.task = Some(TaskSlot::spawn(
+            "Verificar atualizações",
+            move |ctx, _p| {
+                ctx.log("Consultando fontes (GitHub, endoflife.date, VirusTotal, Windows).");
+                let mut rep = updates::check_all(&cfg2);
+                let path = paths::updates_last_path();
+                let prev = updates::load_last(&path);
+                rep.changed = updates::changed_since(prev.as_ref(), &rep);
+                if let Err(e) = updates::save_report(&rep, &path) {
+                    ctx.log(format!("Aviso: falha ao salvar último relatório: {e}"));
+                }
+                Ok(rep)
+            },
+        ));
+    }
+
+    /// Auto-load na abertura: se não há relatório ou ele está velho (> 10 min), verifica tudo em background.
+    pub fn preload(&mut self, cfg: &Config) {
+        let path = paths::updates_last_path();
+        self.file_stamp = Self::stamp(&path);
+        if !cfg.get("auto_check_updates").as_bool().unwrap_or(true) {
+            return;
+        }
+        let stale = self.stale();
+        let cooldown_ok = self
+            .last_attempt
+            .map(|t| t.elapsed() >= Duration::from_secs(120))
+            .unwrap_or(true);
+        if stale && cooldown_ok {
+            self.start_check(cfg.clone());
+        }
+    }
+
+    /// Ao abrir a aba: recarrega se o arquivo de relatório mudou fora do app; auto-verifica se estiver velho.
+    pub fn refresh_if_changed(&mut self, cfg: &mut Config) {
+        let path = paths::updates_last_path();
+        let stamp = Self::stamp(&path);
+        if stamp != self.file_stamp {
+            if let Some(rep) = updates::load_last(&path) {
+                self.report = Some(rep);
+            }
+            self.file_stamp = stamp;
+        }
+        if self.task.is_none() {
+            let cooldown_ok = self
+                .last_attempt
+                .map(|t| t.elapsed() >= Duration::from_secs(120))
+                .unwrap_or(true);
+            let auto = cfg.get("auto_check_updates").as_bool().unwrap_or(true);
+            if auto && self.stale() && cooldown_ok {
+                self.start_check(cfg.clone());
+            }
+        }
     }
 
     pub fn ui(
@@ -49,6 +137,7 @@ impl UpdatesView {
                     let n = rep.changed.len();
                     let items = rep.items.len();
                     self.report = Some(rep);
+                    self.file_stamp = Self::stamp(&paths::updates_last_path());
                     if n > 0 {
                         toasts.ok(format!("Verificação concluída: {items} itens, {n} mudança(s) desde a última vez"));
                     } else {
@@ -71,21 +160,10 @@ impl UpdatesView {
                     .add_enabled(self.task.is_none(), egui::Button::new(RichText::new("Verificar agora").strong()))
                     .clicked()
                 {
-                    let cfg2 = cfg.clone();
-                    self.task = Some(TaskSlot::spawn("Verificar atualizações", move |ctx, _p| {
-                        ctx.log("Consultando fontes (GitHub, endoflife.date, VirusTotal, Windows)…");
-                        let mut rep = updates::check_all(&cfg2);
-                        let path = paths::updates_last_path();
-                        let prev = updates::load_last(&path);
-                        rep.changed = updates::changed_since(prev.as_ref(), &rep);
-                        if let Err(e) = updates::save_report(&rep, &path) {
-                            ctx.log(format!("Aviso: falha ao salvar último relatório: {e}"));
-                        }
-                        Ok(rep)
-                    }));
+                    self.start_check(cfg.clone());
                 }
                 let has = self.report.is_some();
-                if ui.add_enabled(has && self.task.is_none(), egui::Button::new("Salvar .md")).clicked() {
+                if ui.add_enabled(has && self.task.is_none(), egui::Button::new("Salvar .md")).on_hover_text("Salva o relatório atual em Markdown na pasta data/reports.").clicked() {
                     if let Some(rep) = &self.report {
                         let md = updates::markdown_report(rep);
                         let path = paths::reports_dir().join(format!("updates-{}.md", chrono::Local::now().format("%Y%m%d-%H%M%S")));
@@ -95,13 +173,13 @@ impl UpdatesView {
                         }
                     }
                 }
-                if ui.add_enabled(has, egui::Button::new("Copiar")).clicked() {
+                if ui.add_enabled(has, egui::Button::new("Copiar")).on_hover_text("Copia o relatório em Markdown para a área de transferência (útil para compartilhar).").clicked() {
                     if let Some(rep) = &self.report {
                         ctx.copy_text(updates::markdown_report(rep));
                         toasts.ok("Relatório copiado para a área de transferência");
                     }
                 }
-                if ui.button("Abrir relatórios").clicked() {
+                if ui.button("Abrir relatórios").on_hover_text("Abre a pasta data/reports no Explorador.").clicked() {
                     if let Err(e) = hydra::open_folder(&paths::reports_dir()) {
                         toasts.err(format!("Não foi possível abrir a pasta: {e}"));
                     }

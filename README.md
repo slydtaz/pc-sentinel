@@ -230,14 +230,25 @@ cargo run --release
 > `rustup toolchain install stable-x86_64-pc-windows-gnu` e
 > `cargo +stable-x86_64-pc-windows-gnu build --release`.
 
-### Atalho na Área de Trabalho
+### Instalação no Windows (atalhos + ícone + SHA-256)
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\install-shortcut.ps1
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
-Cria o atalho **PC Sentinel** apontando para `target\release\pc-sentinel.exe`
-(ou passe `-Exe <caminho>` para apontar para outra cópia). Ao abrir, o app pede
+O instalador copia `target\release\pc-sentinel.exe` e o ícone (`assets\logo.ico`) para
+`%LOCALAPPDATA%\Programs\PCSentinel`, preserva a pasta `data\` (configurações, recibos,
+histórico — na primeira instalação migra a `data\` do repositório), cria os atalhos **PC Sentinel**
+na Área de Trabalho e no Menu Iniciar com o ícone do app e grava `SHA256SUMS.txt` com o hash
+SHA-256 do executável e do ícone. Para conferir manualmente:
+
+```powershell
+Get-FileHash "$env:LOCALAPPDATA\Programs\PCSentinel\pc-sentinel.exe" -Algorithm SHA256
+Get-Content "$env:LOCALAPPDATA\Programs\PCSentinel\SHA256SUMS.txt"
+```
+
+`scripts\install-shortcut.ps1` continua disponível para criar só o atalho apontando para
+`target\release\pc-sentinel.exe` (ou passe `-Exe <caminho>`). Ao abrir, o app pede
 elevação (UAC) automaticamente, a menos que `auto_elevate` esteja desligado nas
 Configurações ou a variável `PCSENTINEL_NO_ELEVATE=1` esteja definida.
 
@@ -265,6 +276,7 @@ src/
     scanners.rs      # inventário, heurísticas, veredito, relatórios
     game_deps.rs     # imports PE, regras de ativação, monitoramento de rede
     hydra.rs         # detecção do Hydra e leitura da biblioteca (LevelDB)
+    hydra_cleanup.rs # restos/downloads incompletos, AppData/caches e desinstalação segura
     virustotal.rs    # cliente VT v3: cota, rate limit, cache SQLite
     updates.rs       # central de atualizações
     config.rs        # configuração + segredos com DPAPI
@@ -280,13 +292,13 @@ Tudo fica ao lado do executável, na pasta `data/` (ou em `PCSENTINEL_DATA_DIR`)
 
 | Caminho | Conteúdo |
 |---|---|
-| `data/config.json` | Configurações (a chave do VirusTotal vai protegida por DPAPI, em texto cifrado). |
+| `data/config.json` | Configurações (chaves do VirusTotal protegidas por DPAPI, em texto cifrado). |
 | `data/scans.db` | SQLite: cache do VirusTotal, histórico de scans e falsos positivos aceitos. |
 | `data/backups/<recibo>/journal.json` | Recibo de cada tweak aplicado (base da reversão). |
 | `data/reports/` | Relatórios de scan em `.json` e `.md`. |
 | `data/logs/sentinel.log` | Log da aplicação, com segredos redigidos. |
 | `data/tron_profiles.json`, `data/tron_runs.json` | Perfis e histórico do Tron. |
-| `data/vt_usage.json` | Consumo do orçamento diário do VirusTotal. |
+| `data/vt_usage.json` | Consumo do orçamento diário e cooldowns do VirusTotal, por chave (schema 2). |
 | `data/updates_last.json` | Última verificação da central de atualizações. |
 
 Variáveis de ambiente úteis: `PCSENTINEL_ROOT` (raiz da app) e `PCSENTINEL_DATA_DIR`
@@ -303,25 +315,59 @@ Tudo é ajustável dentro do app, em **Configurações**. O arquivo equivalente 
 |---|---|---|
 | `tron_path` | autodetectado | Caminho da instalação do TronScript. |
 | `hydra_games_dirs` | `[]` | Pastas extras de jogos a varrer. |
-| `vt_api_key` *(segredo)* | vazio | Chave do VirusTotal, gravada com **DPAPI**. Sem ela, não há consulta por hash. |
-| `vt_daily_budget` | `450` | Consultas ao VirusTotal por dia. |
+| `vt_keys` + `secrets.vt_key_<id>` *(segredo)* | vazio | Lista de até 8 chaves do VirusTotal (`id`, `label`, `enabled`); cada segredo é gravado com **DPAPI** em `secrets.vt_key_<id>`. Compatível com a chave única antiga `vt_api_key`, migrada automaticamente para a primeira chave. Sem chave habilitada, não há consulta por hash. |
+| `vt_daily_budget` | `450` | Consultas ao VirusTotal por dia **por chave** (cada chave tem a própria cota). |
 | `vt_scan_cap` | `250` | Teto de arquivos enviados para consulta em um scan. |
 | `vt_allow_upload` | `false` | Permite enviar o arquivo (até 32 MB) quando o hash não é encontrado. **Mantenha `false` se não quiser enviar nada.** |
 | `vt_include_all_files` | `false` | Inclui no envio todos os arquivos, não só os de risco. |
 | `auto_remediate_games` | `false` | Remoção automática após detecção. **Desligado por padrão** — a remoção exige confirmação. |
 | `auto_elevate` | `true` | Pedir elevação (UAC) quando a ação exigir administrador. |
 | `tron_profile` | `padrão` | Perfil do Tron usado por padrão. |
+| `auto_check_updates` | `true` | Na abertura do app e ao abrir Atualizações, refaz a verificação online se o último relatório tiver mais de 10 min (ou não existir). Coloque `false` para desligar. |
 
-### Chave do VirusTotal
+### Chaves do VirusTotal (múltiplas com fallback)
 
 1. Crie uma conta em <https://www.virustotal.com> e gere uma chave gratuita
    (a cota pública permite 4 consultas/minuto e 500/dia — o app aplica os próprios
    limites, 4/min e o orçamento diário configurável, para não estourar a cota).
-2. Em **Configurações**, cole a chave e salve.
-3. O app valida a chave em `/users/current` e mostra o resultado.
-4. A chave é cifrada com **DPAPI** — só é recuperável na sua conta Windows, no seu
-   usuário. Ela nunca é gravada em texto puro e nunca aparece em log (a redação de
-   segredos cobre `x-apikey`, `api_key`, tokens e hashes SHA-256 de 64 caracteres).
+2. Em **Configurações → VirusTotal**, adicione uma ou mais chaves (até 8), com um rótulo
+   para identificar cada uma (ex.: "principal", "reserva"). Cada chave tem sua própria
+   cota diária e janela de 4/min.
+3. O app testa cada chave em `/users/current` (botões **Testar**, **Testar todas**) e
+   mostra o estado: válida, inválida, sem chave ou erro.
+4. **Fallback automático:** durante um scan, se a chave atual for rejeitada (401/403),
+   atingir o limite de requisições (429 + `Retry-After`), estourar a cota diária ou
+   falhar por rede, o app marca o estado (cooldown/inválida) e tenta a próxima chave
+   disponível na mesma consulta — sem repetir a chave em cooldown e sem martelar o
+   servidor. Se **todas** falharem, o scan para de forma limpa com `pending_quota` e o
+   veredito fica coerente (Inconclusivo). Resultados em cache não gastam cota nem usam
+   chave.
+5. Cada chave é cifrada com **DPAPI** — só é recuperável na sua conta Windows, no seu
+   usuário. Ela nunca é gravada em texto puro e nunca aparece em log/relatório (a redação
+   de segredos cobre `x-apikey`, `api_key`, tokens e hashes SHA-256 de 64 caracteres;
+   mensagens e relatórios citam apenas rótulo/id da chave).
+
+---
+
+## Restos do Hydra (limpeza e desinstalação)
+
+Na aba **Jogos**, o cartão **Biblioteca e restos** separa os jogos realmente instalados das entradas
+que só existem no banco do Hydra (downloads incompletos, pastas órfãs ou registros sem arquivos).
+A varredura é somente leitura e mostra tamanho, caminhos e o estado de cada entrada:
+
+- **Apagar restos** — remove pastas/arquivos de entradas não instaladas dentro das pastas de jogos
+  conhecidas (`Downloads\hydra games`, `hydra_games_dirs` ou o `downloadPath` do registro quando
+  dentro de uma raiz permitida). Só apaga itens listados na análise; nada vem marcado por padrão.
+- **Desinstalar jogo** — apaga a pasta de instalação de um jogo instalado (mantém saves/configs em
+  AppData/Documents). A entrada continua no banco do Hydra (v1 não escreve no LevelDB); ela reaparece
+  como resto e pode ser removida pelo próprio Hydra.
+- **Restos fora dos jogos** — caches seguros do Hydra em `%APPDATA%\hydralauncher-native` /
+  `%APPDATA%\hydralauncher` e pastas em AppData/Temp cujo nome coincide com jogos **não instalados**.
+  Dados em AppData/Documents de jogos instalados são preservados.
+
+Toda exclusão exige digitar `APAGAR` e é bloqueada se o Hydra estiver aberto; caminhos são
+revalidados (canonicalização, whitelist, sem junctions/symlinks, nunca raiz de unidade, `hydra-db`,
+`Assets`, `CommonRedist`, etc.). O relatório mostra bytes liberados e falhas.
 
 ---
 
@@ -329,11 +375,23 @@ Tudo é ajustável dentro do app, em **Configurações**. O arquivo equivalente 
 
 - **Local-first.** O app roda 100% na sua máquina. Nenhuma telemetria, nenhum crash
   report, nenhuma sincronização.
-- **Rede só quando você usa.** As únicas chamadas externas são: verificação de
-  atualizações (GitHub, `endoflife.date`, documentação da Microsoft), validação da chave
-  do VirusTotal e a consulta por hash ao VirusTotal. Nada é enviado sem ação explícita.
-- **Chave protegida por DPAPI.** Cifrada com a `CryptProtectData` do Windows, vinculada ao
-  seu usuário.
+- **Processos auxiliares ocultos.** PowerShell, MpCmdRun, netsh, taskkill e demais comandos
+  auxiliares rodam com `CREATE_NO_WINDOW` (nenhuma janela de console pisca). O console do Tron, quando
+  você inicia o Tron, continua visível de propósito.
+- **Fechamento seguro.** Fechar a janela (X/Alt+F4) pede confirmação; ao confirmar, o app encerra
+  as árvores de processos auxiliares registradas. O Tron, se estiver rodando em outra janela, não é
+  morto — apenas o acompanhamento termina.
+- **Auto-carregamento e revalidação.** Ao abrir, o app já começa a carregar Tron, Defender,
+  temporários, Booster, biblioteca do Hydra + restos e atualizações (se velhas). Ao abrir cada aba,
+  os dados são revalidados (mtime/banco/cooldowns) e recarregados se mudaram.
+- **Rede só quando você usa (com auto-verificação opcional).** As únicas chamadas externas
+  são: verificação de atualizações (GitHub, `endoflife.date`, documentação da Microsoft),
+  validação das chaves do VirusTotal e a consulta por hash ao VirusTotal. Nada do seu PC é
+  enviado sem ação explícita. A verificação de atualizações roda sozinha na abertura/ao abrir
+  a aba Atualizações quando o último relatório tem mais de 10 min (pode ser desligada com
+  `auto_check_updates: false` em `data/config.json`).
+- **Chaves protegidas por DPAPI.** Cada chave do VirusTotal é cifrada com a `CryptProtectData` do
+  Windows, vinculada ao seu usuário; ids de uso são aleatórios e nunca derivados do segredo.
 - **Log com redação.** Chaves, tokens e hashes são mascarados antes de gravar.
 - **Escalonamento via UAC.** Ações que exigem administrador passam pelo UAC do Windows;
   o app não burla nem contorna o UAC.

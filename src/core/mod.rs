@@ -2,6 +2,7 @@ pub mod booster;
 pub mod config;
 pub mod game_deps;
 pub mod hydra;
+pub mod hydra_cleanup;
 pub mod log;
 pub mod paths;
 pub mod proc;

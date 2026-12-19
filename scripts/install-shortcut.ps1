@@ -13,13 +13,14 @@ if (-not $Exe) {
     }
 }
 $Exe = (Resolve-Path -LiteralPath $Exe).Path
+$icon = Join-Path $root "assets\logo.ico"
 $desktop = [Environment]::GetFolderPath("Desktop")
 $lnk = Join-Path $desktop "PC Sentinel.lnk"
 $ws = New-Object -ComObject WScript.Shell
 $sc = $ws.CreateShortcut($lnk)
 $sc.TargetPath = $Exe
 $sc.WorkingDirectory = Split-Path -Parent $Exe
-$sc.IconLocation = "$Exe,0"
+if (Test-Path -LiteralPath $icon) { $sc.IconLocation = "$icon,0" } else { $sc.IconLocation = "$Exe,0" }
 $sc.Description = "PC Sentinel - cockpit local pt-BR"
 $sc.Save()
 Write-Output "Atalho criado: $lnk -> $Exe"

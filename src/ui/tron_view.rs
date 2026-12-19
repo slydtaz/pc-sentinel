@@ -39,6 +39,7 @@ pub struct TronView {
     last_tail: Instant,
     last_alive_check: Instant,
     history: Vec<serde_json::Value>,
+    last_fingerprint: String,
 }
 
 impl TronView {
@@ -61,11 +62,77 @@ impl TronView {
             last_tail: Instant::now(),
             last_alive_check: Instant::now(),
             history: Vec::new(),
+            last_fingerprint: String::new(),
         }
     }
 
     pub fn busy(&self) -> bool {
         self.tron_alive
+    }
+
+    /// Carrega Tron/perfis/histórico em background na abertura do app (dados locais, leitura rápida).
+    pub fn preload(&mut self, cfg: &Config) {
+        if !self.loaded {
+            self.initial_load(cfg);
+            self.last_fingerprint = Self::signature(cfg);
+        }
+    }
+
+    /// Ao abrir a aba: se os arquivos do Tron, perfis ou histórico mudaram desde a última carga, recarrega.
+    pub fn refresh_if_changed(&mut self, cfg: &mut Config) {
+        if !self.loaded {
+            self.preload(cfg);
+            return;
+        }
+        let sig = Self::signature(cfg);
+        if sig != self.last_fingerprint {
+            self.reload(cfg);
+            self.profiles = tron::profiles_load();
+            self.last_fingerprint = sig;
+        }
+    }
+
+    fn file_stamp(p: &std::path::Path) -> String {
+        match std::fs::metadata(p) {
+            Ok(m) => {
+                let mt = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                format!("{mt}:{}", m.len())
+            }
+            Err(_) => "-".to_string(),
+        }
+    }
+
+    /// Assinatura barata (sem PowerShell): metadados do Tron detectado + perfis + histórico.
+    fn signature(cfg: &Config) -> String {
+        let info = tron::discover(Some(cfg));
+        let base = match &info {
+            Some(i) => format!(
+                "{}|{}|{}|{}|{}|{}",
+                i.root.display(),
+                i.version,
+                i.date,
+                i.script_version,
+                i.settings_path
+                    .as_ref()
+                    .map(|p| Self::file_stamp(p))
+                    .unwrap_or_default(),
+                i.log_path
+                    .as_ref()
+                    .map(|p| Self::file_stamp(p))
+                    .unwrap_or_default()
+            ),
+            None => "none".to_string(),
+        };
+        format!(
+            "{base}|{}|{}",
+            Self::file_stamp(&crate::core::paths::tron_profiles_path()),
+            Self::file_stamp(&crate::core::paths::tron_runs_path())
+        )
     }
 
     pub fn ui(
@@ -163,13 +230,13 @@ impl TronView {
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if let Some(info) = &info {
-                        if ui.button("Abrir pasta do Tron").clicked() {
+                        if ui.button("Abrir pasta do Tron").on_hover_text("Abre a pasta da instalação do TronScript no Explorador (somente leitura).").clicked() {
                             if let Err(e) = hydra::open_folder(&info.root) {
                                 toasts.err(format!("Não foi possível abrir a pasta do Tron: {e}"));
                             }
                         }
                     }
-                    if ui.button("Procurar novamente").clicked() {
+                    if ui.button("Procurar novamente").on_hover_text("Refaz a detecção do TronScript (arquivos e versão) e recarrega perfis e histórico.").clicked() {
                         reload_requested = true;
                     }
                 });
@@ -207,7 +274,7 @@ impl TronView {
                             .desired_width(230.0)
                             .hint_text("nome do novo perfil"),
                     );
-                    if ui.button("Salvar como perfil").clicked() {
+                    if ui.button("Salvar como perfil").on_hover_text("Salva os switches marcados como um perfil com o nome digitado ao lado (perfis embutidos não podem ser sobrescritos).").clicked() {
                         let name = novo_perfil.trim().to_string();
                         if name.is_empty() {
                             toasts.err("Informe um nome para o perfil");
@@ -371,7 +438,7 @@ impl TronView {
                     {
                         start_requested = Some(tron::build_args(info_ref, &selected));
                     }
-                    if ui.button("Abrir pasta do Tron").clicked() {
+                    if ui.button("Abrir pasta do Tron").on_hover_text("Abre a pasta da instalação do TronScript no Explorador (somente leitura).").clicked() {
                         if let Err(e) = hydra::open_folder(&info_ref.root) {
                             toasts.err(format!("Não foi possível abrir a pasta do Tron: {e}"));
                         }
@@ -451,7 +518,7 @@ impl TronView {
                             {
                                 resume_tracking = true;
                             }
-                            if ui.button("Limpar log").clicked() {
+                            if ui.button("Limpar log").on_hover_text("Limpa apenas o log mostrado na tela (não apaga arquivos nem o log do Tron).").clicked() {
                                 self.log_lines.clear();
                             }
                         });
@@ -463,7 +530,7 @@ impl TronView {
                     None => {
                         widgets::hint(ui, "Nenhuma execução em acompanhamento. Use \"Iniciar Tron\" para rodar.");
                         if !self.log_lines.lines.is_empty() {
-                            if ui.button("Limpar log").clicked() {
+                            if ui.button("Limpar log").on_hover_text("Limpa apenas o log mostrado na tela (não apaga arquivos nem o log do Tron).").clicked() {
                                 self.log_lines.clear();
                             }
                             self.log_lines.ui(ui, 220.0);

@@ -11,7 +11,9 @@ use crate::core::config::Config;
 use crate::core::{paths, proc};
 use eframe::egui::{self, RichText};
 use std::time::Duration;
-use widgets::{Icon, Toasts, ACCENT, BG, MUTED, OK, PANEL, TEXT, TEXT_SEC, WARN};
+use widgets::{
+    ConfirmAnswer, ConfirmState, Icon, Toasts, ACCENT, BG, MUTED, OK, PANEL, TEXT, TEXT_SEC, WARN,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -25,9 +27,13 @@ enum Tab {
 
 pub struct App {
     tab: Tab,
+    last_tab: Tab,
     cfg: Config,
     admin: bool,
     toasts: Toasts,
+    logo: Option<egui::TextureHandle>,
+    close_confirm: Option<ConfirmState>,
+    allow_close: bool,
     tron: tron_view::TronView,
     windows: windows_view::WindowsView,
     booster: booster_view::BoosterView,
@@ -40,19 +46,46 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         widgets::install_theme(&cc.egui_ctx);
         paths::ensure_dirs();
+        let logo = {
+            let bytes: &[u8] = include_bytes!("../../assets/logo_64.rgba");
+            if bytes.len() == 64 * 64 * 4 {
+                let color = egui::ColorImage::from_rgba_unmultiplied([64, 64], bytes);
+                Some(
+                    cc.egui_ctx
+                        .load_texture("pcs-logo", color, egui::TextureOptions::LINEAR),
+                )
+            } else {
+                None
+            }
+        };
         let cfg = Config::load(None);
         let admin = proc::is_admin();
+        let mut tron = tron_view::TronView::new();
+        let mut windows = windows_view::WindowsView::new();
+        let mut booster = booster_view::BoosterView::new();
+        let mut games = games_view::GamesView::new();
+        let mut updates = updates_view::UpdatesView::new();
+        // Auto-carregamento: todas as views comecam a buscar seus dados em background ja na abertura.
+        tron.preload(&cfg);
+        windows.preload(&cfg);
+        booster.preload(&cfg);
+        games.preload(&cfg);
+        updates.preload(&cfg);
         let settings = settings_view::SettingsView::new(&cfg);
         let app = Self {
             tab: Tab::Tron,
+            last_tab: Tab::Tron,
             cfg,
             admin,
             toasts: Toasts::default(),
-            tron: tron_view::TronView::new(),
-            windows: windows_view::WindowsView::new(),
-            booster: booster_view::BoosterView::new(),
-            games: games_view::GamesView::new(),
-            updates: updates_view::UpdatesView::new(),
+            logo,
+            close_confirm: None,
+            allow_close: false,
+            tron,
+            windows,
+            booster,
+            games,
+            updates,
             settings,
         };
         // Auto-elevacao (UAC) opcional; PCSENTINEL_NO_ELEVATE=1 desliga (util em testes manuais).
@@ -75,10 +108,84 @@ impl App {
             || self.updates.busy()
             || self.settings.busy()
     }
+
+    fn busy_views(&self) -> Vec<&'static str> {
+        let mut v = Vec::new();
+        if self.tron.busy() {
+            v.push("Tron");
+        }
+        if self.windows.busy() {
+            v.push("Windows");
+        }
+        if self.booster.busy() {
+            v.push("Booster");
+        }
+        if self.games.busy() {
+            v.push("Jogos");
+        }
+        if self.updates.busy() {
+            v.push("Atualizações");
+        }
+        if self.settings.busy() {
+            v.push("Configurações");
+        }
+        v
+    }
+
+    /// Ao abrir uma aba diferente, revalida os dados dela; se algo mudou, a view recarrega.
+    fn refresh_active_tab(&mut self) {
+        match self.tab {
+            Tab::Tron => self.tron.refresh_if_changed(&mut self.cfg),
+            Tab::Windows => self.windows.refresh_if_changed(&mut self.cfg),
+            Tab::Booster => self.booster.refresh_if_changed(&mut self.cfg),
+            Tab::Jogos => self.games.refresh_if_changed(&mut self.cfg),
+            Tab::Atualizacoes => self.updates.refresh_if_changed(&mut self.cfg),
+            Tab::Config => self.settings.refresh_if_changed(&mut self.cfg),
+        }
+    }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Fechamento seguro: intercepta o X da janela, confirma e so entao encerra os processos filhos.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if self.close_confirm.is_none() {
+                let ativas = self.busy_views();
+                let body = if ativas.is_empty() {
+                    "Nenhuma tarefa em andamento.\n\nProcessos auxiliares em segundo plano (PowerShell, comandos auxiliares) serão encerrados e o app vai fechar.\n\nO TronScript, se estiver rodando em uma janela própria, NÃO é fechado: só o acompanhamento do app termina.\n\nFechar o PC Sentinel?".to_string()
+                } else {
+                    format!(
+                        "Há tarefa(s) em andamento: {}.\n\nAo fechar, elas serão interrompidas e os processos auxiliares (PowerShell, comandos em segundo plano) serão encerrados. Nada é apagado ou alterado pelos auxiliares ao encerrar.\n\nO TronScript, se estiver rodando em uma janela própria, NÃO é fechado: só o acompanhamento do app termina.\n\nFechar mesmo assim?",
+                        ativas.join(", ")
+                    )
+                };
+                self.close_confirm = Some(ConfirmState::new(
+                    "Fechar o PC Sentinel?",
+                    body,
+                    "Fechar",
+                    !ativas.is_empty(),
+                ));
+            }
+        }
+        if self.close_confirm.is_some() {
+            match widgets::confirm_with_id(
+                ctx,
+                &mut self.close_confirm,
+                "pc-sentinel-close-confirm",
+            ) {
+                ConfirmAnswer::Confirmed => {
+                    proc::kill_all_children();
+                    self.allow_close = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                ConfirmAnswer::Cancelled => {
+                    self.close_confirm = None;
+                }
+                ConfirmAnswer::Pending => {}
+            }
+        }
+
         egui::TopBottomPanel::top("pcs-top")
             .frame(
                 egui::Frame::new()
@@ -87,24 +194,30 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    if let Some(tex) = &self.logo {
+                        ui.image((tex.id(), egui::vec2(24.0, 24.0)));
+                        ui.add_space(2.0);
+                    }
                     ui.label(RichText::new("PC Sentinel").size(20.0).strong().color(TEXT));
                     ui.label(
                         RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                             .size(12.0)
                             .color(MUTED),
                     );
-                    ui.label(
-                        RichText::new("· cockpit local pt-BR")
-                            .size(12.0)
-                            .color(TEXT_SEC),
-                    );
+                    ui.label(RichText::new("· cockpit local pt-BR").size(12.0).color(TEXT_SEC));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.admin {
                             widgets::badge(ui, "Administrador", OK);
                         } else {
                             widgets::badge(ui, "Sem elevação", WARN);
                             ui.add_space(4.0);
-                            if ui.add(widgets::primary_button("Elevar agora")).clicked() {
+                            if ui
+                                .add(widgets::primary_button("Elevar agora"))
+                                .on_hover_text(
+                                    "Reabre o PC Sentinel pedindo permissão de administrador (UAC). Necessário para Tron, dism/SFC, otimizar volume, resetar Winsock, atualizar assinaturas e tweaks que exigem admin.",
+                                )
+                                .clicked()
+                            {
                                 if proc::elevate() {
                                     std::process::exit(0);
                                 } else {
@@ -182,6 +295,12 @@ impl eframe::App for App {
                 });
             });
 
+        // Troca de aba: verifica se os dados daquela pagina mudaram desde a ultima carga.
+        if self.last_tab != self.tab {
+            self.last_tab = self.tab;
+            self.refresh_active_tab();
+        }
+
         egui::TopBottomPanel::bottom("pcs-status")
             .frame(
                 egui::Frame::new()
@@ -238,7 +357,18 @@ impl eframe::App for App {
 
 fn nav(ui: &mut egui::Ui, tab: &mut Tab, this: Tab, icon: Icon, label: &str, busy: bool) {
     let selected = *tab == this;
-    if widgets::nav_item(ui, icon, label, selected, busy).clicked() {
+    let tip = match this {
+        Tab::Tron => "TronScript: escolha switches, confira o plano e execute o Tron instalado (com log ao vivo).",
+        Tab::Windows => "Ferramentas do Windows: temporários, disco, Defender, reparo e rede.",
+        Tab::Booster => "Booster reversível: tweaks reais com recibo e opção de reverter.",
+        Tab::Jogos => "Jogos do Hydra: biblioteca, restos, verificação profunda e monitoramento de rede.",
+        Tab::Atualizacoes => "Central de atualizações: verifica ferramentas e integrações e gera relatório.",
+        Tab::Config => "Configurações: chaves do VirusTotal, caminhos, cota e privacidade.",
+    };
+    if widgets::nav_item(ui, icon, label, selected, busy)
+        .on_hover_text(tip)
+        .clicked()
+    {
         *tab = this;
     }
 }

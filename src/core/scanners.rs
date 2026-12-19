@@ -3,7 +3,7 @@ use crate::core::config::Config;
 use crate::core::paths;
 use crate::core::proc;
 use crate::core::tasks::TaskCtx;
-use crate::core::virustotal::{RateLimiter, VTClient, VTResult};
+use crate::core::virustotal::{VTClient, VTResult};
 use crate::core::{game_deps, windows_tools};
 use chrono::Local;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -1437,10 +1437,20 @@ pub fn run_game_scan_into(
     } else if !vt_key_configured {
         notes.push("Chave do VirusTotal não configurada — consulta por hash não executada.".into());
     } else if !vt_items.is_empty() {
-        let key = cfg.get_secret("vt_api_key");
-        let daily_budget = cfg.get_i64("vt_daily_budget").max(0) as u32;
-        let limiter = RateLimiter::new(4, daily_budget, paths::vt_usage_path());
-        let client = VTClient::new(key, limiter, db_path.to_path_buf());
+        // Cliente com TODAS as chaves habilitadas (fallback automatico entre elas).
+        let client = match VTClient::from_config(cfg, db_path.to_path_buf()) {
+            Ok(c) => c,
+            Err(e) => {
+                notes.push(format!(
+                    "Não foi possível preparar o cliente do VirusTotal: {e} — consulta por hash não executada."
+                ));
+                VTClient::new(
+                    "",
+                    crate::core::virustotal::RateLimiter::new(4, 0, paths::vt_usage_path()),
+                    db_path.to_path_buf(),
+                )
+            }
+        };
         let allow_upload = cfg.get_bool("vt_allow_upload");
         let rep = crate::core::virustotal::scan_hashes(
             &client,

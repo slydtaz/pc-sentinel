@@ -5,11 +5,12 @@
 //! usuario poderia ser alterado por outro processo antes de ser executado.
 use crate::core::tasks::TaskCtx;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Default)]
@@ -117,13 +118,99 @@ pub fn system32_exe(name: &str) -> String {
     }
 }
 
+/// Impede que o processo filho abra uma janela de console (CREATE_NO_WINDOW).
+///
+/// Sem isso, cada `pwsh`/`powershell`/`taskkill`/`netsh` etc. iniciado pelo app
+/// pisca uma janela de console na area de trabalho. Processos que DEVEM aparecer
+/// (console do TronScript, `explorer.exe` abrindo pasta/jogo) nao passam por aqui.
+#[cfg(windows)]
+pub(crate) fn hide_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+pub(crate) fn hide_console(_cmd: &mut Command) {}
+
+/// Registro central dos PIDs filhos criados por este modulo.
+static CHILDREN: OnceLock<Mutex<HashSet<u32>>> = OnceLock::new();
+
+fn children() -> &'static Mutex<HashSet<u32>> {
+    CHILDREN.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Lock do registro; tolera mutex envenenado (um panic em outra thread nao pode
+/// derrubar o encerramento do app).
+fn children_lock() -> MutexGuard<'static, HashSet<u32>> {
+    children().lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Registra um PID recem-criado (filho direto do app).
+fn register_child(pid: u32) {
+    if pid == 0 {
+        return;
+    }
+    children_lock().insert(pid);
+}
+
+/// Remove um PID do registro. Chamado em todos os caminhos de saida.
+fn unregister_child(pid: u32) {
+    children_lock().remove(&pid);
+}
+
+/// Quantos processos auxiliares estao vivos agora (para a UI).
+pub fn live_children() -> usize {
+    children_lock().len()
+}
+
+/// Mata as arvores dos PIDs informados; nunca mata o proprio processo nem pid 0.
+fn kill_pids(pids: &[u32]) {
+    let me = std::process::id();
+    for &pid in pids {
+        if pid == 0 || pid == me {
+            continue;
+        }
+        kill_tree(pid);
+    }
+}
+
+/// Encerra todos os processos filhos registrados (e suas arvores).
+///
+/// Nunca encerra o proprio processo do app. O registro e limpo ao final.
+pub fn kill_all_children() {
+    let pids: Vec<u32> = children_lock().iter().copied().collect();
+    kill_pids(&pids);
+    children_lock().clear();
+}
+
+/// Guarda que remove o PID do registro quando sai do escopo: cobre todos os
+/// caminhos de saida (processo terminou, timeout, cancelado, erro de wait).
+struct ChildRegistration {
+    pid: u32,
+}
+
+impl ChildRegistration {
+    fn new(pid: u32) -> Self {
+        register_child(pid);
+        Self { pid }
+    }
+}
+
+impl Drop for ChildRegistration {
+    fn drop(&mut self) {
+        unregister_child(self.pid);
+    }
+}
+
 /// Mata a árvore de processos de um PID.
 pub fn kill_tree(pid: u32) {
-    let _ = Command::new(system32_exe("taskkill.exe"))
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
+    let mut cmd = Command::new(system32_exe("taskkill.exe"));
+    cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+        .stderr(Stdio::null());
+    hide_console(&mut cmd);
+    let _ = cmd.status();
 }
 
 /// Executa comando capturando stdout/stderr, com timeout opcional.
@@ -161,6 +248,7 @@ pub fn run_command_stdin(
     for (k, v) in envs {
         cmd.env(k, v);
     }
+    hide_console(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -173,6 +261,8 @@ pub fn run_command_stdin(
         }
     };
     let pid = child.id();
+    // remove do registro quando a funcao sair (todos os caminhos: fim, timeout, cancelado, erro)
+    let _registration = ChildRegistration::new(pid);
     if let Some(data) = stdin_data {
         if let Some(mut si) = child.stdin.take() {
             let bytes = data.as_bytes().to_vec();
@@ -275,6 +365,7 @@ pub fn run_streaming_stdin(
     for (k, v) in envs {
         cmd.env(k, v);
     }
+    hide_console(&mut cmd);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -287,6 +378,8 @@ pub fn run_streaming_stdin(
         }
     };
     let pid = child.id();
+    // remove do registro quando a funcao sair (todos os caminhos: fim, timeout, cancelado, erro)
+    let _registration = ChildRegistration::new(pid);
     if let Some(data) = stdin_data {
         if let Some(mut si) = child.stdin.take() {
             let bytes = data.as_bytes().to_vec();
@@ -605,9 +698,20 @@ pub fn run_ps_json_with(
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::sync::Mutex;
+
+    /// O registro de filhos e global e `kill_all_children` mata em massa:
+    /// os testes que rodam processos precisam ficar serializados para nao
+    /// interferir uns nos outros (o cargo roda os testes em paralelo).
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
 
     #[test]
     fn run_ps_json_roundtrip() {
+        let _l = test_lock();
         let v = run_ps_json("@{ a = 1; b = 'ola' }", None, 60).expect("ps json");
         assert_eq!(v["a"], 1);
         assert_eq!(v["b"], "ola");
@@ -615,6 +719,7 @@ mod tests {
 
     #[test]
     fn spaces_and_accents_in_path_param() {
+        let _l = test_lock();
         let p = "C:\\Pasta de Teste\\Ação Çãé";
         let v = run_ps_json("if ($path -ne 'C:\\Pasta de Teste\\Ação Çãé') { throw 'mismatch' }; @{ ok = $true; p = $path }", Some(&json!({"path": p})), 60).expect("param");
         assert_eq!(v["ok"], true);
@@ -648,12 +753,14 @@ mod tests {
 
     #[test]
     fn run_ps_json_failure_is_error_even_with_json_on_stdout() {
+        let _l = test_lock();
         let r = run_ps_json("'{\"a\":1}'; throw 'falhou de proposito'", None, 30);
         assert!(r.is_err(), "esperava Err, veio {r:?}");
     }
 
     #[test]
     fn run_ps_does_not_leave_script_files() {
+        let _l = test_lock();
         let before = std::fs::read_dir(crate::core::paths::scripts_dir())
             .map(|rd| {
                 rd.flatten()
@@ -679,6 +786,7 @@ mod tests {
 
     #[test]
     fn run_streaming_separates_stderr() {
+        let _l = test_lock();
         let script = "[Console]::Error.WriteLine('linha-err'); Write-Output 'linha-out'";
         let r = run_ps_streaming(script, None, None, &mut |_| {});
         assert!(r.ok(), "{r:?}");
@@ -689,5 +797,52 @@ mod tests {
             r.stdout
         );
         assert!(r.stderr.contains("linha-err"), "stderr: {}", r.stderr);
+    }
+
+    #[test]
+    fn child_registry_register_and_unregister() {
+        let _l = test_lock();
+        register_child(424_242);
+        assert!(
+            children_lock().contains(&424_242),
+            "pid nao entrou no registro"
+        );
+        unregister_child(424_242);
+        assert!(
+            !children_lock().contains(&424_242),
+            "pid nao saiu do registro"
+        );
+    }
+
+    #[test]
+    fn kill_pids_kills_child_and_never_self() {
+        let _l = test_lock();
+        let mut cmd = Command::new(winps_exe());
+        cmd.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Start-Sleep -Seconds 30",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        hide_console(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn powershell filho");
+        let me = std::process::id();
+        // kill_pids nao pode matar o proprio processo (se matasse, o teste nao chegaria ao fim)
+        kill_pids(&[0, me, child.id()]);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut finished = false;
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                finished = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(finished, "processo filho nao foi encerrado por kill_pids");
     }
 }
