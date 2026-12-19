@@ -447,14 +447,16 @@ pub fn find_mpcmdrun() -> Option<PathBuf> {
 pub fn defender_status() -> Value {
     let script = r#"
 $s = Get-MpComputerStatus
+$tp = $false
+try { $tp = [bool]$s.IsTamperProtected } catch {}
 [pscustomobject]@{
   AntivirusEnabled = [bool]$s.AntivirusEnabled
   RealTimeProtectionEnabled = [bool]$s.RealTimeProtectionEnabled
   SignatureVersion = [string]$s.AntivirusSignatureVersion
-  SignatureAgeDays = if ($s.AntivirusSignatureAge -ne $null) { [int]$s.AntivirusSignatureAge } else { -1 }
+  SignatureAgeDays = if ($null -ne $s.AntivirusSignatureAge) { [int]$s.AntivirusSignatureAge } else { -1 }
   SignatureLastUpdated = if ($s.AntivirusSignatureLastUpdated) { [string]$s.AntivirusSignatureLastUpdated } else { '' }
   EngineVersion = [string]$s.AMEngineVersion
-  TamperProtected = try { [bool](Get-MpComputerStatus).IsTamperProtected } catch { $false }
+  TamperProtected = [bool]$tp
   AMRunningMode = [string]$s.AMRunningMode
 }
 "#;
