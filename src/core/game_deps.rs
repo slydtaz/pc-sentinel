@@ -1536,13 +1536,23 @@ pub fn monitor_network(
                     .into(),
             );
         }
-        let mut cmd = std::process::Command::new(&exe_canon);
-        cmd.current_dir(exe_canon.parent().unwrap_or(&game_dir));
-        let child = cmd
+        // SEGURANÇA: o PC Sentinel roda elevado. Iniciar o executável do jogo diretamente herdaria
+        // o token de administrador (um jogo/ativador malicioso viraria admin). Abrimos pelo
+        // explorer.exe (shell do usuário), que inicia o jogo com integridade média.
+        let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let explorer = PathBuf::from(&sysroot).join("explorer.exe");
+        let launcher = if explorer.is_file() {
+            explorer.to_string_lossy().into_owned()
+        } else {
+            "explorer.exe".to_string()
+        };
+        let child = std::process::Command::new(&launcher)
+            .arg(&exe_canon)
+            .current_dir(exe_canon.parent().unwrap_or(&game_dir))
             .spawn()
-            .map_err(|e| format!("falha ao iniciar o jogo: {e}"))?;
+            .map_err(|e| format!("falha ao abrir o jogo pelo shell do usuário: {e}"))?;
         notes.push(format!(
-            "Jogo iniciado pelo PC Sentinel (PID {}); ele NÃO é encerrado ao fim do monitoramento.",
+            "Jogo iniciado pelo shell do usuário (sem privilégios de administrador; PID do explorer {}); ele NÃO é encerrado ao fim do monitoramento.",
             child.id()
         ));
     }

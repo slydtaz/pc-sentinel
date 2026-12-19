@@ -518,7 +518,7 @@ impl WindowsView {
                             "O comando Remove-MpThreat sera executado para {} ameaca(s) selecionada(s). A remoção e IRREVERSIVEL: o Defender apaga as deteccoes e pode remover os arquivos em quarentena.",
                             selected.len()
                         );
-                        self.confirm = Some(ConfirmState::new("Remover ameaças", body, "Remover", true));
+                        self.confirm = Some(ConfirmState::new("Remover ameaças", body, "Remover", true).typed("CONFIRMAR"));
                         self.pending = Some(WinAction::RemoveThreats { ids: selected });
                     }
                 }
@@ -541,12 +541,12 @@ impl WindowsView {
                     }
                     if ui.add_enabled(self.task.is_none(), widgets::danger_button("DISM Cleanup-Image")).clicked() {
                         let body = "O DISM /Online /Cleanup-Image /StartComponentCleanup vai remover componentes antigos do WinSxS. A operação e irreversivel e pode levar varios minutos; arquivos que dependem de versoes antigas de componentes podem ser afetados.";
-                        self.confirm = Some(ConfirmState::new("DISM Cleanup-Image", body, "Executar", true));
+                        self.confirm = Some(ConfirmState::new("DISM Cleanup-Image", body, "Executar", true).typed("CONFIRMAR"));
                         self.pending = Some(WinAction::Dism);
                     }
                     if ui.add_enabled(self.task.is_none(), widgets::danger_button("SFC /scannow")).clicked() {
                         let body = "O SFC /scannow verifica a integridade dos arquivos do Windows e SUBSTITUI os corrompidos pela copia boa do repositorio. A operação altera o sistema e pode levar varios minutos.";
-                        self.confirm = Some(ConfirmState::new("SFC /scannow", body, "Executar", true));
+                        self.confirm = Some(ConfirmState::new("SFC /scannow", body, "Executar", true).typed("CONFIRMAR"));
                         self.pending = Some(WinAction::Sfc);
                     }
                     if ui.add_enabled(self.task.is_none(), egui::Button::new("CHKDSK (/scan)")).clicked() {
@@ -564,7 +564,7 @@ impl WindowsView {
                             "Otimizar-Volume vai aplicar TRIM e desfragmentacao no volume {}. A operação altera o disco, pode levar varios minutos e deixa o sistema lento enquanto roda.",
                             if drive.is_empty() { "C:".to_string() } else { drive.clone() }
                         );
-                        self.confirm = Some(ConfirmState::new("Otimizar volume", body, "Executar", true));
+                        self.confirm = Some(ConfirmState::new("Otimizar volume", body, "Executar", true).typed("CONFIRMAR"));
                         self.pending = Some(WinAction::OptimizeVolume { drive });
                     }
                 });
@@ -619,7 +619,7 @@ impl WindowsView {
                     }
                     if ui.add_enabled(self.task.is_none(), widgets::danger_button("Resetar Winsock")).clicked() {
                         let body = "O netsh winsock reset vai REINICIAR a pilha de sockets do Windows e alterar a configuração de rede. Exige REINICIAR o Windows para concluir. O PC Sentinel não reinicia sozinho: voce precisa reiniciar manualmente.";
-                        self.confirm = Some(ConfirmState::new("Resetar Winsock", body, "Resetar", true));
+                        self.confirm = Some(ConfirmState::new("Resetar Winsock", body, "Resetar", true).typed("CONFIRMAR"));
                         self.pending = Some(WinAction::Winsock);
                     }
                 });
@@ -875,7 +875,12 @@ impl WindowsView {
             Ok(WinTask::Temp(cats)) => {
                 let total: u64 = cats.iter().map(|c| c.bytes).sum();
                 let n = cats.len();
-                self.temp_sel = cats.iter().map(|c| c.category_id.clone()).collect();
+                // Anti-burrice: por padrão só categorias seguras do usuário; Lixeira e pastas que exigem admin ficam desmarcadas.
+                self.temp_sel = cats
+                    .iter()
+                    .filter(|c| !c.needs_admin && c.category_id != "recycle_bin")
+                    .map(|c| c.category_id.clone())
+                    .collect();
                 self.temp = Some(cats);
                 toasts.ok(format!(
                     "Análise de temporários: {n} categorias, {}",

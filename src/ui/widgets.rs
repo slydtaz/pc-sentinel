@@ -506,6 +506,10 @@ pub struct ConfirmState {
     pub body: String,
     pub ok: String,
     pub danger: bool,
+    /// Quando definido (ex.: "CONFIRMAR"), o usuario precisa digitar exatamente esta palavra
+    /// para liberar o botao de confirmar. Usado em acoes criticas/dificeis de desfazer (anti-burrice).
+    pub require_typed: Option<String>,
+    pub typed: String,
 }
 
 impl ConfirmState {
@@ -520,7 +524,15 @@ impl ConfirmState {
             body: body.into(),
             ok: ok.into(),
             danger,
+            require_typed: None,
+            typed: String::new(),
         }
+    }
+
+    /// Marca a confirmacao como critica: exige digitar a palavra indicada.
+    pub fn typed(mut self, word: &str) -> Self {
+        self.require_typed = Some(word.to_string());
+        self
     }
 }
 
@@ -542,16 +554,49 @@ pub fn confirm(ctx: &Context, state: &mut Option<ConfirmState>) -> ConfirmAnswer
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
         .show(ctx, |ui| {
-            ui.set_max_width(480.0);
+            ui.set_max_width(500.0);
             ui.label(RichText::new(&s.body).size(13.5));
+            if let Some(word) = s.require_typed.clone() {
+                ui.add_space(10.0);
+                egui::Frame::new()
+                    .fill(tint(ERR, 22))
+                    .stroke(Stroke::new(1.0_f32, tint(ERR, 95)))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(RichText::new("Ação crítica e difícil de desfazer").color(ERR).strong().size(13.0));
+                        ui.label(
+                            RichText::new(format!(
+                                "Para liberar o botão \"{}\", digite {word} abaixo. Isso vale como confirmação de que você leu o aviso.",
+                                s.ok
+                            ))
+                            .size(12.5),
+                        );
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut s.typed)
+                                .hint_text(word.as_str())
+                                .desired_width(260.0),
+                        );
+                        let ok = s.typed.trim().eq_ignore_ascii_case(&word);
+                        if !s.typed.trim().is_empty() && !ok {
+                            ui.label(RichText::new(format!("Digite exatamente: {word}")).color(WARN).size(11.5));
+                        }
+                    });
+            }
             ui.add_space(12.0);
+            let typed_ok = match &s.require_typed {
+                Some(w) => s.typed.trim().eq_ignore_ascii_case(w),
+                None => true,
+            };
             ui.horizontal(|ui| {
                 let btn = if s.danger {
                     danger_button(&s.ok)
                 } else {
                     primary_button(&s.ok)
                 };
-                if ui.add(btn).clicked() {
+                if ui.add_enabled(typed_ok, btn).clicked() {
                     answer = ConfirmAnswer::Confirmed;
                 }
                 if ui.button("Cancelar").clicked() {
@@ -564,11 +609,15 @@ pub fn confirm(ctx: &Context, state: &mut Option<ConfirmState>) -> ConfirmAnswer
                 );
             });
         });
+    let typed_ok = match &s.require_typed {
+        Some(w) => s.typed.trim().eq_ignore_ascii_case(w),
+        None => true,
+    };
     if matches!(answer, ConfirmAnswer::Pending) {
         let (enter, ctrl) = ctx.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.ctrl));
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || (enter && !ctrl) {
             answer = ConfirmAnswer::Cancelled;
-        } else if enter && ctrl {
+        } else if enter && ctrl && typed_ok {
             answer = ConfirmAnswer::Confirmed;
         }
     }

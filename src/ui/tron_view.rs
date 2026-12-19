@@ -546,7 +546,7 @@ impl TronView {
                 ),
                 "Iniciar Tron",
                 true,
-            ));
+            ).typed("CONFIRMAR"));
             self.pending = Some(TronAction::StartRun(args));
         }
         if overlay_requested {

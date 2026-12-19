@@ -431,12 +431,18 @@ impl GamesView {
         });
         self.opts = opts;
         if let Some((title, root, o)) = want_scan {
-            self.confirm = Some(ConfirmState::new(
+            let may_remediate = o.run_defender && !o.defender_detect_only;
+            // Anti-burrice: se o Defender puder remediar/remover arquivos do jogo, exige digitar CONFIRMAR.
+            let mut c = ConfirmState::new(
                 "Escanear jogo",
                 scan_confirm_body(&title, &root, &o),
                 "Escanear",
-                false,
-            ));
+                may_remediate,
+            );
+            if may_remediate {
+                c = c.typed("CONFIRMAR");
+            }
+            self.confirm = Some(c);
             self.pending = Some(GameAction::Scan {
                 title,
                 root,
@@ -694,7 +700,7 @@ impl GamesView {
         self.net_seconds = net_seconds;
         if let Some((dir, launch, secs)) = want_net {
             let danger = launch.is_some();
-            let body = match &launch {
+            let mut body = match &launch {
                 Some(exe) => format!(
                     "Isso vai INICIAR o executável do jogo selecionado:\n\n{}\n\ne observar as conexões por {secs} s.\n\n\
                      O jogo pode executar código e abrir janelas; o PC Sentinel NÃO o encerra ao fim do monitoramento.\n\n\
@@ -708,6 +714,9 @@ impl GamesView {
                     dir.display()
                 ),
             };
+            if launch.is_some() {
+                body.push_str("\n\nO jogo será aberto pelo shell do usuário, SEM privilégios de administrador (o PC Sentinel não repassa a elevação ao jogo).");
+            }
             self.confirm = Some(ConfirmState::new("Monitorar rede", body, "Iniciar", danger));
             self.pending = Some(GameAction::Network {
                 dir,

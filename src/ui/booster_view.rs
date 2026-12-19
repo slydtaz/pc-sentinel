@@ -418,6 +418,12 @@ impl BoosterView {
                     "Aplicar",
                     danger,
                 ));
+                // Anti-burrice: remoção UWP (irreversível) e tweaks de risco alto exigem digitar CONFIRMAR.
+                if info.uwp || info.risk == "alto" {
+                    if let Some(c) = self.confirm.as_mut() {
+                        c.require_typed = Some("CONFIRMAR".into());
+                    }
+                }
             }
             BoosterAction::Revert(id, title) => {
                 let body = format!(

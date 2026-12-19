@@ -855,6 +855,13 @@ pub fn start_run(
     if !proc::is_admin() {
         return Err("O Tron precisa ser executado como administrador".into());
     }
+    // Anti-burrice: dois TronScripts simultâneos (outra janela, execução anterior ou manual) alterando
+    // o Windows ao mesmo tempo é receita para quebrar o sistema. Bloqueia se já houver um cmd com tron.bat.
+    if let Some(pid) = other_tron_running() {
+        return Err(format!(
+            "já existe uma execução do TronScript em andamento (PID {pid}). Aguarde terminar ou feche a janela do Tron antes de iniciar outro."
+        ));
+    }
     // So switches simples (`-a`, `-sdb`, ...) chegam ao `cmd.exe`: qualquer outro
     // texto poderia ser interpretado como metacaractere do shell.
     for a in args {
@@ -1713,5 +1720,19 @@ mod tests {
             .collect();
         assert_eq!(sobras.len(), 1, "sobrou arquivo temporario: {sobras:?}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// PID de um `cmd.exe` rodando `tron.bat` (checagem read-only via CIM), se houver.
+pub fn other_tron_running() -> Option<u32> {
+    let script = r#"
+$p = Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" -ErrorAction SilentlyContinue |
+  Where-Object { $_.CommandLine -and ($_.CommandLine -match '(?i)tron\.bat') } |
+  Select-Object -First 1 -ExpandProperty ProcessId
+if ($null -eq $p) { 0 } else { [int]$p }
+"#;
+    match crate::core::proc::run_ps_json(script, None, 15) {
+        Ok(serde_json::Value::Number(n)) => n.as_u64().filter(|v| *v > 0).map(|v| v as u32),
+        _ => None,
     }
 }
