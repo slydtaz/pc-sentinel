@@ -151,23 +151,25 @@ pub fn resolve_data_dirs(appdata: &Path) -> (PathBuf, PathBuf, PathBuf) {
 pub fn detect() -> Option<HydraInstall> {
     let program_files =
         std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
-    let mut roots = vec![PathBuf::from(&program_files).join("Hydra")];
+    // Ordem de preferencia: Hydra 5 (nativo, exe "Hydra Neo.exe" em Programas\Hydra Neo) antes do Hydra 4 (Electron).
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
-        roots.push(PathBuf::from(&local).join("Programs").join("Hydra"));
-        // Hydra 5 pode ser extraido como pasta portatil em %LOCALAPPDATA%\Hydra
-        roots.push(PathBuf::from(&local).join("Hydra"));
+        candidates.push(PathBuf::from(&local).join("Programs").join("Hydra Neo"));
+        candidates.push(PathBuf::from(&local).join("Programs").join("Hydra"));
+        candidates.push(PathBuf::from(&local).join("Hydra Neo"));
+        candidates.push(PathBuf::from(&local).join("Hydra"));
     }
+    candidates.push(PathBuf::from(&program_files).join("Hydra Neo"));
+    candidates.push(PathBuf::from(&program_files).join("Hydra"));
+    let exe_names = ["Hydra Neo.exe", "Hydra.exe", "hydra.exe"];
     let mut found: Option<(PathBuf, PathBuf)> = None;
-    for r in roots {
-        for name in ["Hydra.exe", "hydra.exe"] {
+    'outer: for r in candidates {
+        for name in exe_names {
             let exe = r.join(name);
-            if exe.exists() {
-                found = Some((r.clone(), exe));
-                break;
+            if exe.is_file() {
+                found = Some((r, exe));
+                break 'outer;
             }
-        }
-        if found.is_some() {
-            break;
         }
     }
     let (root, exe) = found?;
