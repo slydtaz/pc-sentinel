@@ -37,6 +37,13 @@ reversível**, mas você é responsável por aquilo que executa.
   em `data/backups/<recibo>/journal.json`. A reversão é feita a partir desse registro.
   *Exceção:* a remoção de pacotes UWP (debloat) **não** é reversível pelo recibo — por isso
   o item está marcado como tal na interface.
+- **Proteção contra cliques impulsivos (anti-burrice).** Ações críticas e difíceis de desfazer (iniciar o
+  Tron, aplicar tweak UWP ou de risco alto, remover ameaças do Defender, DISM, SFC, otimizar volume,
+  resetar o Winsock, escanear jogo com remediação do Defender ligada) exigem digitar `CONFIRMAR` no
+  diálogo — `Ctrl+Enter` só confirma depois que o texto confere; `Enter`/`Esc` cancelam. Por padrão, a
+  limpeza de temporários não marca a Lixeira nem categorias que exigem administrador. O monitor de rede
+  abre o jogo pelo shell do usuário (`explorer.exe`), **sem** os privilégios de administrador do app, e o
+  Tron se recusa a iniciar se já existir outro `cmd.exe` executando `tron.bat`.
 - **Falsos positivos de crack são tratados como informativos.** Arquivos com assinatura
   típica de crack/ativador que o VirusTotal sinaliza com **3 engines ou menos** são
   classificados com severidade *informativa*, não como ameaça. Crack é comum em jogos
