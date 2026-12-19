@@ -123,12 +123,39 @@ pub fn exe_candidates(dir: &Path) -> Vec<PathBuf> {
     root_exes
 }
 
+/// Resolve as pastas de dados considerando Hydra 4 (Electron) e Hydra 5 (nativo).
+/// O Hydra 5 guarda o banco em `%APPDATA%\hydralauncher-native\hydra-db` e importa o
+/// banco legado (`%APPDATA%\hydralauncher\hydra-db`) na primeira execucao. Preferimos
+/// sempre o banco nativo quando existe; o legado fica como fallback (Hydra 4).
+/// Retorna `(user_data, db_dir, assets_dir)`.
+pub fn resolve_data_dirs(appdata: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let native = appdata.join("hydralauncher-native");
+    let legacy = appdata.join("hydralauncher");
+    let native_db = native.join("hydra-db");
+    let legacy_db = legacy.join("hydra-db");
+    let (user_data, db_dir) = if native_db.is_dir() {
+        (native.clone(), native_db)
+    } else if legacy_db.is_dir() || legacy.is_dir() {
+        (legacy.clone(), legacy_db)
+    } else {
+        (native.clone(), native_db)
+    };
+    let assets_dir = if native.join("Assets").is_dir() {
+        native.join("Assets")
+    } else {
+        legacy.join("Assets")
+    };
+    (user_data, db_dir, assets_dir)
+}
+
 pub fn detect() -> Option<HydraInstall> {
     let program_files =
         std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
     let mut roots = vec![PathBuf::from(&program_files).join("Hydra")];
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         roots.push(PathBuf::from(&local).join("Programs").join("Hydra"));
+        // Hydra 5 pode ser extraido como pasta portatil em %LOCALAPPDATA%\Hydra
+        roots.push(PathBuf::from(&local).join("Hydra"));
     }
     let mut found: Option<(PathBuf, PathBuf)> = None;
     for r in roots {
@@ -145,11 +172,13 @@ pub fn detect() -> Option<HydraInstall> {
     }
     let (root, exe) = found?;
     let appdata = std::env::var("APPDATA").unwrap_or_default();
-    let user_data = PathBuf::from(&appdata).join("hydralauncher");
-    if user_data.as_os_str().is_empty() || !user_data.exists() {
+    if appdata.trim().is_empty() {
         return None;
     }
-    let db_dir = user_data.join("hydra-db");
+    let (user_data, db_dir, assets_dir) = resolve_data_dirs(Path::new(&appdata));
+    if !user_data.exists() && !db_dir.exists() {
+        return None;
+    }
     let home = std::env::var("USERPROFILE").unwrap_or_default();
     let default_games_dir = PathBuf::from(home).join("Downloads").join("hydra games");
     // versao via PowerShell (readonly); fallback "?"
@@ -173,7 +202,7 @@ pub fn detect() -> Option<HydraInstall> {
         root,
         exe,
         version,
-        assets_dir: user_data.join("Assets"),
+        assets_dir,
         user_data,
         db_dir,
         default_games_dir,
@@ -666,5 +695,35 @@ mod tests {
             "titulos: {:?}",
             &titles[..titles.len().min(8)]
         );
+    }
+}
+
+#[cfg(test)]
+mod hydra5_paths_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_data_dirs_prefers_native_hydra5_db() {
+        let base = std::env::temp_dir().join(format!("pcs-hydra5-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let appdata = base.join("AppData");
+        let legacy = appdata.join("hydralauncher");
+        let native = appdata.join("hydralauncher-native");
+        std::fs::create_dir_all(legacy.join("hydra-db")).unwrap();
+        // Só o legado (Hydra 4): usa o legado.
+        let (ud, db, assets) = resolve_data_dirs(&appdata);
+        assert_eq!(db, legacy.join("hydra-db"));
+        assert_eq!(ud, legacy);
+        assert_eq!(assets, legacy.join("Assets"));
+        // Hydra 5 importa/cria o banco nativo: passa a preferir o nativo.
+        std::fs::create_dir_all(native.join("hydra-db")).unwrap();
+        let (ud2, db2, assets2) = resolve_data_dirs(&appdata);
+        assert_eq!(db2, native.join("hydra-db"));
+        assert_eq!(ud2, native);
+        assert_eq!(assets2, legacy.join("Assets"));
+        std::fs::create_dir_all(native.join("Assets")).unwrap();
+        let (_, _, assets3) = resolve_data_dirs(&appdata);
+        assert_eq!(assets3, native.join("Assets"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
