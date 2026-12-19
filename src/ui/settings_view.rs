@@ -138,7 +138,7 @@ impl SettingsView {
                     ui.add(egui::TextEdit::singleline(&mut self.cap).desired_width(64.0));
                     ui.label(RichText::new("consultas (padrão 250)").color(MUTED).size(12.0));
                 });
-                ui.checkbox(&mut self.allow_upload, "Permitir upload de arquivos ≤ 32 MB (opt-in)");
+                ui.checkbox(&mut self.allow_upload, "Permitir upload de arquivos até 32 MB (opt-in)");
                 ui.checkbox(&mut self.include_all, "Incluir todos os arquivos na fila do VT (padrão: só PEs e extensões de risco)");
                 widgets::hint(ui, "Upload envia o conteúdo do arquivo ao VirusTotal — só acontece se marcado aqui e confirmado no scan. Padrão: apenas consulta por hash SHA-256 (nenhum conteúdo sai da máquina).");
                 ui.add_space(4.0);

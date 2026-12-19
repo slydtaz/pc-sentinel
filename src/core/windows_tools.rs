@@ -840,6 +840,44 @@ pub fn reset_winsock(task: Option<&TaskCtx>, log: &mut dyn FnMut(&str)) -> proc:
     run_stream("netsh.exe", &["winsock".into(), "reset".into()], task, log)
 }
 
+/// Motivos de "reinício pendente" detectaveis no registro (somente leitura).
+/// CBS/DISM/SFC deixam `RebootPending`; Windows Update deixa `RebootRequired`;
+/// instaladores deixam `PendingFileRenameOperations` na Session Manager.
+pub fn pending_reboot_reasons() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    #[cfg(windows)]
+    {
+        use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
+        use winreg::RegKey;
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        for (path, label) in [
+            (
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
+                "Component Based Servicing (DISM/SFC) aguardando reinício",
+            ),
+            (
+                r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired",
+                "Windows Update aguardando reinício",
+            ),
+        ] {
+            if hklm.open_subkey_with_flags(path, KEY_READ).is_ok() {
+                out.push(label.to_string());
+            }
+        }
+        if let Ok(k) = hklm.open_subkey_with_flags(
+            r"SYSTEM\CurrentControlSet\Control\Session Manager",
+            KEY_READ,
+        ) {
+            if let Ok(v) = k.get_raw_value("PendingFileRenameOperations") {
+                if v.bytes.iter().any(|b| *b != 0) {
+                    out.push("PendingFileRenameOperations: arquivos em uso serão substituídos no próximo boot".to_string());
+                }
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

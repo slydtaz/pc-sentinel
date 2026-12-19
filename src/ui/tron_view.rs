@@ -155,7 +155,7 @@ impl TronView {
                         );
                         widgets::hint(
                             ui,
-                            "Se o Tron estiver em outra pasta, aponte o caminho em Configurações → TronScript \
+                            "Se o Tron estiver em outra pasta, aponte o caminho em Configurações > TronScript \
                              (campo \"Pasta do Tron\") e clique em \"Procurar novamente\".",
                         );
                     }
@@ -179,8 +179,10 @@ impl TronView {
             // ---------------------------- Perfis ----------------------------
             widgets::card(ui, "Perfis", |ui| {
                 ui.horizontal(|ui| {
+                    ui.label(RichText::new("Perfil:").color(crate::ui::widgets::TEXT_SEC).size(12.5));
                     let before = profile_name.clone();
-                    egui::ComboBox::from_label("Perfil")
+                    egui::ComboBox::from_id_salt("tron-perfil")
+                        .width(190.0)
                         .selected_text(profile_name.clone())
                         .show_ui(ui, |ui| {
                             for (name, _) in &profiles {
@@ -266,7 +268,7 @@ impl TronView {
                 }
 
                 for (stage, opts) in &groups {
-                    ui.label(RichText::new(stage.as_str()).strong().size(13.0).color(ACCENT));
+                    ui.label(RichText::new(stage_label(stage)).strong().size(13.0).color(ACCENT));
                     if let Some(tools) = info_ref.stage_tools.get(stage) {
                         if !tools.is_empty() {
                             widgets::hint(ui, &format!("Ferramentas deste estágio: {}", tools.join(", ")));
@@ -630,7 +632,7 @@ impl TronView {
         match action {
             TronAction::StartRun(args) => {
                 let Some(info) = self.info.clone() else {
-                    toasts.err("TronScript não encontrado — configure a pasta em Configurações → TronScript.");
+                    toasts.err("TronScript não encontrado — configure a pasta em Configurações > TronScript.");
                     return;
                 };
                 let profile = self.profile_name.clone();
@@ -764,4 +766,33 @@ impl TronView {
             ctx.request_repaint_after(Duration::from_millis(400));
         }
     }
+}
+
+/// Rotulo legivel para os estagios do Tron (os nomes internos do tron.bat sao em ingles).
+fn stage_label(stage: &str) -> String {
+    let s = stage.to_lowercase();
+    let mapped = if s.is_empty() || s == "geral" || s == "general" || s == "main" {
+        "Geral".to_string()
+    } else if s.contains("stage_1") || s == "rnr" || s.contains("prepare") {
+        "Etapa 1 — Preparação e restauração".to_string()
+    } else if s.contains("stage_2") || s.contains("de-bloat") || s.contains("debloat") {
+        "Etapa 2 — Debloat".to_string()
+    } else if s.contains("stage_3") || s.contains("disinfect") {
+        "Etapa 3 — Desinfecção".to_string()
+    } else if s.contains("stage_4") || s.contains("zombie") {
+        "Etapa 4 — Arquivos zumbis".to_string()
+    } else if s.contains("stage_5") || s.contains("cleanup") {
+        "Etapa 5 — Limpeza".to_string()
+    } else if s.contains("stage_6") || s.contains("optimi") {
+        "Etapa 6 — Otimização".to_string()
+    } else if s.contains("stage_7") || s.contains("tracker") {
+        "Etapa 7 — Rastreadores".to_string()
+    } else if s.contains("stage_8") || s.contains("patch") {
+        "Etapa 8 — Correções".to_string()
+    } else if s.contains("stage_9") || s.contains("custom") || s.contains("manual") {
+        "Etapa 9 — Personalização e scripts".to_string()
+    } else {
+        format!("Estágio: {stage}")
+    };
+    mapped
 }

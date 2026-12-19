@@ -11,7 +11,7 @@ use crate::core::config::Config;
 use crate::core::{paths, proc};
 use eframe::egui::{self, RichText};
 use std::time::Duration;
-use widgets::{Toasts, ACCENT, BG, MUTED, OK, PANEL, TEXT, WARN};
+use widgets::{Icon, Toasts, ACCENT, BG, MUTED, OK, PANEL, TEXT, TEXT_SEC, WARN};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -83,7 +83,7 @@ impl eframe::App for App {
             .frame(
                 egui::Frame::new()
                     .fill(PANEL)
-                    .inner_margin(egui::Margin::symmetric(14, 8)),
+                    .inner_margin(egui::Margin::symmetric(16, 9)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -96,14 +96,15 @@ impl eframe::App for App {
                     ui.label(
                         RichText::new("· cockpit local pt-BR")
                             .size(12.0)
-                            .color(MUTED),
+                            .color(TEXT_SEC),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if self.admin {
                             widgets::badge(ui, "Administrador", OK);
                         } else {
                             widgets::badge(ui, "Sem elevação", WARN);
-                            if ui.button("Elevar agora").clicked() {
+                            ui.add_space(4.0);
+                            if ui.add(widgets::primary_button("Elevar agora")).clicked() {
                                 if proc::elevate() {
                                     std::process::exit(0);
                                 } else {
@@ -117,21 +118,29 @@ impl eframe::App for App {
 
         egui::SidePanel::left("pcs-nav")
             .resizable(false)
-            .exact_width(190.0)
+            .exact_width(204.0)
             .frame(
                 egui::Frame::new()
                     .fill(PANEL)
-                    .inner_margin(egui::Margin::same(10)),
+                    .inner_margin(egui::Margin::same(12)),
             )
             .show(ctx, |ui| {
                 ui.add_space(4.0);
-                ui.label(RichText::new("NAVEGAÇÃO").size(11.0).color(MUTED));
-                ui.add_space(4.0);
-                nav(ui, &mut self.tab, Tab::Tron, "Tron", self.tron.busy());
+                ui.label(RichText::new("NAVEGAÇÃO").size(11.5).color(MUTED));
+                ui.add_space(6.0);
+                nav(
+                    ui,
+                    &mut self.tab,
+                    Tab::Tron,
+                    Icon::Chip,
+                    "Tron",
+                    self.tron.busy(),
+                );
                 nav(
                     ui,
                     &mut self.tab,
                     Tab::Windows,
+                    Icon::Shield,
                     "Windows",
                     self.windows.busy(),
                 );
@@ -139,14 +148,23 @@ impl eframe::App for App {
                     ui,
                     &mut self.tab,
                     Tab::Booster,
+                    Icon::Bolt,
                     "Booster",
                     self.booster.busy(),
                 );
-                nav(ui, &mut self.tab, Tab::Jogos, "Jogos", self.games.busy());
+                nav(
+                    ui,
+                    &mut self.tab,
+                    Tab::Jogos,
+                    Icon::Gamepad,
+                    "Jogos",
+                    self.games.busy(),
+                );
                 nav(
                     ui,
                     &mut self.tab,
                     Tab::Atualizacoes,
+                    Icon::Refresh,
                     "Atualizações",
                     self.updates.busy(),
                 );
@@ -154,14 +172,13 @@ impl eframe::App for App {
                     ui,
                     &mut self.tab,
                     Tab::Config,
+                    Icon::Gear,
                     "Configurações",
                     self.settings.busy(),
                 );
 
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     widgets::hint(ui, "Ações destrutivas pedem confirmação.");
-                    ui.add_space(2.0);
-                    ui.label(RichText::new("MIT · open source").size(11.0).color(MUTED));
                 });
             });
 
@@ -169,26 +186,30 @@ impl eframe::App for App {
             .frame(
                 egui::Frame::new()
                     .fill(PANEL)
-                    .inner_margin(egui::Margin::symmetric(14, 4)),
+                    .inner_margin(egui::Margin::symmetric(16, 5)),
             )
             .show(ctx, |ui| {
+                let busy = self.any_busy();
+                let data = paths::data_dir().display().to_string();
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(format!("dados: {}", paths::data_dir().display()))
-                            .size(11.0)
+                        RichText::new(short_path(&data, 72))
+                            .size(11.5)
                             .color(MUTED)
                             .monospace(),
-                    );
+                    )
+                    .on_hover_text(&data);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.any_busy() {
+                        if busy {
                             ui.label(
                                 RichText::new("tarefa em andamento…")
-                                    .size(11.0)
+                                    .size(11.5)
                                     .color(ACCENT),
                             );
                         } else {
-                            ui.label(RichText::new("ocioso").size(11.0).color(MUTED));
+                            ui.label(RichText::new("ocioso").size(11.5).color(TEXT_SEC));
                         }
+                        widgets::led(ui, if busy { ACCENT } else { OK }, 7.0);
                     });
                 });
             });
@@ -197,7 +218,7 @@ impl eframe::App for App {
             .frame(
                 egui::Frame::new()
                     .fill(BG)
-                    .inner_margin(egui::Margin::symmetric(16, 12)),
+                    .inner_margin(egui::Margin::symmetric(18, 14)),
             )
             .show(ctx, |ui| match self.tab {
                 Tab::Tron => self.tron.ui(ui, ctx, &mut self.cfg, &mut self.toasts),
@@ -215,25 +236,25 @@ impl eframe::App for App {
     }
 }
 
-fn nav(ui: &mut egui::Ui, tab: &mut Tab, this: Tab, label: &str, busy: bool) {
+fn nav(ui: &mut egui::Ui, tab: &mut Tab, this: Tab, icon: Icon, label: &str, busy: bool) {
     let selected = *tab == this;
-    let color = if busy {
-        ACCENT
-    } else if selected {
-        TEXT
-    } else {
-        MUTED
-    };
-    let text = if busy {
-        format!("{label} (ativo)")
-    } else {
-        label.to_string()
-    };
-    let resp = ui.add_sized(
-        [ui.available_width(), 32.0],
-        egui::SelectableLabel::new(selected, RichText::new(text).size(14.0).color(color)),
-    );
-    if resp.clicked() {
+    if widgets::nav_item(ui, icon, label, selected, busy).clicked() {
         *tab = this;
+    }
+}
+
+fn short_path(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let tail: String = s
+            .chars()
+            .rev()
+            .take(max.saturating_sub(1))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("…{tail}")
     }
 }

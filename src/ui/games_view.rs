@@ -226,7 +226,7 @@ impl GamesView {
                     widgets::hint(
                         ui,
                         "O PC Sentinel não baixa nem instala o Hydra Launcher. Se os jogos estiverem em outra \
-                         pasta, informe as pastas extras em Configurações → Jogos e Hydra.",
+                         pasta, informe as pastas extras em Configurações > Jogos e Hydra.",
                     );
                 }
             }
@@ -261,7 +261,7 @@ impl GamesView {
                     widgets::hint(
                         ui,
                         "Nenhum jogo encontrado. Verifique se o Hydra está instalado e se as pastas de jogos \
-                         estão corretas em Configurações → Jogos e Hydra.",
+                         estão corretas em Configurações > Jogos e Hydra.",
                     );
                     return;
                 }

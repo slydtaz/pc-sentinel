@@ -8,13 +8,18 @@ use std::time::{Duration, Instant};
 pub const BG: Color32 = Color32::from_rgb(13, 16, 21);
 pub const PANEL: Color32 = Color32::from_rgb(20, 25, 32);
 pub const CARD: Color32 = Color32::from_rgb(26, 32, 41);
-pub const BORDER: Color32 = Color32::from_rgb(42, 51, 64);
-pub const TEXT: Color32 = Color32::from_rgb(222, 229, 238);
+pub const CARD_HI: Color32 = Color32::from_rgb(32, 40, 50);
+pub const BORDER: Color32 = Color32::from_rgb(38, 46, 58);
+pub const BORDER_HI: Color32 = Color32::from_rgb(52, 63, 78);
+pub const TEXT: Color32 = Color32::from_rgb(230, 236, 244);
+pub const TEXT_SEC: Color32 = Color32::from_rgb(172, 184, 200);
 pub const MUTED: Color32 = Color32::from_rgb(140, 152, 168);
-pub const ACCENT: Color32 = Color32::from_rgb(86, 148, 255);
-pub const OK: Color32 = Color32::from_rgb(79, 201, 138);
-pub const WARN: Color32 = Color32::from_rgb(240, 190, 80);
-pub const ERR: Color32 = Color32::from_rgb(255, 95, 95);
+pub const ACCENT: Color32 = Color32::from_rgb(91, 156, 255);
+pub const ACCENT_DIM: Color32 = Color32::from_rgb(38, 66, 112);
+pub const ACCENT_BTN: Color32 = Color32::from_rgb(44, 98, 190);
+pub const OK: Color32 = Color32::from_rgb(88, 201, 140);
+pub const WARN: Color32 = Color32::from_rgb(242, 192, 99);
+pub const ERR: Color32 = Color32::from_rgb(255, 107, 107);
 
 pub fn tint(c: Color32, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
@@ -39,33 +44,38 @@ pub fn install_theme(ctx: &Context) {
     v.widgets.hovered.weak_bg_fill = Color32::from_rgb(44, 54, 68);
     v.widgets.active.bg_fill = Color32::from_rgb(52, 66, 86);
     style.visuals = v;
-    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 7.0);
+    style.spacing.interact_size.y = 30.0;
     style
         .text_styles
         .insert(egui::TextStyle::Heading, egui::FontId::proportional(20.0));
     style
         .text_styles
-        .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(13.5));
     style
         .text_styles
-        .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(13.5));
     style
         .text_styles
-        .insert(egui::TextStyle::Small, egui::FontId::proportional(11.0));
+        .insert(egui::TextStyle::Small, egui::FontId::proportional(11.5));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Monospace, egui::FontId::monospace(12.0));
     ctx.set_style(style);
 }
 
-/// Cartao com titulo e conteudo.
+/// Cartao com titulo e conteudo; ocupa sempre a largura disponivel.
 pub fn card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1.0_f32, BORDER))
         .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(12))
+        .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.label(RichText::new(title).strong().size(15.0).color(TEXT));
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             add(ui)
         })
         .inner
@@ -73,37 +83,247 @@ pub fn card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
 
 pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
     egui::Frame::new()
-        .fill(tint(color, 36))
-        .stroke(Stroke::new(1.0_f32, tint(color, 90)))
+        .fill(tint(color, 34))
+        .stroke(Stroke::new(1.0_f32, tint(color, 95)))
         .corner_radius(egui::CornerRadius::same(6))
-        .inner_margin(egui::Margin::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).color(color).size(12.0).strong());
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 14.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.0, color);
+                ui.label(RichText::new(text).color(color).size(12.0).strong());
+            });
         });
 }
 
+/// Ponto/LED circular com cor semantica (assinatura visual de estado do app).
+pub fn led(ui: &mut Ui, color: Color32, diameter: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(diameter, diameter), egui::Sense::hover());
+    ui.painter()
+        .circle_filled(rect.center(), diameter * 0.5, color);
+}
+
 pub fn hint(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).color(MUTED).size(12.0));
+    ui.label(RichText::new(text).color(TEXT_SEC).size(12.0));
 }
 
 pub fn kv(ui: &mut Ui, key: &str, value: &str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(key).color(MUTED).size(12.5));
-        ui.label(RichText::new(value).size(12.5));
+        ui.add(egui::Label::new(RichText::new(value).size(12.5)).wrap());
     });
 }
 
 pub fn mono(ui: &mut Ui, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .monospace()
-            .size(12.0)
-            .color(Color32::from_rgb(170, 185, 200)),
-    );
+    ui.add(
+        egui::Label::new(
+            RichText::new(text)
+                .monospace()
+                .size(12.0)
+                .color(Color32::from_rgb(176, 190, 205)),
+        )
+        .wrap(),
+    )
+    .on_hover_text(text);
+}
+
+pub fn primary_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(
+        RichText::new(text.to_string())
+            .strong()
+            .color(Color32::WHITE),
+    )
+    .fill(ACCENT_BTN)
 }
 
 pub fn danger_button(text: &str) -> egui::Button<'static> {
-    egui::Button::new(RichText::new(text.to_string()).strong()).fill(Color32::from_rgb(120, 40, 44))
+    egui::Button::new(RichText::new(text.to_string()).strong()).fill(Color32::from_rgb(140, 42, 48))
+}
+
+// ------------------------------- Icones ------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Chip,
+    Shield,
+    Bolt,
+    Gamepad,
+    Refresh,
+    Gear,
+}
+
+/// Icones vetoriais simples desenhados com o Painter (sem fontes/emojis/dependencias).
+pub fn paint_icon(p: &egui::Painter, rect: egui::Rect, icon: Icon, color: Color32) {
+    use egui::{pos2, CornerRadius, Pos2, Rect, Shape, Stroke, StrokeKind};
+    let s = |x: f32| rect.left() + x * rect.width();
+    let t = |y: f32| rect.top() + y * rect.height();
+    let pt = |x: f32, y: f32| Pos2::new(s(x), t(y));
+    let st = Stroke::new(1.5_f32, color);
+    match icon {
+        Icon::Chip => {
+            p.rect_stroke(
+                Rect::from_two_pos(pt(0.28, 0.28), pt(0.72, 0.72)),
+                CornerRadius::same(2),
+                st,
+                StrokeKind::Inside,
+            );
+            p.rect_filled(
+                Rect::from_two_pos(pt(0.42, 0.42), pt(0.58, 0.58)),
+                CornerRadius::same(1),
+                color,
+            );
+            for f in [0.38_f32, 0.62] {
+                p.line_segment([pt(0.14, f), pt(0.28, f)], st);
+                p.line_segment([pt(0.72, f), pt(0.86, f)], st);
+                p.line_segment([pt(f, 0.14), pt(f, 0.28)], st);
+                p.line_segment([pt(f, 0.72), pt(f, 0.86)], st);
+            }
+        }
+        Icon::Shield => {
+            let pts = vec![
+                pt(0.5, 0.08),
+                pt(0.86, 0.22),
+                pt(0.84, 0.55),
+                pt(0.5, 0.92),
+                pt(0.16, 0.55),
+                pt(0.14, 0.22),
+            ];
+            p.add(Shape::convex_polygon(pts, tint(color, 36), st));
+            p.line_segment([pt(0.34, 0.5), pt(0.46, 0.63)], Stroke::new(1.8_f32, color));
+            p.line_segment(
+                [pt(0.46, 0.63), pt(0.68, 0.38)],
+                Stroke::new(1.8_f32, color),
+            );
+        }
+        Icon::Bolt => {
+            let pts = vec![
+                pt(0.58, 0.06),
+                pt(0.24, 0.56),
+                pt(0.45, 0.56),
+                pt(0.40, 0.94),
+                pt(0.76, 0.42),
+                pt(0.54, 0.42),
+            ];
+            p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
+        }
+        Icon::Gamepad => {
+            p.rect_stroke(
+                Rect::from_two_pos(pt(0.06, 0.30), pt(0.94, 0.70)),
+                CornerRadius::same(7),
+                st,
+                StrokeKind::Inside,
+            );
+            p.line_segment([pt(0.22, 0.5), pt(0.36, 0.5)], st);
+            p.line_segment([pt(0.29, 0.43), pt(0.29, 0.57)], st);
+            p.circle_filled(pt(0.68, 0.44), 1.6, color);
+            p.circle_filled(pt(0.76, 0.55), 1.6, color);
+        }
+        Icon::Refresh => {
+            p.line_segment([pt(0.34, 0.20), pt(0.34, 0.80)], st);
+            p.add(Shape::convex_polygon(
+                vec![pt(0.34, 0.08), pt(0.46, 0.26), pt(0.22, 0.26)],
+                color,
+                Stroke::NONE,
+            ));
+            p.line_segment([pt(0.66, 0.20), pt(0.66, 0.80)], st);
+            p.add(Shape::convex_polygon(
+                vec![pt(0.66, 0.92), pt(0.78, 0.74), pt(0.54, 0.74)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Icon::Gear => {
+            let c = pt(0.5, 0.5);
+            p.circle_stroke(c, rect.width() * 0.24, st);
+            p.circle_filled(c, rect.width() * 0.07, color);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::TAU / 8.0;
+                let (dx, dy) = (a.sin(), a.cos());
+                p.line_segment(
+                    [
+                        pos2(
+                            c.x + dx * rect.width() * 0.28,
+                            c.y + dy * rect.width() * 0.28,
+                        ),
+                        pos2(
+                            c.x + dx * rect.width() * 0.40,
+                            c.y + dy * rect.width() * 0.40,
+                        ),
+                    ],
+                    st,
+                );
+            }
+        }
+    }
+}
+
+/// Item de navegacao da sidebar: icone + label a esquerda, barra de acento se selecionado e LED se ocupado.
+pub fn nav_item(
+    ui: &mut Ui,
+    icon: Icon,
+    label: &str,
+    selected: bool,
+    busy: bool,
+) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 36.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        if selected {
+            p.rect_filled(rect, egui::CornerRadius::same(8), ACCENT_DIM);
+            let bar = egui::Rect::from_min_size(
+                egui::pos2(rect.left(), rect.top() + 8.0),
+                egui::vec2(3.0, rect.height() - 16.0),
+            );
+            p.rect_filled(bar, egui::CornerRadius::same(2), ACCENT);
+        } else if resp.hovered() {
+            p.rect_filled(rect, egui::CornerRadius::same(8), CARD_HI);
+        }
+        let icon_color = if selected {
+            ACCENT
+        } else if resp.hovered() {
+            TEXT
+        } else {
+            TEXT_SEC
+        };
+        let icon_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 16.0, rect.center().y - 8.0),
+            egui::vec2(16.0, 16.0),
+        );
+        paint_icon(p, icon_rect, icon, icon_color);
+        let text_color = if selected || resp.hovered() {
+            TEXT
+        } else {
+            TEXT_SEC
+        };
+        p.text(
+            egui::pos2(rect.left() + 44.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(14.0),
+            text_color,
+        );
+        if busy {
+            p.circle_filled(
+                egui::pos2(rect.right() - 14.0, rect.center().y),
+                4.0,
+                ACCENT,
+            );
+        }
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect,
+                egui::CornerRadius::same(8),
+                Stroke::new(1.0_f32, ACCENT),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
 }
 
 // ------------------------------- Tarefas -----------------------------------
@@ -327,11 +547,9 @@ pub fn confirm(ctx: &Context, state: &mut Option<ConfirmState>) -> ConfirmAnswer
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 let btn = if s.danger {
-                    egui::Button::new(RichText::new(&s.ok).strong())
-                        .fill(Color32::from_rgb(150, 45, 50))
+                    danger_button(&s.ok)
                 } else {
-                    egui::Button::new(RichText::new(&s.ok).strong())
-                        .fill(Color32::from_rgb(40, 90, 170))
+                    primary_button(&s.ok)
                 };
                 if ui.add(btn).clicked() {
                     answer = ConfirmAnswer::Confirmed;
@@ -339,10 +557,20 @@ pub fn confirm(ctx: &Context, state: &mut Option<ConfirmState>) -> ConfirmAnswer
                 if ui.button("Cancelar").clicked() {
                     answer = ConfirmAnswer::Cancelled;
                 }
+                ui.label(
+                    RichText::new("Ctrl+Enter confirma · Enter/Esc cancela")
+                        .color(MUTED)
+                        .size(11.0),
+                );
             });
         });
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        answer = ConfirmAnswer::Cancelled;
+    if matches!(answer, ConfirmAnswer::Pending) {
+        let (enter, ctrl) = ctx.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.ctrl));
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) || (enter && !ctrl) {
+            answer = ConfirmAnswer::Cancelled;
+        } else if enter && ctrl {
+            answer = ConfirmAnswer::Confirmed;
+        }
     }
     if !matches!(answer, ConfirmAnswer::Pending) {
         *state = None;
@@ -398,13 +626,21 @@ impl Toasts {
                 for t in &self.items {
                     let color = if t.error { ERR } else { OK };
                     egui::Frame::new()
-                        .fill(Color32::from_rgb(24, 29, 37))
+                        .fill(CARD)
                         .stroke(Stroke::new(1.0_f32, color))
                         .corner_radius(egui::CornerRadius::same(8))
                         .inner_margin(egui::Margin::same(10))
                         .show(ui, |ui| {
                             ui.set_max_width(420.0);
-                            ui.label(RichText::new(&t.text).color(color).size(13.0));
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let (dot, _) = ui.allocate_exact_size(
+                                    egui::vec2(8.0, 16.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().circle_filled(dot.center(), 4.0, color);
+                                ui.label(RichText::new(&t.text).color(TEXT).size(13.0));
+                            });
                         });
                     ui.add_space(6.0);
                 }
