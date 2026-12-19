@@ -679,7 +679,12 @@ $last = Get-ComputerRestorePoint -ErrorAction SilentlyContinue | Sort-Object Seq
 if ($null -eq $last) { throw 'nenhum ponto de restauracao encontrado apos a tentativa (limite de 1 ponto a cada 24h ou Protecao do Sistema desativada)' }
 @{ seq = [int]$last.SequenceNumber; desc = [string]$last.Description; created = [string]$last.CreationTime }";
     log(&format!("Criando ponto de restauracao: {desc}"));
-    match proc::run_ps_json(script, Some(&json!({"desc": desc})), 300) {
+    match proc::run_ps_json_with(
+        &proc::winps_exe(),
+        script,
+        Some(&json!({"desc": desc})),
+        300,
+    ) {
         Ok(v) => {
             let seq = v.get("seq").and_then(|x| x.as_i64()).unwrap_or(0);
             let created = v.get("created").and_then(|x| x.as_str()).unwrap_or("");

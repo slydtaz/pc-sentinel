@@ -530,7 +530,24 @@ pub fn run_ps_streaming(
 }
 
 /// Roda script PowerShell cujo resultado e serializado em JSON (ultima linha do stdout).
+/// Roda script PowerShell (executavel padrao `ps_exe`) cujo resultado e serializado em JSON.
 pub fn run_ps_json(
+    script: &str,
+    params: Option<&Value>,
+    timeout_secs: u64,
+) -> Result<Value, String> {
+    run_ps_json_with(ps_exe(), script, params, timeout_secs)
+}
+
+/// Windows PowerShell 5.1 (System32), para cmdlets que o PowerShell 7 nao tem
+/// (ex.: Checkpoint-Computer / Get-ComputerRestorePoint / Enable-ComputerRestore).
+pub fn winps_exe() -> String {
+    system32_exe(r"WindowsPowerShell\v1.0\powershell.exe")
+}
+
+/// Como `run_ps_json`, mas com o executavel PowerShell escolhido pelo chamador.
+pub fn run_ps_json_with(
+    exe: &str,
     script: &str,
     params: Option<&Value>,
     timeout_secs: u64,
@@ -542,7 +559,7 @@ pub fn run_ps_json(
     let payload = script_payload(&wrapped);
     let args = ps_args();
     let r = run_command_stdin(
-        ps_exe(),
+        exe,
         &args,
         Some(&payload),
         None,
