@@ -1181,4 +1181,3 @@ impl Toasts {
         ctx.request_repaint_after(Duration::from_millis(400));
     }
 }
-

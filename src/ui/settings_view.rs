@@ -1072,9 +1072,9 @@ impl SettingsView {
             ui.add_space(6.0);
 
             for meta in &keys {
+                let secret_read = cfg.vt_key_read(&meta.id);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&meta.label).strong().size(13.0));
-                    let secret_read = cfg.vt_key_read(&meta.id);
                     match &secret_read {
                         config::SecretRead::Missing => { ui.label(RichText::new("sem valor").color(WARN).size(12.0)); }
                         config::SecretRead::Readable(secret) => { ui.label(RichText::new(config::mask_secret(secret)).color(MUTED).size(12.0)); }
@@ -1351,4 +1351,3 @@ fn open(path: &std::path::Path, toasts: &mut Toasts) {
         toasts.err(format!("Não foi possível abrir {}: {e}", path.display()));
     }
 }
-

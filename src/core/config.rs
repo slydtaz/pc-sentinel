@@ -681,7 +681,7 @@ mod tests {
         secrets.insert("future_plugin_token".into(), json!("opaque:keep-me"));
         let old = json!({"schema": 1, "vt_keys": [{"id":"k1","label":"Ativa","enabled":true},{"id":"k2","label":"Pausa","enabled":false}], "secrets":secrets, "first_run":false, "tron_profile":"Meu perfil", "sound_enabled":false, "sound_success":"Windows Notify", "update_beta_channel":true, "hydra_games_dirs":["C:/Jogos"], "vt_daily_budget":333});
         std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
-        let mut cfg = Config::load(Some(&path));
+        let cfg = Config::load(Some(&path));
         assert_eq!(cfg.get_i64("schema") as u64, CONFIG_SCHEMA);
         assert_eq!(cfg.vt_key_secret("k1"), "principal-1");
         assert_eq!(cfg.vt_key_secret("k2"), "principal-2");
@@ -974,4 +974,3 @@ mod tests {
         assert!(raw.contains("vt_key_k1"), "o segredo fica em vt_key_<id>");
     }
 }
-

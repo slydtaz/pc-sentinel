@@ -1615,10 +1615,7 @@ pub fn profiles_load() -> Vec<(String, Selection)> {
         .map(|(n, s)| (n.to_string(), s))
         .collect();
     if let Ok(text) = std::fs::read_to_string(profiles_path()) {
-        let extra = serde_json::from_str::<ProfilesFile>(&text)
-            .map(|file| file.profiles)
-            .or_else(|_| serde_json::from_str::<BTreeMap<String, Selection>>(&text).map(|p| p));
-        if let Ok(extra) = extra {
+        if let Some(extra) = profiles_parse(&text) {
             for (k, v) in extra {
                 // Perfis embutidos sao autoritativos: um custom com o mesmo nome e ignorado.
                 if out.iter().any(|(n, _)| *n == k) {
@@ -1677,6 +1674,20 @@ struct ProfilesFile {
 
 fn profiles_schema() -> u32 {
     1
+}
+
+/// Le o formato versionado (`{"schema": 1, "profiles": {...}}`) e o legado
+/// (mapa plano nome -> Selection). O discriminador e o campo numerico
+/// `schema`: no formato legado o usuario podia dar qualquer nome ao perfil.
+fn profiles_parse(text: &str) -> Option<BTreeMap<String, Selection>> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value.get("schema").and_then(|s| s.as_u64()).is_some() {
+        serde_json::from_value::<ProfilesFile>(value)
+            .ok()
+            .map(|file| file.profiles)
+    } else {
+        serde_json::from_value::<BTreeMap<String, Selection>>(value).ok()
+    }
 }
 
 pub fn profile_command_preview(info: &TronInfo, selected: &Selection) -> String {
@@ -2381,6 +2392,23 @@ mod tests {
             ("meu".to_string(), Selection::new()),
         ];
         assert!(profiles_save(&perfis).is_err());
+    }
+
+    #[test]
+    fn profiles_parse_aceita_formato_legado_e_versionado() {
+        let legado = r#"{"meu":{"SKIP_DEBLOAT":true},"profiles":{"SKIP_DEBLOAT":false}}"#;
+        let perfis = profiles_parse(legado).expect("formato legado deve ser lido");
+        assert!(perfis.contains_key("meu"));
+        assert!(perfis.contains_key("profiles"));
+        assert_eq!(perfis["meu"].get("SKIP_DEBLOAT"), Some(&true));
+
+        let versionado = serde_json::to_string(&ProfilesFile {
+            schema: 1,
+            profiles: perfis.clone(),
+        })
+        .unwrap();
+        let relido = profiles_parse(&versionado).expect("formato versionado deve ser lido");
+        assert_eq!(relido, perfis);
     }
 
     #[test]
@@ -3387,4 +3415,3 @@ pub fn pick_live_run(history: &[Value], is_alive: &dyn Fn(u32) -> bool) -> Optio
     }
     None
 }
-

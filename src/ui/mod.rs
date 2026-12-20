@@ -106,7 +106,7 @@ impl App {
         // Deteccao de caminhos (Tron/Hydra/pastas) ja na abertura, em background.
         settings.preload(&cfg);
         uninstaller.preload();
-        let mut app = Self {
+        let app = Self {
             tab: Tab::Tron,
             last_tab: Tab::Tron,
             cfg,
@@ -278,6 +278,7 @@ impl eframe::App for App {
             }
         }
 
+        let n_tasks = self.task_summaries().len();
         egui::TopBottomPanel::top("pcs-top")
             .frame(
                 egui::Frame::new()
@@ -771,4 +772,3 @@ fn short_path(s: &str, max: usize) -> String {
         format!("…{tail}")
     }
 }
-

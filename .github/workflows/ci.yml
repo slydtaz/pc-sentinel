@@ -2,9 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main, beta/testes-v1.2]
+    branches:
+      - main
+      - beta/testes-v1.2
+      - feature/persistencia-vt-v1.3.0-beta.3
   pull_request:
     branches: [main, beta/testes-v1.2, feature/overhaul-revo-v1.3, feature/scanner-fp-v1.3.0-beta.2]
+  workflow_dispatch:
 
 permissions:
   contents: read

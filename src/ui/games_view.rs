@@ -3265,4 +3265,3 @@ fn scan_confirm_body(title: &str, root: &std::path::Path, opts: &GameScanOptions
     }
     b
 }
-

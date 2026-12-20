@@ -1820,4 +1820,3 @@ mod tests {
         assert!(corto.ends_with('…'));
     }
 }
-

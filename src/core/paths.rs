@@ -279,12 +279,11 @@ pub fn ensure_dirs() {
         .map(|v| !v.trim().is_empty())
         .unwrap_or(false);
     if !override_set {
-        let root = app_root();
-        let mut legacy = vec![root];
-        let dev = manifest_dir();
-        if !legacy.contains(&dev) {
-            legacy.push(dev);
-        }
+        // `app_root()` ja aponta para a raiz do projeto em builds de
+        // desenvolvimento (target/debug|release) e para a pasta do executavel
+        // em producao. Nao migrar `CARGO_MANIFEST_DIR` em producao: isso
+        // copiaria dados da maquina que compilou o binario para o usuario.
+        let legacy = vec![app_root()];
         let result = migrate_legacy_data_to(&data_dir(), &legacy);
         let status = match result {
             Ok(n) if n == 0 => {
@@ -425,4 +424,3 @@ pub fn windows_build() -> u32 {
         }
     })
 }
-
