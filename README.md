@@ -566,3 +566,11 @@ Questões de segurança: [SECURITY.md](SECURITY.md). Código de conduta:
 ## Licença
 
 [MIT](LICENSE) © 2026 slydtaz.
+
+## Preview do design, wiki para agentes e prompt mestre
+
+- **Preview simulado do design (v1.1.0-beta):** `docs/design-preview/index.html` — abre em qualquer navegador, sem servidor; simulação visual não funcional do app atual.
+- **Wiki para agentes:** `docs/agents-wiki/README.md` — arquitetura, design system, regras de segurança, integrações, build/testes/release, estado/relatórios e backlog de ideias. Copilot/agentes também leem `AGENTS.md` e `.github/copilot-instructions.md`.
+- **Prompt mestre (ChatGPT):** `docs/prompts/PROMPT-MESTRE-ChatGPT.md` — missão ampla com pesquisa de plugins, duas branches (ideias cruas + implementação) e PRs.
+- **Release beta atual:** `v1.1.0-beta.1` (assets `pc-sentinel.exe` + `SHA256SUMS.txt`).
+- Frase padrão para agentes: “leia a wiki para agentes e faça PRs com as alterações que eu estou para pedir”.

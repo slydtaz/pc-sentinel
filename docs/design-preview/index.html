@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PC Sentinel — Preview simulado do design (v1.1.0-beta)</title>
+<style>
+:root{--bg:#0b1118;--panel:#101821;--card:#131d28;--card2:#152231;--line:#243446;--accent:#2f6fed;--text:#e6edf5;--sec:#9fb1c4;--muted:#7f93a8;--ok:#36c784;--warn:#e7b85c;--err:#e35d6a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+.note{background:#2a2110;color:#f0d9a6;border-bottom:1px solid #4d3b17;padding:6px 14px;font-size:12px;text-align:center}
+.top{display:flex;align-items:center;gap:10px;padding:10px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+.logo{width:26px;height:26px;border-radius:8px;background:radial-gradient(circle at 35% 30%,#6ea8ff,#1f4fd0 60%,#0d2366);box-shadow:0 0 0 1px #3d6fd8 inset}
+.brand{font-size:20px;font-weight:700}.ver{font-size:12px;color:var(--muted)}.tag{font-size:12px;color:var(--sec)}
+.spacer{flex:1}.btn{background:var(--card2);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:6px 12px;font-size:13px;cursor:pointer}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}.btn.danger{background:#6d2630;border-color:#8f3240;color:#ffd9dd;font-weight:600}.btn.small{padding:3px 9px;font-size:12px}
+.badge{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:600;border:1px solid}
+.b-ok{color:#9df1c8;background:#113727;border-color:#1c6a4a}.b-warn{color:#f6d9a0;background:#3d2f15;border-color:#6b5324}.b-err{color:#ffb7be;background:#431a20;border-color:#7c2a35}.b-mut{color:#c0cedd;background:#1d2a38;border-color:#34495e}.b-acc{color:#b9d1ff;background:#142b55;border-color:#2f5fbf}
+.layout{display:flex;min-height:calc(100vh - 102px)}.nav{width:204px;flex:0 0 204px;background:var(--panel);border-right:1px solid var(--line);padding:12px}
+.nav h6{margin:0 0 8px;color:var(--muted);font-size:11px;letter-spacing:.08em}.nav button{display:flex;width:100%;align-items:center;gap:8px;background:none;border:0;color:var(--sec);padding:9px 12px;border-radius:8px;font-size:14px;cursor:pointer;text-align:left;margin-bottom:4px}
+.nav button:hover{background:#162231;color:var(--text)}.nav button.on{background:#1b3b78;color:#fff;font-weight:600}.nav .dot{width:6px;height:6px;border-radius:50%;background:#3d8bff;margin-left:auto}
+.main{flex:1;min-width:0;padding:14px 18px}.protect{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 18px;background:var(--panel);border-bottom:1px solid var(--line);font-size:12px}
+h2{margin:2px 0 4px;font-size:20px}h3{margin:0 0 8px;font-size:15px}.sub{color:var(--sec);font-size:12.5px;margin:0 0 12px}.muted{color:var(--muted);font-size:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;margin-bottom:10px;position:relative;overflow:hidden}
+.card:before{content:"";position:absolute;left:0;top:14px;bottom:14px;width:3px;border-radius:3px;background:var(--accent);opacity:.85}
+.card h3{display:flex;align-items:center;gap:8px;padding-bottom:8px;border-bottom:1px solid #1c2b3c}.card h3:before{content:"";width:3px;height:16px;background:var(--accent);border-radius:2px;margin-left:-14px;margin-right:3px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid #1a2938}.row:last-child{border-bottom:0}.row .t{font-weight:600}.row .d{font-size:11.5px;color:var(--muted)}
+.sw{width:40px;height:22px;border-radius:999px;background:#283647;position:relative;flex:0 0 40px}.sw:after{content:"";position:absolute;width:16px;height:16px;border-radius:50%;background:#dbe7f3;top:3px;left:3px}.sw.on{background:var(--accent)}.sw.on:after{left:21px}
+.listbox{border:1px solid var(--line);background:#0e1721;border-radius:8px;margin-top:8px;overflow:hidden}.lhead{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;background:#132030;border-bottom:1px solid var(--line);font-weight:600;font-size:12.5px}
+.lrow{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid #172535;font-size:13px}.lrow:last-child{border-bottom:0}.lrow .grow{flex:1}.caret{color:var(--muted);font-size:11px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}.kv{font-size:12px;color:var(--sec)}.kv b{color:var(--text)}
+.taskpop{position:fixed;right:18px;bottom:44px;width:330px;background:#18222d;border:1px solid #35506d;border-radius:10px;box-shadow:0 10px 30px #0009;padding:10px;display:none;z-index:5}
+.taskpop h4{margin:0 0 6px;font-size:13px;text-align:center}.task{border:1px solid var(--line);background:#111b26;border-radius:8px;padding:8px;margin-top:6px}.task .bar{height:8px;background:#223449;border-radius:4px;overflow:hidden;margin-top:6px}.task .bar i{display:block;height:100%;width:62%;background:linear-gradient(90deg,#2f6fed,#58a0ff)}
+.foot{display:flex;justify-content:space-between;padding:5px 16px;border-top:1px solid var(--line);background:var(--panel);color:var(--muted);font-size:11.5px}.tabpane{display:none}.tabpane.on{display:block}
+code{background:#0c141d;border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:12px}
+.tip{position:relative;cursor:help;border-bottom:1px dotted #5c7691}
+</style>
+</head>
+<body>
+<div class="note">PREVIEW SIMULADO DO DESIGN (não funcional) — v1.1.0-beta · cores, cartões, listas, switches e textos baseados no app real. Para o app de verdade: <code>pc-sentinel.exe</code>.</div>
+<header class="top"><div class="logo"></div><span class="brand">PC Sentinel</span><span class="ver">v1.1.0</span><span class="tag">· cockpit local pt-BR</span><div class="spacer"></div><button class="btn primary" onclick="toggleTasks(true)">Tarefas (1)</button><span class="badge b-ok">● Administrador</span></header>
+<div class="protect"><strong style="color:var(--muted)">Proteção:</strong><span class="badge b-warn">● Defender: assinaturas há 6 dias</span><span class="badge b-mut">● Tron: parado</span><span class="badge b-err">● Jogos: Ameaça — exemplo</span><span class="badge b-warn">● Atualizações: 6 disponíveis</span><span class="badge b-mut">● Sistema: não verificado</span></div>
+<div class="layout">
+<nav class="nav"><h6>NAVEGAÇÃO</h6>
+<button class="on" data-tab="tron" onclick="showTab(this)">⚙ Tron</button>
+<button data-tab="win" onclick="showTab(this)">🛡 Windows <span class="dot"></span></button>
+<button data-tab="booster" onclick="showTab(this)">⚡ Booster</button>
+<button data-tab="games" onclick="showTab(this)">🎮 Jogos</button>
+<button data-tab="upd" onclick="showTab(this)">⇅ Atualizações</button>
+<button data-tab="cfg" onclick="showTab(this)">⚙ Configurações</button>
+</nav>
+<main class="main">
+<section class="tabpane on" id="tab-tron">
+<h2>TronScript</h2><p class="sub">Detecção local, plano e execução — o app também pode baixar/atualizar o Tron oficial (SHA-256 + 7-Zip).</p>
+<div class="card"><h3>Status da instalação</h3><span class="badge b-ok">● TronScript detectado</span> <span class="badge b-mut">versão 12.0.8</span><p class="kv">Pacote: <b>2025-01-09</b> · Script: <b>1.2.3</b><br>Pasta: <b>C:\…\tron</b> · Log: <b>C:\logs\tron\tron.log</b></p><span class="badge b-warn">versão nova disponível: v13.0.0</span> <button class="btn small">Baixar e atualizar Tron v13.0.0</button></div>
+<div class="card"><h3>Pré-voo</h3><div class="grid"><span class="badge b-ok">Disco livre: 42 GB</span><span class="badge b-mut">Bateria: na tomada</span><span class="badge b-warn">Ponto de restauração: verificar</span><span class="badge b-mut">Tron: parado</span></div><p class="muted" style="margin-top:8px">Coleta em segundo plano; a janela não trava.</p></div>
+<div class="card"><h3>Opções do Tron</h3><p class="sub">Interruptor ligado = o switch entra na linha de comando. Passe o mouse para ver o que faz, o que você perde e o texto original.</p>
+<div class="row"><div><div class="t">Execução automática <span class="muted">[-a]</span></div><div class="d tip" title="Roda o Tron sem tela de boas-vindas/perguntas; implica aceitar a EULA. Ligado: automático. Desligado: normal. O que você perde ao desligar: só precisa confirmar na tela.">Execução automática · padrão: desligado</div></div><div class="sw on"></div></div>
+<div class="row"><div><div class="t">Reinício automático (15 s) <span class="muted">[-r]</span></div><div class="d tip" title="Reinicia o PC ao final (15 s). Desligado = sem reinício. O que você perde ao desligar: o reinício automático, nada mais.">Reinício automático · padrão: desligado</div></div><div class="sw off"></div></div>
+<div class="row"><div><div class="t">Pular debloat <span class="muted" style="color:var(--warn)">[-sdb]</span></div><div class="d tip" title="Pula a remoção de bloatware OEM; implica preservar apps Metro. O que você perde ao pular: a remoção dos apps de fábrica.">Pular debloat · padrão: desligado</div></div><div class="sw"></div></div>
+</div>
+<div class="card"><h3>Ações</h3><button class="btn primary" disabled>Iniciar Tron</button> <button class="btn" disabled>Simulação (-d)</button> <button class="btn">Abrir pasta do Tron</button><p class="muted" style="margin-top:8px">Requer administrador — eleve pelo topo.</p></div>
+</section>
+<section class="tabpane" id="tab-win">
+<h2>Ferramentas do Windows</h2><p class="sub">Ações reais pedem confirmação e executam comandos nativos; nada roda em segundo plano sem você pedir.</p>
+<div class="card"><h3>Limpeza de temporários</h3><button class="btn">Analisar temporários</button> <button class="btn danger">Limpar selecionados</button><p class="sub">Total encontrado: <b>94,2 MB</b></p>
+<span class="badge b-ok">● Liberados: 3,62 GB</span> <span class="badge b-mut">Arquivos apagados: 16603</span> <span class="badge b-mut">Em uso/protegidos (normal): 17</span><p class="muted">Arquivos abertos por outros programas ou protegidos pelo sistema não foram apagados — isso é normal. Falhas reais só aparecem se realmente houver.</p></div>
+<div class="card"><h3>Microsoft Defender</h3><span class="badge b-warn">● Assinaturas: 6 dias (recomendado até 3)</span> <button class="btn">Atualizar assinaturas</button> <button class="btn">Scan rápido</button> <button class="btn">Scan completo</button><p class="sub">Ameaças ativas: nenhuma · Ações de admin ficam desabilitadas sem elevação, com explicação.</p></div>
+<div class="card"><h3>Discos físicos (SMART) e eventos críticos</h3><p class="kv">SSD NVMe — <span class="badge b-ok">OK</span> 34 °C · 2% desgaste<br>Eventos críticos recentes (14 dias): <span class="badge b-ok">0</span></p></div>
+</section>
+<section class="tabpane" id="tab-booster">
+<h2>Booster reversível</h2><p class="sub">Tweaks gravam recibo em data/backups. Desligar restaura o estado anterior; sem recibo fica bloqueado com aviso.</p>
+<div class="card"><h3>Serviços</h3>
+<div class="row"><div><div class="t">Desligar Windows Search</div><div class="d tip" title="Windows Search (WSearch) indexa arquivos/e-mails para busca rápida no Explorador, Iniciar e Outlook. O que você perde ao desligar: busca lenta e sem arquivos recentes; Outlook sem busca rápida; libera disco/CPU. Recomendação: só desligue se não usa a busca do Windows.">Windows Search · desligado? perde busca rápida</div></div><div class="sw"></div></div>
+<div class="row"><div><div class="t">Desligar SysMain (Superfetch)</div><div class="d tip" title="SysMain pré-carrega programas e mantém cache na memória. O que você perde ao desligar: aberturas a frio mais lentas em HDD; em SSD o ganho é discutível. Recomendação: pode desligar em SSD/pouca RAM.">SysMain · desligado? perde pré-carga</div></div><div class="sw"></div></div>
+<div class="row"><div><div class="t">Desligar DiagTrack (telemetria)</div><div class="d tip" title="DiagTrack envia dados de diagnóstico à Microsoft e alimenta recursos de experiência. O que você perde ao desligar: telemetria básica e alguns insights; jogos/rede/updates continuam normais. Recomendação: seguro desligar.">DiagTrack · telemetria</div></div><div class="sw on"></div></div>
+</div>
+<div class="card"><h3>Programas de inicialização</h3><div class="listbox"><div class="lhead"><span>Itens de inicialização</span><span class="muted">HKCU/HKLM · reversível</span></div><div class="lrow"><span class="grow">OneDrive</span><span class="badge b-mut">Usuário</span><div class="sw on"></div></div><div class="lrow"><span class="grow">Steam</span><span class="badge b-mut">Usuário</span><div class="sw off"></div></div></div></div>
+</section>
+<section class="tabpane" id="tab-games">
+<h2>Verificação de jogos</h2><p class="sub">Inventário, Authenticode, heurísticas, VirusTotal, dependências e Defender em paralelo; vários scans ao mesmo tempo (até 4).</p>
+<div class="card"><h3>Opções do scan</h3>
+<div class="row"><div><div class="t">Verificar arquivos no VirusTotal (Sim/Não)</div><div class="d tip" title="SIM: consulta os hashes SHA-256 (precisa de chave e cota). NÃO: ignora VT sem rede/cota; você perde a reputação na nuvem e detecções que o Defender local não conhece.">Sim = consulta hashes; Não = pula</div></div><div class="sw on"></div></div>
+<div class="row"><div><div class="t">Microsoft Defender (MpCmdRun)</div><div class="d tip" title="Roda MpCmdRun -Scan -ScanType 3 na pasta. Se desligar: perde a varredura local do Defender.">Somente detectar (-DisableRemediation)</div></div><div class="sw on"></div></div>
+</div>
+<div class="card"><h3>Biblioteca e restos</h3>
+<div class="listbox"><div class="lhead"><span>Jogos instalados (3)</span><span class="muted">clique na linha para expandir</span></div>
+<div class="lrow"><span class="caret">▸</span><span class="grow"><b>Plague Inc: Evolved</b></span><span class="badge b-ok">instalado</span><span class="badge b-mut">1,51 GB</span></div>
+<div class="lrow"><span class="caret">▸</span><span class="grow"><b>ULTRAKILL</b></span><span class="badge b-ok">instalado</span><span class="badge b-mut">3,66 GB</span></div>
+</div>
+<div class="listbox"><div class="lhead"><span>▸ Jogos da biblioteca não instalados (20)</span><span class="muted">recolhido · clique para expandir</span></div></div>
+</div>
+<div class="card"><h3>Resultados das verificações</h3><button class="btn small primary">Plague Inc: Evolved · Limpo</button> <button class="btn small">ULTRAKILL · Suspeito</button><p class="sub" style="margin-top:8px">Cada verificação vira uma página; ao iniciar um novo scan o resultado anterior é limpo. Detecção isolada no VT (1–2 engines) = baixo risco/provável falso positivo, não “Ameaça”.</p></div>
+</section>
+<section class="tabpane" id="tab-upd">
+<h2>Atualizações</h2><p class="sub">Verifica Tron, Hydra, Defender, Windows, VirusTotal, Rust, PowerShell e o PC Sentinel.</p>
+<div class="card"><h3>Atualizar componentes</h3><button class="btn primary">Baixar e atualizar Tron v13.0.0</button> <button class="btn">Atualizar assinaturas do Defender</button><p class="sub">Hydra/Hydra Neo NÃO são baixados/atualizados pelo app — atualize pelo próprio launcher. PowerShell/Rust/Windows: informativos/links.</p></div>
+<div class="card"><h3>Ferramentas e integrações</h3><div class="listbox"><div class="lrow"><span class="grow"><b>TronScript</b></span><span>12.0.8 → v13.0.0</span><span class="badge b-acc">Atualização disponível</span></div><div class="lrow"><span class="grow"><b>Hydra Neo (nativo)</b></span><span>5.0.2 → v5.0.3</span><span class="badge b-acc">Atualização disponível</span></div><div class="lrow"><span class="grow"><b>Hydra Launcher (Electron)</b></span><span>4.4.3</span><span class="badge b-ok">Em dia</span></div></div></div>
+</section>
+<section class="tabpane" id="tab-cfg">
+<h2>Configurações</h2><p class="sub">Tudo fica nesta máquina. Segredos protegidos com DPAPI; nada é enviado sem ação explícita.</p>
+<div class="card"><h3>TronScript — caminho</h3><div class="row"><div><div class="t">Detecção automática</div><div class="d">Procura o TronScript nas pastas padrão</div></div><div class="sw on"></div></div><span class="badge b-ok">● detectado</span><p class="kv">Detectado automaticamente: <b>C:\…\tron</b> (v12.0.8)</p><p class="muted">Para informar um caminho manual, desligue a detecção automática; aí o campo e “Alterar…” são habilitados.</p></div>
+<div class="card"><h3>Sons</h3><div class="row"><div><div class="t">Tocar som ao concluir ações</div><div class="d">Aviso sonoro no fim de tarefas e ações</div></div><div class="sw on"></div></div><p class="kv">Sucesso: <b>Asterisk</b> · Erro: <b>Exclamation</b> · WAV: <b>(opcional)</b> <button class="btn small">Escolher arquivo…</button> <button class="btn small">Testar</button></p></div>
+<div class="card"><h3>Atualizações do app</h3><div class="row"><div><div class="t">Incluir versões beta (pré-lançamentos)</div><div class="d">Canal de atualização do próprio PC Sentinel</div></div><div class="sw"></div></div></div>
+</section>
+</main></div>
+<div class="taskpop" id="taskpop"><h4>Tarefas</h4><div style="display:flex;gap:6px;justify-content:center"><button class="btn small">Minimizar</button><label class="muted"><input type="checkbox"> manter na tela</label><button class="btn small" onclick="toggleTasks(false)">Fechar</button></div><div class="task"><div style="display:flex;justify-content:space-between"><b>Verificando jogo…</b><span class="muted">12s · Jogos</span></div><div class="bar"><i></i></div><div class="muted" style="margin-top:4px">Em paralelo: Assinaturas 50/220 · Heurísticas · VirusTotal · Defender</div></div></div>
+<footer class="foot"><span>Ações destrutivas pedem confirmação.</span><span>● tarefa em andamento…</span></footer>
+<script>
+function showTab(btn){document.querySelectorAll('.nav button').forEach(b=>b.classList.remove('on'));btn.classList.add('on');document.querySelectorAll('.tabpane').forEach(p=>p.classList.remove('on'));document.getElementById('tab-'+btn.dataset.tab).classList.add('on');}
+function toggleTasks(open){document.getElementById('taskpop').style.display=open?'block':'none';}
+</script>
+</body>
+</html>

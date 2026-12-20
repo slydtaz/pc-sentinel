@@ -113,3 +113,7 @@ cargo build --release
 
 Agradecemos quem reportar de forma Responsible Disclosure. O nome do relator aparece nos
 agradecimentos do release, se você quiser.
+
+## Wiki para agentes e regras de segurança
+
+As invariantes de segurança detalhadas (confirmações, recibos, Hydra/LevelDB, DPAPI/VirusTotal, Tron official download, auto-update, rede/privacidade) estão em `docs/agents-wiki/03-seguranca-regras.md`. Agentes devem ler também `AGENTS.md` e `docs/agents-wiki/README.md`.
