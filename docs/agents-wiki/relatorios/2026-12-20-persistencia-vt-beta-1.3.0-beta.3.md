@@ -1,6 +1,6 @@
 # Persistência de dados e VirusTotal — beta 1.3.0-beta.3
 
-Estado: implementação local em revisão; CI/PR ainda pendentes.
+Estado: PR draft #5 aberto; ainda sem execução de GitHub Actions registrada.
 
 ## Mudanças
 
@@ -22,6 +22,8 @@ Estado: implementação local em revisão; CI/PR ainda pendentes.
 ## Evidência e limites
 
 - `cargo fmt --all -- --check` e `git diff --check`: passaram localmente.
+- PR: https://github.com/slydtaz/pc-sentinel/pull/5 (draft), baseado em `feature/scanner-fp-v1.3.0-beta.2`.
+- No momento da atualização deste relatório, o GitHub não retornou workflow runs para o commit do PR.
 - `cargo test --lib` MSVC não iniciou porque falta `link.exe`; a tentativa GNU parou no build da dependência `ring` porque falta `gcc.exe`. Nenhum teste de Rust chegou a executar neste ambiente. Check, Clippy e release build aguardam CI Windows.
 - A auditoria visual mencionada no prompt não está presente na pasta `work/ui-audit/screenshots/` deste clone. Não foram refeitas capturas nem tocado no app instalado/dados reais.
 - O backup implementado cobre `config.json`; não exporta histórico, recibos, relatórios nem outros arquivos do diretório de dados.
