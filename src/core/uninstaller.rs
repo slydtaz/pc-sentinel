@@ -163,4 +163,18 @@ mod tests {
         assert_eq!(apps[0].estimated_bytes, None);
         assert!(parse_registry_fixtures("{}").is_err());
     }
+
+    #[test]
+    fn preserva_itens_da_mesma_chave_em_visoes_de_registro_diferentes() {
+        let apps = parse_registry_fixtures(
+            r#"[
+              {"id":"HKLM:32:Vendor.App","display_name":"App 32 bits","scope":"maquina"},
+              {"id":"HKLM:64:Vendor.App","display_name":"App 64 bits","scope":"maquina"}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].id, "HKLM:32:Vendor.App");
+        assert_eq!(apps[1].id, "HKLM:64:Vendor.App");
+    }
 }
