@@ -117,12 +117,12 @@ impl BoosterView {
     }
 
     pub fn busy(&self) -> bool {
-        self.task.is_some()
+        self.task.as_ref().map(|s| s.running()).unwrap_or(false)
     }
 
     /// Tarefas desta view para o pop-up global (resumo barato, sem I/O).
     pub fn task_summaries(&self) -> Vec<widgets::TaskSummary> {
-        let Some(slot) = &self.task else {
+        let Some(slot) = self.task.as_ref().filter(|s| s.running()) else {
             return Vec::new();
         };
         vec![widgets::TaskSummary {

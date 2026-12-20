@@ -197,18 +197,19 @@ impl GamesView {
 
     /// Ha alguma tarefa (principal ou scan) em andamento?
     pub fn busy(&self) -> bool {
-        self.task.is_some() || !self.scans.is_empty()
+        self.task.as_ref().map(|s| s.running()).unwrap_or(false)
+            || self.scans.iter().any(|s| s.slot.running())
     }
 
     /// A tarefa principal (carga/cleanup/rede) esta rodando?
     fn main_busy(&self) -> bool {
-        self.task.is_some()
+        self.task.as_ref().map(|s| s.running()).unwrap_or(false)
     }
 
     /// Scans de jogos em andamento (para o pop-up global de tarefas).
     pub fn task_summaries(&self) -> Vec<widgets::TaskSummary> {
         let mut out: Vec<widgets::TaskSummary> = Vec::new();
-        if let Some(slot) = &self.task {
+        if let Some(slot) = self.task.as_ref().filter(|s| s.running()) {
             out.push(widgets::TaskSummary {
                 id: "games-main".into(),
                 view: "Jogos",
@@ -218,7 +219,7 @@ impl GamesView {
                 cancellable: true,
             });
         }
-        for s in &self.scans {
+        for s in self.scans.iter().filter(|s| s.slot.running()) {
             out.push(widgets::TaskSummary {
                 id: format!("game-scan-{}", s.id),
                 view: "Jogos",

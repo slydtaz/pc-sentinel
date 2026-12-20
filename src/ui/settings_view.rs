@@ -124,13 +124,15 @@ impl SettingsView {
     }
 
     pub fn busy(&self) -> bool {
-        self.key_task.is_some() || self.detect_task.is_some() || self.picker_busy.is_some()
+        self.key_task.as_ref().map(|s| s.running()).unwrap_or(false)
+            || self.detect_task.as_ref().map(|s| s.running()).unwrap_or(false)
+            || self.picker_task.as_ref().map(|s| s.running()).unwrap_or(false)
     }
 
     /// Tarefas desta view para o pop-up global.
     pub fn task_summaries(&self) -> Vec<widgets::TaskSummary> {
         let mut out: Vec<widgets::TaskSummary> = Vec::new();
-        if let Some(slot) = &self.key_task {
+        if let Some(slot) = self.key_task.as_ref().filter(|s| s.running()) {
             out.push(widgets::TaskSummary {
                 id: "settings-keys".into(),
                 view: "Configurações",
@@ -140,7 +142,7 @@ impl SettingsView {
                 cancellable: false,
             });
         }
-        if let Some(slot) = &self.detect_task {
+        if let Some(slot) = self.detect_task.as_ref().filter(|s| s.running()) {
             out.push(widgets::TaskSummary {
                 id: "settings-detect".into(),
                 view: "Configurações",

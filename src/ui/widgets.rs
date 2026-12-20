@@ -805,6 +805,12 @@ impl<T: Send + 'static> TaskSlot<T> {
         self.ctx.cancel();
     }
 
+    /// A thread da tarefa ainda esta rodando? (false = terminou mas a view ainda
+    /// nao chamou `poll`; nao deve contar como tarefa ativa no pop-up/nav).
+    pub fn running(&self) -> bool {
+        !self.ctx.is_done()
+    }
+
     pub fn drain_logs(&self) -> Vec<String> {
         self.ctx.drain_logs()
     }

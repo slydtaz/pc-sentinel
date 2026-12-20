@@ -18,6 +18,20 @@ const ADMIN_HINT: &str = "Requer administrador — use 'Elevar agora' no topo da
 /// Linha curta mostrada nos cartões que têm ações travadas sem elevação.
 const ADMIN_NOTE: &str = "Algumas ações exigem administrador — use 'Elevar agora'.";
 
+/// Falha "esperada" ao limpar temporários: arquivo em uso por outro programa ou
+/// protegido pelo sistema (acesso negado). Não é defeito do app nem do Windows.
+fn clean_failure_benign(detail: &str) -> bool {
+    let l = detail.to_lowercase();
+    l.contains("acesso negado")
+        || l.contains("access is denied")
+        || l.contains("sendo usado")
+        || l.contains("being used")
+        || l.contains("os error 5")
+        || l.contains("os error 32")
+        || l.contains("(5)")
+        || l.contains("(32)")
+}
+
 /// Resultado tipado das tarefas de fundo desta view.
 enum WinTask {
     Temp(Vec<TempScan>),
@@ -154,12 +168,12 @@ impl WindowsView {
     }
 
     pub fn busy(&self) -> bool {
-        self.task.is_some()
+        self.task.as_ref().map(|s| s.running()).unwrap_or(false)
     }
 
     /// Tarefas desta view para o pop-up global (resumo barato, sem I/O).
     pub fn task_summaries(&self) -> Vec<widgets::TaskSummary> {
-        let Some(slot) = &self.task else {
+        let Some(slot) = self.task.as_ref().filter(|s| s.running()) else {
             return Vec::new();
         };
         vec![widgets::TaskSummary {
@@ -409,14 +423,26 @@ impl WindowsView {
 
                 if let Some(res) = &self.last_clean {
                     ui.add_space(6.0);
+                    let benign = res.details.iter().filter(|d| clean_failure_benign(d)).count();
+                    let real: Vec<&String> = res
+                        .details
+                        .iter()
+                        .filter(|d| !clean_failure_benign(d))
+                        .collect();
                     ui.horizontal(|ui| {
                         widgets::badge(ui, &format!("Liberados: {}", fmt_bytes(res.freed_bytes)), OK);
                         widgets::badge(ui, &format!("Arquivos apagados: {}", res.deleted), MUTED);
-                        if res.failed > 0 {
-                            widgets::badge(ui, &format!("Falhas: {}", res.failed), WARN);
+                        if benign > 0 {
+                            widgets::badge(ui, &format!("Em uso/protegidos (normal): {benign}"), MUTED);
+                        }
+                        if !real.is_empty() {
+                            widgets::badge(ui, &format!("Falhas reais: {}", real.len()), WARN);
                         }
                     });
-                    for d in res.details.iter().take(10) {
+                    if benign > 0 {
+                        widgets::hint(ui, "Arquivos abertos por outros programas ou protegidos pelo sistema não foram apagados — isso é normal. Feche programas abertos e tente de novo se quiser.");
+                    }
+                    for d in real.iter().take(6) {
                         widgets::hint(ui, &format!("falhou: {d}"));
                     }
                 }
@@ -1089,11 +1115,14 @@ impl WindowsView {
                 self.task = Some(TaskSlot::spawn("Limpando temporários", move |ctx, _p| {
                     ctx.log(format!("Apagando {} categoria(s)...", ids2.len()));
                     let r = windows_tools::clean_temp(&ids2, false);
+                    let benign = r.details.iter().filter(|d| clean_failure_benign(d)).count() as u64;
+                    let reais = r.failed.saturating_sub(benign);
                     ctx.log(format!(
-                        "Liberados: {} | apagados: {} | falhas: {}",
+                        "Liberados: {} | apagados: {} | em uso/protegidos: {} | falhas reais: {}",
                         fmt_bytes(r.freed_bytes),
                         r.deleted,
-                        r.failed
+                        benign,
+                        reais
                     ));
                     Ok(WinTask::Clean(r))
                 }));
@@ -1212,17 +1241,26 @@ impl WindowsView {
             Ok(WinTask::Clean(r)) => {
                 let freed = fmt_bytes(r.freed_bytes);
                 let deleted = r.deleted;
-                let failed = r.failed;
+                let benign = r.details.iter().filter(|d| clean_failure_benign(d)).count() as u64;
+                let real_failed = r.failed.saturating_sub(benign);
                 for d in &r.details {
-                    self.logs.push(format!("falhou: {d}"));
+                    if !clean_failure_benign(d) {
+                        self.logs.push(format!("falhou: {d}"));
+                    }
                 }
                 self.last_clean = Some(r);
-                if failed == 0 {
-                    toasts.ok(format!(
-                        "Limpeza concluída: {freed} liberados, {deleted} arquivo(s) apagado(s)"
-                    ));
+                if real_failed == 0 {
+                    if benign > 0 {
+                        toasts.ok(format!(
+                            "Limpeza concluída: {freed} liberados, {deleted} apagados ({benign} em uso/protegidos ignorados)"
+                        ));
+                    } else {
+                        toasts.ok(format!(
+                            "Limpeza concluída: {freed} liberados, {deleted} arquivo(s) apagado(s)"
+                        ));
+                    }
                 } else {
-                    toasts.err(format!("Limpeza concluída com falhas: {freed} liberados, {deleted} apagado(s), {failed} falha(s)"));
+                    toasts.err(format!("Limpeza concluída com {real_failed} falha(s) real(is): {freed} liberados, {deleted} apagado(s)"));
                 }
                 self.pending_refresh = Some(Refresh::Temp);
             }

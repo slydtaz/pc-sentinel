@@ -131,7 +131,9 @@ impl UpdatesView {
     }
 
     pub fn busy(&self) -> bool {
-        self.task.is_some() || self.update_task.is_some() || self.comp_task.is_some()
+        self.task.as_ref().map(|s| s.running()).unwrap_or(false)
+            || self.update_task.as_ref().map(|s| s.running()).unwrap_or(false)
+            || self.comp_task.as_ref().map(|s| s.running()).unwrap_or(false)
     }
 
     /// Inicia a atualizacao de um componente seguro (em background).
@@ -166,7 +168,7 @@ impl UpdatesView {
     /// Tarefas desta view para o pop-up global.
     pub fn task_summaries(&self) -> Vec<widgets::TaskSummary> {
         let mut out: Vec<widgets::TaskSummary> = Vec::new();
-        if let Some(slot) = &self.task {
+        if let Some(slot) = self.task.as_ref().filter(|s| s.running()) {
             out.push(widgets::TaskSummary {
                 id: "updates-main".into(),
                 view: "Atualizações",
@@ -176,7 +178,7 @@ impl UpdatesView {
                 cancellable: false,
             });
         }
-        if let Some(slot) = &self.update_task {
+        if let Some(slot) = self.update_task.as_ref().filter(|s| s.running()) {
             out.push(widgets::TaskSummary {
                 id: "updates-self".into(),
                 view: "Atualizações",
@@ -186,7 +188,7 @@ impl UpdatesView {
                 cancellable: false,
             });
         }
-        if let Some(slot) = &self.comp_task {
+        if let Some(slot) = self.comp_task.as_ref().filter(|s| s.running()) {
             out.push(widgets::TaskSummary {
                 id: "updates-comp".into(),
                 view: "Atualizações",
