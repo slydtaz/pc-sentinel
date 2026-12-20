@@ -801,18 +801,18 @@ impl SettingsView {
                         Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
                     }
                 }
-                let mut auto_update = cfg.get_bool("auto_update_app");
+                let mut auto_update = cfg.get_bool("auto_update_app")
+                    && cfg.get_bool("auto_update_app_confirmed");
                 let r_upd = widgets::switch_row(
                     ui,
                     "Baixar e instalar atualizações automaticamente",
                     "Auto-atualização do PC Sentinel (baixa, confere SHA-256 e reinicia)",
                     &mut auto_update,
-                    "Ligado: quando houver versão mais nova no canal escolhido, o app baixa do \
-                     repositório oficial, confere o SHA-256, faz backup e reinicia sozinho. \
-                     Desligado: só mostra o botão 'Baixar e atualizar' para você confirmar.",
+                    "Desligado por padrão. Ao habilitar, você autoriza atualizações futuras no canal escolhido; cada pacote é validado por SHA-256, faz backup e reinicia sozinho. Desligado: mostra o botão para confirmar cada atualização.",
                 );
                 if r_upd.changed() {
                     cfg.set("auto_update_app", json!(auto_update));
+                    cfg.set("auto_update_app_confirmed", json!(auto_update));
                     match cfg.save() {
                         Ok(()) => toasts.ok("Atualização automática salva"),
                         Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
