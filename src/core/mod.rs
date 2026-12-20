@@ -5,6 +5,7 @@ pub mod focus;
 pub mod game_deps;
 pub mod hydra;
 pub mod hydra_cleanup;
+pub mod health_snapshots;
 pub mod log;
 pub mod paths;
 pub mod proc;
