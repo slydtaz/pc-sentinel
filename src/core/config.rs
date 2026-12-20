@@ -50,6 +50,9 @@ pub fn defaults() -> Map<String, Value> {
     m.insert("sound_enabled".into(), json!(true));
     m.insert("sound_success".into(), json!("Asterisk"));
     m.insert("sound_error".into(), json!("Exclamation"));
+    // Atualizacoes do proprio app e da central.
+    m.insert("auto_check_updates".into(), json!(true));
+    m.insert("auto_update_app".into(), json!(true));
     // Canal de atualizacao do proprio app: "false" = estavel, "true" = inclui beta.
     m.insert("update_beta_channel".into(), json!(false));
     // Detecao automatica de caminhos (v1.1).

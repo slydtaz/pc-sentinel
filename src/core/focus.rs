@@ -25,9 +25,8 @@ pub fn bring_to_front() {
                     if let Some(hwnd) = find_window_by_pid(pid) {
                         unsafe {
                             use windows_sys::Win32::UI::WindowsAndMessaging::{
-                                BringWindowToTop, SetForegroundWindow, ShowWindow, SW_MAXIMIZE,
+                                BringWindowToTop, SetForegroundWindow,
                             };
-                            let _ = ShowWindow(hwnd, SW_MAXIMIZE);
                             let _ = BringWindowToTop(hwnd);
                             let _ = SetForegroundWindow(hwnd);
                         }

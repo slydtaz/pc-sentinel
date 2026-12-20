@@ -42,7 +42,7 @@
 ## Auto-update do PC Sentinel
 - Releases via GitHub API (`slydtaz/pc-sentinel`); estável/beta por SemVer (incluindo pré-release no canal beta; drafts ignorados).
 - Assets `pc-sentinel.exe` + `SHA256SUMS.txt`; validar URL `https://github.com/slydtaz/pc-sentinel/releases/download/...`, limite de tamanho, HTTPS; **SHA-256 obrigatório**; mismatch descarta.
-- Confirmação explícita; helper desacoplado dos filhos; espera PID sair; backup do exe atual; substitui e relança; restaura backup em falha; nunca aplicar em teste.
+- Modo manual: confirmação explícita. Modo automático (`auto_update_app`, padrão ligado nesta beta, desligável em Configurações): baixa e aplica sozinho somente depois de validar URL/HTTPS e SHA-256, com progresso visível; o usuário escolhe canal estável/beta e pode desligar a auto-atualização. Helper desacoplado dos filhos; espera PID sair; backup do exe atual; substitui e relança; restaura backup em falha; nunca aplicar em teste.
 
 ## Rede, privacidade e dados
 - Rede só quando necessária (checagens/updates/VT); sem telemetria própria; sons são locais.
@@ -53,3 +53,8 @@
 - `ci.yml`: fmt check, clippy, testes lib, build release em Windows. Dependabot ativo (`.github/dependabot.yml`).
 - Não subir major/minor de egui/eframe sem PR dedicada; avaliar atualizações semver-safe com testes; sem crates pagas.
 - Mudanças de segurança devem atualizar esta wiki e o relatório em `docs/agents-wiki/relatorios/`.
+
+## Desinstalador
+- O inventário lê apenas as chaves de desinstalação HKCU/HKLM em visões de registro nativa/32/64 bits; nunca executa `UninstallString` ao listar.
+- A view atual é somente leitura. Não adicione remoção de aplicativo/restos sem revisão explícita de cada candidato, canonicalização, rejeição de reparse points, quarentena/recibo restaurável e confirmação digitada (`APAGAR` para exclusão permanente; `CONFIRMAR` e admin para HKLM).
+- Não trate `EstimatedSize`, nome, publisher ou `InstallLocation` como prova isolada de propriedade de um arquivo. Não remova diretórios genéricos, caminhos de sistema ou itens que possam pertencer a outros programas.

@@ -6,7 +6,7 @@
 - Layout 1200×800 (min 980×640); janela abre **maximizada e em primeiro plano** (`ViewportBuilder::with_maximized` + foco Win32 em `src/core/focus.rs`/`lib.rs`).
 - Barra superior: logo/versão, “Tarefas (N)”, botão “Elevar agora” ou badge Administrador/Sem elevação.
 - Barra de proteção (TopBottomPanel): badges compactos Defender/Tron/Jogos/Atualizações/Sistema; coleta em background (nunca PowerShell na thread da UI; cooldown 60 s; placeholder “verificando…”).
-- Sidebar 204 px com 6 abas e ícones vetoriais; bolinha azul só quando a view tem tarefa **rodando**.
+- Sidebar 204 px com 7 abas e ícones vetoriais; bolinha azul só quando a view tem tarefa **rodando**.
 - Rodapé de status: aviso “Ações destrutivas pedem confirmação” e “tarefa em andamento…”.
 
 ## Componentes (`src/ui/widgets.rs`)
@@ -20,6 +20,7 @@
 - `TaskSlot<T>`: tarefa em background com `label`, `ctx`, `progress`, `poll`, `cancel`, `running()` (`!ctx.is_done()`). `task_panel` mostra spinner/tempo/barra/etapa/Cancelar.
 - `TaskSummary` + pop-up global em `ui/mod.rs`: tarefas de todas as views; arrastável, fixável (“manter na tela”), minimizar/expandir, Cancelar por tarefa; botão “Tarefas (N)” no topo.
 - `Toasts` (ok/err; tocam som de conclusão via `sound::play_completion`), `LogView` (monospace, limite de linhas).
+- Desinstalador: busca por nome/editor/versão, lista rolável com contagem e painel de detalhes; rótulo visível de “somente leitura” enquanto não existir fluxo de desinstalação/quarentena validado.
 - `selectable_labels=false` global: textos estáticos não são selecionáveis/interativos.
 
 ## Padrões de conteúdo
@@ -38,6 +39,7 @@
 - Resultados: “Resultados das verificações” em **páginas/abas** (uma por scan; jogo + veredito + hora); ao iniciar novo scan o resultado anterior é limpo; scans simultâneos (até 4) ganham páginas independentes.
 - Painéis de tarefas dos scans ficam fixos acima da rolagem, com barra/etapa/tempo/Cancelar; pop-up global replica.
 - Preview simulado: `docs/design-preview/index.html` (manter atualizado quando o design mudar).
+- Desinstalador: não oferecer botões de remoção até o fluxo incluir revisão de candidatos, validação anti-reparse, recibos/quarentena e confirmação digitada.
 
 ## Acessibilidade/ergonomia
 - Alvos de clique confortáveis; contraste alto; foco visível do egui; evitar tooltips que cubram controles; estados vazios claros; não esconder ações importantes em paredes de texto.

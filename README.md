@@ -69,6 +69,9 @@ Os componentes de terceiros continuam sendo usados sob as próprias licenças.
   detectado, com **toggle de detecção automática** e botão **Alterar…** (seletor nativo).
 - **Sons customizáveis** — aviso sonoro opcional ao concluir ações (sons do Windows ou
   um `.wav` seu), ligado/desligado em Configurações.
+- **Inventário de aplicativos** — a nova área Desinstalador lista programas Win32 do registro,
+  com busca e detalhes. Nesta versão, a tela é somente leitura; desinstalação e quarentena de
+  restos ainda não estão disponíveis.
 - **Toggles com progresso** — enquanto uma opção está sendo aplicada, o interruptor dela
   mostra "sincronizando…" e os outros ficam com cadeado.
 
@@ -575,5 +578,5 @@ Questões de segurança: [SECURITY.md](SECURITY.md). Código de conduta:
 - **Preview simulado do design (v1.1.0-beta):** `docs/design-preview/index.html` — abre em qualquer navegador, sem servidor; simulação visual não funcional do app atual.
 - **Wiki para agentes:** `docs/agents-wiki/README.md` — arquitetura, design system, regras de segurança, integrações, build/testes/release, estado/relatórios e backlog de ideias. Copilot/agentes também leem `AGENTS.md` e `.github/copilot-instructions.md`.
 - **Prompt mestre (ChatGPT):** `docs/prompts/PROMPT-MESTRE-ChatGPT.md` — missão ampla com pesquisa de plugins, duas branches (ideias cruas + implementação) e PRs.
-- **Release publicada:** `v1.1.0-beta.1`. O candidato `v1.2.0-beta.1` está na branch `beta/testes-v1.2`; o executável de teste foi gerado no [workflow Windows #37](https://github.com/slydtaz/pc-sentinel/actions/runs/50651033522) como artifact temporário, ainda sem página de release.
+- **Release publicada:** `v1.1.0-beta.1`. `v1.2.0-beta.1` é o candidato da branch `beta/testes-v1.2`; este branch propõe `v1.3.0-beta.1`. Nenhum release novo foi publicado.
 - Frase padrão para agentes: “leia a wiki para agentes e faça PRs com as alterações que eu estou para pedir”.
