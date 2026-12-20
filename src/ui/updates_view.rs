@@ -133,8 +133,16 @@ impl UpdatesView {
 
     pub fn busy(&self) -> bool {
         self.task.as_ref().map(|s| s.running()).unwrap_or(false)
-            || self.update_task.as_ref().map(|s| s.running()).unwrap_or(false)
-            || self.comp_task.as_ref().map(|s| s.running()).unwrap_or(false)
+            || self
+                .update_task
+                .as_ref()
+                .map(|s| s.running())
+                .unwrap_or(false)
+            || self
+                .comp_task
+                .as_ref()
+                .map(|s| s.running())
+                .unwrap_or(false)
     }
 
     /// Inicia a atualizacao de um componente seguro (em background).
@@ -146,7 +154,10 @@ impl UpdatesView {
             CompAction::Tron => TaskSlot::spawn("Baixar e atualizar TronScript", |ctx, p| {
                 let mut log = |l: &str| ctx.log(l);
                 let rel = tron_update::fetch_latest_tron()?;
-                log(&format!("Fonte oficial: Tron v{} ({} bytes)", rel.version, rel.size));
+                log(&format!(
+                    "Fonte oficial: Tron v{} ({} bytes)",
+                    rel.version, rel.size
+                ));
                 let mut prog = |d: u64, t: u64, txt: &str| {
                     widgets::set_progress(&p, d as usize, t as usize, txt.to_string());
                 };
@@ -381,7 +392,9 @@ impl UpdatesView {
             crate::core::sound::play_completion(res.is_err());
             match res {
                 Ok(msg) => toasts.ok(msg),
-                Err(e) if e == "cancelado" => toasts.ok("Atualização cancelada — nada foi alterado."),
+                Err(e) if e == "cancelado" => {
+                    toasts.ok("Atualização cancelada — nada foi alterado.")
+                }
                 Err(e) => toasts.err(format!("Falha ao atualizar componente: {e}")),
             }
         }
