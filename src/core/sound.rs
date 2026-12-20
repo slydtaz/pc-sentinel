@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(parse_kind("none"), SoundKind::None);
         assert_eq!(
             parse_kind("Asterisk"),
-            SoundKind::Windows("Asterisk".into())
+            SoundKind::Windows("SystemAsterisk".into())
         );
         assert_eq!(
             parse_kind("Exclamation (alerta)"),
@@ -289,7 +289,7 @@ mod tests {
     #[test]
     fn plano_do_som_do_windows_e_do_script() {
         let pl = plan(&SoundKind::Windows("Asterisk".into())).unwrap();
-        assert_eq!(pl.alias.as_deref(), Some("SystemAsterisk"));
+        assert_eq!(pl.alias.as_deref(), Some("Asterisk"));
         assert_eq!(
             parse_kind("Hand (erro)"),
             SoundKind::Windows("SystemHand".into())
