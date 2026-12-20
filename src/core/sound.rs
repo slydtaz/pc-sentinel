@@ -250,7 +250,7 @@ mod tests {
         );
         assert_eq!(
             parse_kind("Exclamation (alerta)"),
-            SoundKind::Windows("Exclamation".into())
+            SoundKind::Windows("SystemExclamation".into())
         );
         assert_eq!(
             parse_kind(r"wav:C:\som\ok.wav"),
