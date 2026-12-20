@@ -22,6 +22,58 @@ Os componentes de terceiros continuam sendo usados sob as próprias licenças.
 
 ---
 
+## Novidades da v1.1 (prévia)
+
+- **Aba do Tron redesenhada** — dicionário em **pt-BR de todas as opções** do TronScript
+  (33 switches v12/v13 + flags gerais), com tooltip real por opção (o que faz, variável,
+  switch, efeito de ligar/desligar, padrão do Tron, cautela e — por último — o texto
+  original em inglês rotulado). Opção de versão futura aparece como *“Opção do Tron (não
+  traduzida)”* em vez de texto cru.
+- **Compatibilidade Tron v12/v13** — o parser acompanha as opções novas do v13
+  (novos `SKIP_*`, estágios renomeados, `BleachBit` no lugar do CCleaner) sem
+  quebrar; opções desconhecidas aparecem rotuladas como *“Opção do Tron (não
+  traduzida)”* em vez de texto inventado.
+- **Pré-voo do Tron** — espaço livre em disco, bateria, ponto de restauração e estado do
+  Tron, coletados em segundo plano; bloqueia a execução só quando há pouco espaço (10 GB)
+  ou um Tron já rodando.
+- **Simulação (`-d`)** — botão secundário que roda o Tron em modo de teste (nada é
+  alterado), com confirmação própria.
+- **Resumo da última execução** — versão, duração, etapas, erros e sinais de reinício
+  lidos do log do Tron; o app **reatacha** a execução viva depois de reabrir o app.
+- **Hydra multi-flavor** — Hydra Neo (5.x), Hydra Electron (4.x) e o Hydra portátil
+  configurado são detectados ao mesmo tempo, com bibliotecas mescladas sem duplicatas.
+- **Central de atualizações por linhagem** — itens separados para *Hydra Neo* e *Hydra
+  Electron*, comparados com a maior versão estável da **lista** de releases.
+- **Gerenciador de programas de inicialização** (aba Booster) — lista `Run`/`StartupApproved`
+  e as pastas de inicialização; o interruptor grava apenas o estado do Windows (o valor
+  `Run` nunca é apagado) e cria recibo reversível. Itens da máquina exigem `CONFIRMAR`.
+- **Diagnóstico do Windows** — cartões *Discos físicos (SMART)* e *Eventos críticos
+  recentes (14 dias)*, com badge de assinaturas do Defender desatualizadas.
+- **Painel de proteção** no topo do app (Defender, Tron, último scan, atualizações).
+- **Múltiplas análises simultâneas** — vários scans de jogos ao mesmo tempo (até 4) e,
+  dentro de cada scan, **as etapas de verificação rodam em paralelo** (assinaturas,
+  heurísticas, VirusTotal e Defender).
+- **Pop-up flutuante de tarefas** — visível ao trocar de aba, com progresso e *Cancelar*
+  por tarefa; pode ser fixado (“manter na tela”) ou recolhido.
+- **VirusTotal com throughput real** — várias chaves agora multiplicam a taxa: quando
+  todas estão no limite de 4/min, o scan **espera** o próximo slot (cancelável) em vez
+  de parar.
+- **Arquivos perigosos do scan** — a partir do último relatório, o app lista os achados
+  de severidade alta/crítica e oferece **mover para quarentena** (reversível, com
+  manifesto) ou **remover o jogo inteiro + esses arquivos**.
+
+- **Atualização dinâmica do próprio app** — a Central lê a **lista** de releases do
+  repositótio oficial (canal estável ou **beta**, com interruptor em Configurações),
+  baixa o asset, **confere o SHA-256** e só então aplica (com backup do executável atual).
+- **Caminhos detectados** — Tron, Hydra e pastas de jogos mostram o que já foi
+  detectado, com **toggle de detecção automática** e botão **Alterar…** (seletor nativo).
+- **Sons customizáveis** — aviso sonoro opcional ao concluir ações (sons do Windows ou
+  um `.wav` seu), ligado/desligado em Configurações.
+- **Toggles com progresso** — enquanto uma opção está sendo aplicada, o interruptor dela
+  mostra "sincronizando…" e os outros ficam com cadeado.
+
+---
+
 ## Aviso de segurança (leia antes de usar)
 
 Este app mexe em partes sensíveis do Windows. Ele foi escrito para ser **transparente e
@@ -167,6 +219,28 @@ depende** do Hydra instalado: basta apontar para a pasta do jogo.
    escrito. O relatório é gravado em JSON e Markdown em `data/reports/` e o histórico fica
    em `data/scans.db`.
 
+### Etapas em paralelo (v1.1)
+
+Depois do **inventário** (que alimenta as demais etapas), as verificações independentes rodam
+**ao mesmo tempo**, em threads:
+
+| Etapa | O que faz |
+|---|---|
+| Assinaturas Authenticode | Confere o certificado dos `.exe`/`.dll` em lotes (PowerShell em streaming). |
+| Heurísticas locais | Regras próprias, sem rede (a parte que depende da assinatura roda logo depois). |
+| VirusTotal | Fila de hashes com cache, cota por chave e espera cancelável quando todas as chaves estão no limite. |
+| Microsoft Defender | `MpCmdRun -Scan -ScanType 3` em modo somente detectar (por padrão). |
+
+A análise de dependências depende do mapa de assinaturas e roda logo em seguida, junto com o
+resumo do inventário. O cancelamento vale para **todas** as etapas ao mesmo tempo (o `TaskCtx`
+é compartilhado) e um scan cancelado **não** salva relatório parcial. O progresso agregado
+mostra as etapas ativas (`Em paralelo: Assinaturas 12/40 · VirusTotal · Defender`) e a barra
+chega a 100% no fim.
+
+Vários jogos podem ser verificados **ao mesmo tempo** (até 4 scans simultâneos), cada um com
+progresso, log e cancelamento próprios. Operações destrutivas ficam bloqueadas enquanto
+houver scan em andamento.
+
 ### Progresso e cancelamento do scan
 
 Durante o scan de um jogo, a aba **Jogos** mostra um painel fixo no topo com barra de progresso, tempo, etapa atual detalhada (inventário, assinaturas Authenticode arquivo X de Y, VirusTotal, dependências, Defender, relatório) e botão **Cancelar** — que interrompe a tarefa, encerra o processo auxiliar em andamento e não salva relatório parcial. O cancelamento também funciona no monitoramento de rede e nos scans do Defender na aba Windows.
@@ -282,6 +356,9 @@ src/
     game_deps.rs     # imports PE, regras de ativação, monitoramento de rede
     hydra.rs         # detecção do Hydra e leitura da biblioteca (LevelDB)
     hydra_cleanup.rs # restos/downloads incompletos, AppData/caches e desinstalação segura
+    dangerous.rs     # arquivos perigosos do scan + quarentena reversível (com manifesto)
+    startup.rs       # programas de inicialização (Run/StartupApproved, leitura + toggle)
+    protection.rs    # painel de proteção agregado (função pura, testável)
     virustotal.rs    # cliente VT v3: cota, rate limit, cache SQLite
     updates.rs       # central de atualizações
     config.rs        # configuração + segredos com DPAPI
@@ -305,6 +382,8 @@ Tudo fica ao lado do executável, na pasta `data/` (ou em `PCSENTINEL_DATA_DIR`)
 | `data/tron_profiles.json`, `data/tron_runs.json` | Perfis e histórico do Tron. |
 | `data/vt_usage.json` | Consumo do orçamento diário e cooldowns do VirusTotal, por chave (schema 2). |
 | `data/updates_last.json` | Última verificação da central de atualizações. |
+| `data/quarantine/<id>/` | Arquivos perigosos movidos do scan (com `manifesto.json` para restaurar). |
+| `data/updates/` | Downloads da auto-atualização (verificados por SHA-256) e o script de aplicação. |
 
 Variáveis de ambiente úteis: `PCSENTINEL_ROOT` (raiz da app) e `PCSENTINEL_DATA_DIR`
 (pasta de dados).
@@ -320,6 +399,7 @@ Tudo é ajustável dentro do app, em **Configurações**. O arquivo equivalente 
 |---|---|---|
 | `tron_path` | autodetectado | Caminho da instalação do TronScript. |
 | `hydra_games_dirs` | `[]` | Pastas extras de jogos a varrer. |
+| `hydra_manual_path` | vazio | Caminho do Hydra **portátil** (exe ou pasta) — detectado junto com o Neo e o Electron. |
 | `vt_keys` + `secrets.vt_key_<id>` *(segredo)* | vazio | Lista de até 8 chaves do VirusTotal (`id`, `label`, `enabled`); cada segredo é gravado com **DPAPI** em `secrets.vt_key_<id>`. Compatível com a chave única antiga `vt_api_key`, migrada automaticamente para a primeira chave. Sem chave habilitada, não há consulta por hash. |
 | `vt_daily_budget` | `450` | Consultas ao VirusTotal por dia **por chave** (cada chave tem a própria cota). |
 | `vt_scan_cap` | `250` | Teto de arquivos enviados para consulta em um scan. |
@@ -329,6 +409,13 @@ Tudo é ajustável dentro do app, em **Configurações**. O arquivo equivalente 
 | `auto_elevate` | `true` | Pedir elevação (UAC) quando a ação exigir administrador. |
 | `tron_profile` | `padrão` | Perfil do Tron usado por padrão. |
 | `auto_check_updates` | `true` | Na abertura do app e ao abrir Atualizações, refaz a verificação online se o último relatório tiver mais de 10 min (ou não existir). Coloque `false` para desligar. |
+| `update_beta_channel` | `false` | Canal de atualização do próprio app: `false` = só versões estáveis, `true` = inclui pré-lançamentos (beta). |
+| `tron_auto_detect` | `true` | Detecção automática do TronScript. Desligado, vale só `tron_path`. |
+| `hydra_auto_detect` | `true` | Detecção automática do Hydra (Neo/Electron/registro). Desligado, vale só `hydra_manual_path`. |
+| `hydra_games_auto_dirs` | `true` | Inclui a pasta padrão de jogos (`Downloads\hydra games`) na varredura. |
+| `sound_enabled` | `true` | Toca um som ao concluir ações/tarefas. |
+| `sound_success` / `sound_error` | `Asterisk` / `Exclamation` | Som de sucesso e de erro (`none`, um alias do Windows ou `wav:<caminho>`). |
+| `sound_wav` | vazio | Caminho do arquivo `.wav` personalizado. |
 
 ### Chaves do VirusTotal (múltiplas com fallback)
 
@@ -347,7 +434,12 @@ Tudo é ajustável dentro do app, em **Configurações**. O arquivo equivalente 
    servidor. Se **todas** falharem, o scan para de forma limpa com `pending_quota` e o
    veredito fica coerente (Inconclusivo). Resultados em cache não gastam cota nem usam
    chave.
-5. Cada chave é cifrada com **DPAPI** — só é recuperável na sua conta Windows, no seu
+5. **Throughput real:** cada chave habilitada soma **+4 consultas/min**. Quando todas as
+   chaves estão com a janela cheia mas ainda existe cota, o scan **espera** o próximo slot
+   livre (de forma cancelável, mostrando “aguardando cota das chaves…”) e continua — em vez
+   de parar com `pending_quota`. Sem cota (orçamento do dia esgotado, chave inválida ou
+   cooldown longo) o app **não** espera: devolve o resultado parcial com o veredito coerente.
+6. Cada chave é cifrada com **DPAPI** — só é recuperável na sua conta Windows, no seu
    usuário. Ela nunca é gravada em texto puro e nunca aparece em log/relatório (a redação
    de segredos cobre `x-apikey`, `api_key`, tokens e hashes SHA-256 de 64 caracteres;
    mensagens e relatórios citam apenas rótulo/id da chave).
@@ -373,6 +465,47 @@ A varredura é somente leitura e mostra tamanho, caminhos e o estado de cada ent
 Toda exclusão exige digitar `APAGAR` e é bloqueada se o Hydra estiver aberto; caminhos são
 revalidados (canonicalização, whitelist, sem junctions/symlinks, nunca raiz de unidade, `hydra-db`,
 `Assets`, `CommonRedist`, etc.). O relatório mostra bytes liberados e falhas.
+
+---
+
+## Arquivos perigosos apontados pelo scan
+
+Na aba **Jogos**, cada jogo tem uma linha recolhida (clique para expandir). Dentro da área
+expandida, em **Mais opções**, o app usa o **último relatório do scan** para listar os
+*arquivos perigosos*: achados de severidade **Alta** ou **Crítica**, **não** aceitos como falso
+positivo, que apontam para um **arquivo real** (pastas, caminhos inexistentes e achados
+informativos/baixos/médios ficam de fora).
+
+Ações disponíveis (todas com confirmação `APAGAR` e bloqueadas com o Hydra aberto):
+
+- **Remover arquivos perigosos** — mantém o jogo instalado e **move** os arquivos para
+  `data/quarantine/<id>/`, com `manifesto.json` que permite restaurar. Nada é apagado
+  definitivamente.
+- **Remover jogo + arquivos perigosos** — desinstala o jogo (apaga a pasta, como antes) e
+  move para a quarentena apenas os arquivos perigosos que estavam **fora** da pasta do jogo
+  (os de dentro somem com ela).
+- **Desinstalar apenas o jogo** — o fluxo já existente.
+
+Regras de segurança: caminhos são canonicalizados e precisam ficar dentro da pasta do jogo
+(ou da pasta de jogos configurada); **reparse points/junctions são recusados**; pastas de
+sistema (`Windows`, `Program Files`, `ProgramData`) nunca são tocadas; cada arquivo é
+validado de novo na hora da remoção e uma falha não impede os demais.
+
+---
+
+## Programas de inicialização (aba Booster)
+
+O card **Programas de inicialização** lista o que roda no boot do Windows:
+
+- `HKCU\...\Run` e `HKLM\...\Run` (64 e 32 bits) com o estado de
+  `Explorer\StartupApproved\Run` (habilitado/desabilitado);
+- as pastas de inicialização do usuário e do sistema (somente leitura).
+
+O interruptor **não apaga o valor `Run`**: grava apenas o valor binário de
+`StartupApproved` (12 bytes) — o mecanismo oficial do Windows para desligar um item sem
+desinstalar o programa. Cada alteração cria um **recibo** em `data/backups` (com o valor
+anterior), reversível pelo card *Recibos e reversão*. Itens da **máquina** exigem
+administrador e confirmação digitando `CONFIRMAR`.
 
 ---
 

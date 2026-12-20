@@ -693,6 +693,37 @@ pub fn run_ps(script: &str, params: Option<&Value>, timeout_secs: u64) -> (bool,
     (ok, out)
 }
 
+/// Igual a [`run_ps`], mas com o executavel PowerShell escolhido pelo chamador.
+///
+/// Usado pelos seletores nativos (WinForms), que exigem o Windows PowerShell 5.1
+/// (o PowerShell 7 roda em MTA e nao abre dialogos).
+pub fn run_ps_with(
+    exe: &str,
+    script: &str,
+    params: Option<&Value>,
+    timeout_secs: u64,
+) -> (bool, String) {
+    let payload = script_payload(script);
+    let args = ps_args();
+    let r = run_command_stdin(
+        exe,
+        &args,
+        Some(&payload),
+        None,
+        &params_env(params),
+        Some(Duration::from_secs(timeout_secs)),
+    );
+    let ok = r.ok();
+    let mut out = r.stdout;
+    if !r.stderr.trim().is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(r.stderr.trim());
+    }
+    (ok, out)
+}
+
 /// Roda script PowerShell transmitindo linhas ao vivo e respeitando cancelamento.
 pub fn run_ps_streaming(
     script: &str,

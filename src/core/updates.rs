@@ -212,6 +212,125 @@ pub fn parse_github_release(v: &Value) -> Option<(String, String, String)> {
     Some((tag, published, url))
 }
 
+/// Um release do GitHub (vindo da **lista** de releases, nao do "latest").
+#[derive(Debug, Clone)]
+pub struct GhRelease {
+    pub tag: String,
+    pub published: String,
+    pub url: String,
+    pub prerelease: bool,
+    pub draft: bool,
+}
+
+/// Interpreta `GET /repos/{owner}/{repo}/releases` (lista).
+pub fn parse_github_releases(v: &Value) -> Vec<GhRelease> {
+    let Some(arr) = v.as_array() else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|it| {
+            let tag = it["tag_name"].as_str()?.trim().to_string();
+            if tag.is_empty() {
+                return None;
+            }
+            Some(GhRelease {
+                tag,
+                published: it["published_at"].as_str().unwrap_or("").to_string(),
+                url: it["html_url"].as_str().unwrap_or("").to_string(),
+                prerelease: it["prerelease"].as_bool().unwrap_or(false),
+                draft: it["draft"].as_bool().unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+/// Busca a **lista** de releases (não só o "latest").
+///
+/// O repositorio do Hydra publica a linha 4.x (Electron) e a 5.x (Neo) no mesmo
+/// lugar: `/releases/latest` devolve a 4.x mesmo havendo 5.x mais nova.
+pub fn github_releases(
+    agent: &ureq::Agent,
+    base: &str,
+    repo: &str,
+) -> Result<Vec<GhRelease>, (u16, String)> {
+    let url = format!(
+        "{}/repos/{}/releases?per_page=30",
+        base.trim_end_matches('/'),
+        repo
+    );
+    let v = get_json(agent, &url, &[("Accept", "application/vnd.github+json")])?;
+    Ok(parse_github_releases(&v))
+}
+
+/// Maior versao **estavel** de uma linhagem (`lineage` = major esperado).
+///
+/// `lineage = Some(5)` => maior 5.x estavel. `None` => maior estavel geral.
+/// Rascunhos e pre-releases nunca entram.
+pub fn pick_release(releases: &[GhRelease], lineage: Option<u64>) -> Option<&GhRelease> {
+    let mut best: Option<&GhRelease> = None;
+    for r in releases.iter().filter(|r| !r.draft && !r.prerelease) {
+        let Some(v) = parse_version(&r.tag) else {
+            continue;
+        };
+        if let Some(major) = lineage {
+            if v.first().copied() != Some(major) {
+                continue;
+            }
+        }
+        let is_better = match best {
+            None => true,
+            Some(b) => {
+                let bv = parse_version(&b.tag).unwrap_or_default();
+                match compare_vec(&v, &bv) {
+                    Some(std::cmp::Ordering::Greater) => true,
+                    Some(std::cmp::Ordering::Equal) => r.published > b.published,
+                    _ => false,
+                }
+            }
+        };
+        if is_better {
+            best = Some(r);
+        }
+    }
+    best
+}
+
+/// Compara dois vetores de versao (preenche com zero).
+fn compare_vec(a: &[u64], b: &[u64]) -> Option<std::cmp::Ordering> {
+    let n = a.len().max(b.len());
+    for i in 0..n {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        match x.cmp(&y) {
+            std::cmp::Ordering::Equal => continue,
+            ord => return Some(ord),
+        }
+    }
+    Some(std::cmp::Ordering::Equal)
+}
+
+/// Formata um timestamp (RFC3339) no formato local curto "AAAA-MM-DD HH:MM".
+pub fn format_stamp(stamp: &str) -> String {
+    let s = stamp.trim();
+    if s.is_empty() {
+        return "—".into();
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+        return dt
+            .with_timezone(&Local)
+            .format("%Y-%m-%d %H:%M")
+            .to_string();
+    }
+    // Sem fuso: "2026-12-19T09:31:42" -> "2026-12-19 09:31".
+    let head: String = s.chars().take(16).collect();
+    let head = head.replace('T', " ");
+    if head.len() >= 16 {
+        head
+    } else {
+        s.to_string()
+    }
+}
+
 pub fn github_latest(
     agent: &ureq::Agent,
     base: &str,
@@ -748,42 +867,190 @@ fn check_tron(installed: Option<&str>, base: &str) -> UpdateItem {
     )
 }
 
-fn check_hydra(installed: Option<&str>, base: &str) -> UpdateItem {
-    check_github_version(
-        "hydra",
-        "Hydra Launcher",
-        "hydralauncher/hydra",
-        installed,
-        "Hydra Launcher não detectado nesta máquina.",
-        base,
-    )
+/// Item do Hydra para um flavor especifico.
+///
+/// A versao disponivel vem da **lista** de releases do repositorio
+/// `hydralauncher/hydra` (que publica a linha 4.x e a 5.x no mesmo lugar),
+/// comparada com a mesma linhagem do que esta instalado.
+fn check_hydra_flavor(
+    id: &str,
+    nome: &str,
+    lineage: Option<u64>,
+    installed: Option<&str>,
+    base: &str,
+) -> UpdateItem {
+    let now = Local::now().to_rfc3339();
+    let html_url = "https://github.com/hydralauncher/hydra/releases".to_string();
+    let Some(inst) = installed
+        .filter(|s| !s.trim().is_empty() && *s != "?")
+        .map(|s| s.to_string())
+    else {
+        return UpdateItem {
+            id: id.into(),
+            nome: nome.into(),
+            instalado: String::new(),
+            disponivel: String::new(),
+            status: "nao_configurado".into(),
+            detalhe: format!("{nome} não detectado nesta máquina."),
+            url: html_url,
+            verificado_em: now,
+        };
+    };
+    let ag = agent();
+    let releases = match github_releases(&ag, base, "hydralauncher/hydra") {
+        Ok(r) => r,
+        Err((code, msg)) => {
+            return UpdateItem {
+                id: id.into(),
+                nome: nome.into(),
+                instalado: inst,
+                disponivel: String::new(),
+                status: "sem_conexao".into(),
+                detalhe: format!(
+                    "Não foi possível consultar a lista de releases do Hydra (HTTP {code}): {msg}"
+                ),
+                url: html_url,
+                verificado_em: now,
+            }
+        }
+    };
+    let picked = pick_release(&releases, lineage);
+    let Some(rel) = picked else {
+        return UpdateItem {
+            id: id.into(),
+            nome: nome.into(),
+            instalado: inst,
+            disponivel: String::new(),
+            status: "informativo".into(),
+            detalhe: "Nenhum release estável encontrado na lista do repositório do Hydra."
+                .to_string(),
+            url: html_url,
+            verificado_em: now,
+        };
+    };
+    // A linha pode ter sido substituida: se a linhagem pedida nao existe mais,
+    // o detalhe explica isso (sem comparar versoes de linhas diferentes).
+    let mut extra = String::new();
+    if let Some(major) = lineage {
+        let da_linhagem = releases.iter().any(|r| {
+            !r.draft
+                && !r.prerelease
+                && parse_version(&r.tag).and_then(|v| v.first().copied()) == Some(major)
+        });
+        if !da_linhagem {
+            extra.push_str(&format!(
+                " A linha {} pode ter sido substituída pela {} no repositório do Hydra.",
+                major,
+                parse_version(&rel.tag)
+                    .and_then(|v| v.first().copied())
+                    .unwrap_or(0)
+            ));
+        }
+    }
+    if !rel.published.is_empty() {
+        extra.push_str(&format!(" Publicado em {}.", date_prefix(&rel.published)));
+    }
+    let url = if rel.url.is_empty() {
+        html_url.clone()
+    } else {
+        rel.url.clone()
+    };
+    version_item(id, nome, &inst, &rel.tag, &url, &extra)
 }
 
-fn check_pc_sentinel(base: &str) -> UpdateItem {
-    check_github_version(
+/// Verifica a versao do **proprio app** pela lista de releases do GitHub.
+///
+/// O `/releases/latest` ignora pre-lancamentos, entao nao serve para o canal
+/// beta: aqui a lista completa e lida e a maior versao do canal e escolhida.
+fn check_pc_sentinel(beta: bool, base: &str) -> UpdateItem {
+    let now = Local::now().to_rfc3339();
+    let html_url = "https://github.com/slydtaz/pc-sentinel/releases".to_string();
+    let local = paths::app_version().to_string();
+    let ag = agent();
+    let url = format!(
+        "{}/repos/slydtaz/pc-sentinel/releases?per_page=30",
+        base.trim_end_matches('/')
+    );
+    let raw = match get_json(&ag, &url, &[("Accept", "application/vnd.github+json")]) {
+        Ok(v) => v,
+        Err((404, _)) => {
+            return UpdateItem {
+                id: "pc_sentinel".into(),
+                nome: "PC Sentinel (este app)".into(),
+                instalado: local,
+                disponivel: String::new(),
+                status: "informativo".into(),
+                detalhe: "Nenhum release publicado ainda no repositório do app.".into(),
+                url: html_url,
+                verificado_em: now,
+            }
+        }
+        Err((code, msg)) => {
+            return UpdateItem {
+                id: "pc_sentinel".into(),
+                nome: "PC Sentinel (este app)".into(),
+                instalado: local,
+                disponivel: String::new(),
+                status: "sem_conexao".into(),
+                detalhe: format!(
+                    "Não foi possível consultar os releases do app (HTTP {code}): {msg}"
+                ),
+                url: html_url,
+                verificado_em: now,
+            }
+        }
+    };
+    let releases = crate::core::selfupdate::parse_releases(&raw);
+    let releases = match releases.len() {
+        0 => {
+            return UpdateItem {
+                id: "pc_sentinel".into(),
+                nome: "PC Sentinel (este app)".into(),
+                instalado: local,
+                disponivel: String::new(),
+                status: "informativo".into(),
+                detalhe: "Nenhum release disponível no repositório do app.".into(),
+                url: html_url,
+                verificado_em: now,
+            }
+        }
+        _ => releases,
+    };
+    let Some(rel) = crate::core::selfupdate::pick_release(&releases, beta) else {
+        return UpdateItem {
+            id: "pc_sentinel".into(),
+            nome: "PC Sentinel (este app)".into(),
+            instalado: local,
+            disponivel: String::new(),
+            status: "informativo".into(),
+            detalhe: "Nenhum release disponível no repositório do app.".into(),
+            url: html_url,
+            verificado_em: now,
+        };
+    };
+    let mut extra = format!(
+        " Canal: {}. Fonte: lista de releases do GitHub.",
+        if beta {
+            "beta (inclui pré-lançamentos)"
+        } else {
+            "estável"
+        }
+    );
+    if !rel.published.is_empty() {
+        extra.push_str(&format!(" Publicado em {}.", date_prefix(&rel.published)));
+    }
+    version_item(
         "pc_sentinel",
         "PC Sentinel (este app)",
-        "slydtaz/pc-sentinel",
-        Some(paths::app_version()),
-        "Versão local desconhecida.",
-        base,
+        &local,
+        &rel.tag,
+        if rel.url.is_empty() {
+            &html_url
+        } else {
+            &rel.url
+        },
+        &extra,
     )
-    .also_local_detail()
-}
-
-trait LocalDetail {
-    fn also_local_detail(self) -> Self;
-}
-impl LocalDetail for UpdateItem {
-    fn also_local_detail(mut self) -> Self {
-        if self.status == "ok" && self.disponivel.is_empty() {
-            self.detalhe = format!(
-                "Versão local {}; ainda não há releases publicados no GitHub.",
-                self.instalado
-            );
-        }
-        self
-    }
 }
 
 /// Config opcional de URLs (usado apenas em testes com servidores mock).
@@ -814,12 +1081,23 @@ pub fn check_all_with_sources(cfg: &Config, src: &UpdateSources) -> UpdatesRepor
     let tron_local = tron::discover(Some(cfg))
         .map(|t| t.version)
         .filter(|v| v != "?");
-    let hydra_local = hydra::detect()
-        .map(|h| h.version)
+    // Hydra: as duas linhas podem estar instaladas ao mesmo tempo (4.x Electron e 5.x Neo).
+    let hydras = hydra::detect_all(Some(cfg));
+    let hydra_neo = hydras
+        .iter()
+        .find(|h| h.flavor == hydra::HydraFlavor::Neo)
+        .map(|h| h.version.clone())
+        .filter(|v| !v.is_empty() && v != "?");
+    let hydra_electron = hydras
+        .iter()
+        .find(|h| h.flavor == hydra::HydraFlavor::Electron)
+        .map(|h| h.version.clone())
         .filter(|v| !v.is_empty() && v != "?");
     let cfg2 = cfg.clone();
+    let beta_channel = cfg.get_bool("update_beta_channel");
     let gh_tr = src.github_api.clone();
     let gh_hy = src.github_api.clone();
+    let gh_hy_neo = gh_hy.clone();
     let gh_ps = src.github_api.clone();
     let gh_self = src.github_api.clone();
     let vt_url = src.vt_api.clone();
@@ -835,9 +1113,30 @@ pub fn check_all_with_sources(cfg: &Config, src: &UpdateSources) -> UpdatesRepor
             Box::new(move || check_tron(tron_local.as_deref(), &gh_tr)),
         ),
         (
+            "hydra_neo",
+            "Hydra Neo (nativo)",
+            Box::new(move || {
+                check_hydra_flavor(
+                    "hydra_neo",
+                    "Hydra Neo (nativo)",
+                    Some(5),
+                    hydra_neo.as_deref(),
+                    &gh_hy_neo,
+                )
+            }),
+        ),
+        (
             "hydra",
-            "Hydra Launcher",
-            Box::new(move || check_hydra(hydra_local.as_deref(), &gh_hy)),
+            "Hydra Launcher (Electron)",
+            Box::new(move || {
+                check_hydra_flavor(
+                    "hydra",
+                    "Hydra Launcher (Electron)",
+                    Some(4),
+                    hydra_electron.as_deref(),
+                    &gh_hy,
+                )
+            }),
         ),
         ("defender", "Microsoft Defender", Box::new(check_defender)),
         ("windows", "Windows", Box::new(check_windows)),
@@ -859,7 +1158,7 @@ pub fn check_all_with_sources(cfg: &Config, src: &UpdateSources) -> UpdatesRepor
         (
             "pc_sentinel",
             "PC Sentinel (este app)",
-            Box::new(move || check_pc_sentinel(&gh_self)),
+            Box::new(move || check_pc_sentinel(beta_channel, &gh_self)),
         ),
     ];
     let n = checks.len();
@@ -1198,10 +1497,107 @@ mod tests {
         assert!(item.detalhe.contains("404"));
         let _ = h.join();
         // porta fechada -> sem_conexao
-        let item2 = check_hydra(Some("4.4.3"), "http://127.0.0.1:1");
+        let item2 = check_hydra_flavor(
+            "hydra",
+            "Hydra Launcher (Electron)",
+            Some(4),
+            Some("4.4.3"),
+            "http://127.0.0.1:1",
+        );
         assert_eq!(item2.status, "sem_conexao");
         let item3 = check_tron(None, "http://127.0.0.1:1");
         assert_eq!(item3.status, "nao_configurado");
+        // Sem deteccao local: "nao configurado" com nome do flavor.
+        let item4 = check_hydra_flavor(
+            "hydra_neo",
+            "Hydra Neo (nativo)",
+            Some(5),
+            None,
+            "http://127.0.0.1:1",
+        );
+        assert_eq!(item4.status, "nao_configurado");
+        assert!(
+            item4.detalhe.contains("Hydra Neo"),
+            "detalhe: {}",
+            item4.detalhe
+        );
+    }
+
+    // ------------------ Hydra por flavor ------------------
+
+    fn releases_json(tags: &[(&str, bool, bool)]) -> Value {
+        let arr: Vec<Value> = tags
+            .iter()
+            .map(|(t, pre, draft)| {
+                json!({
+                    "tag_name": t,
+                    "published_at": "2026-12-19T10:00:00Z",
+                    "html_url": format!("https://github.com/hydralauncher/hydra/releases/tag/{t}"),
+                    "prerelease": pre,
+                    "draft": draft
+                })
+            })
+            .collect();
+        Value::Array(arr)
+    }
+
+    #[test]
+    fn lista_de_releases_do_hydra_traz_4x_e_5x() {
+        let v = releases_json(&[
+            ("v5.0.3", false, false),
+            ("v5.0.2", false, false),
+            ("v5.1.0", true, false),
+            ("v6.0.0", false, true),
+            ("v4.4.3", false, false),
+        ]);
+        let rel = parse_github_releases(&v);
+        assert_eq!(rel.len(), 5);
+        // Neo (linhagem 5): maior estavel = 5.0.3 (nem o 5.1.0 pre-release nem o 6.0.0 rascunho).
+        let neo = pick_release(&rel, Some(5)).expect("sem 5.x");
+        assert_eq!(neo.tag, "v5.0.3");
+        // Electron (linhagem 4): 4.4.3.
+        let el = pick_release(&rel, Some(4)).expect("sem 4.x");
+        assert_eq!(el.tag, "v4.4.3");
+        // Sem filtro: maior estavel geral = 5.0.3.
+        let geral = pick_release(&rel, None).expect("sem release");
+        assert_eq!(geral.tag, "v5.0.3");
+    }
+
+    #[test]
+    fn hydra_neo_5_0_2_para_5_0_3_e_electron_em_dia() {
+        // A lista tem 5.0.3 e 4.4.3; o "latest" do repo devolveria so o 4.4.3.
+        let v = releases_json(&[("v5.0.3", false, false), ("v4.4.3", false, false)]);
+        let rel = parse_github_releases(&v);
+
+        // Neo instalado 5.0.2 -> 5.0.3 disponivel.
+        let neo = pick_release(&rel, Some(5)).unwrap();
+        assert_eq!(compare_versions("5.0.2", &neo.tag), Some(Ordering::Less));
+
+        // Electron instalado 4.4.3 -> em dia.
+        let el = pick_release(&rel, Some(4)).unwrap();
+        assert_eq!(compare_versions("4.4.3", &el.tag), Some(Ordering::Equal));
+    }
+
+    #[test]
+    fn hydra_sem_linhagem_explicita_avisa_que_a_linha_pode_ter_sido_trocada() {
+        // Só existem 5.x: a linha 4 sumiu do repositório.
+        let v = releases_json(&[("v5.0.3", false, false)]);
+        let rel = parse_github_releases(&v);
+        assert!(pick_release(&rel, Some(4)).is_none());
+        // O item do Electron diz "não detectado" quando o Hydra 4 não está instalado.
+        let item = check_hydra_flavor("hydra", "Hydra Launcher (Electron)", Some(4), None, "x");
+        assert_eq!(item.status, "nao_configurado");
+    }
+
+    #[test]
+    fn timestamp_formatado_localmente() {
+        let s = format_stamp("2026-12-19T09:31:42.695704100-03:00");
+        assert!(s.starts_with("2026-12-19"), "timestamp: {s}");
+        assert!(s.len() == 16, "timestamp: {s}");
+        assert_eq!(format_stamp(""), "—");
+        // Sem fuso: nao quebra.
+        let s2 = format_stamp("2026-12-19T09:31:42");
+        assert!(s2.starts_with("2026-12-19"), "timestamp: {s2}");
     }
 
     #[test]
@@ -1310,6 +1706,54 @@ mod tests {
         );
         let item2 = check_vt(&cfg_empty, "http://127.0.0.1:1");
         assert_eq!(item2.status, "nao_configurado");
+    }
+
+    /// Mock da lista de releases do proprio app (canal estavel x beta).
+    fn mock_self_releases() -> (String, std::thread::JoinHandle<()>) {
+        let body = json!([
+            {"tag_name": "v1.2.0", "prerelease": false, "draft": false,
+             "published_at": "2026-12-19T10:00:00Z", "html_url": "u1",
+             "assets": [{"name": "pc-sentinel.exe", "browser_download_url": "https://github.com/slydtaz/pc-sentinel/releases/download/v1.2.0/pc-sentinel.exe", "size": 10}]},
+            {"tag_name": "v1.3.0-beta.2", "prerelease": true, "draft": false,
+             "published_at": "2026-12-20T10:00:00Z", "html_url": "u2", "assets": []},
+            {"tag_name": "v2.0.0", "prerelease": false, "draft": true,
+             "published_at": "2026-12-21T10:00:00Z", "html_url": "u3", "assets": []}
+        ])
+        .to_string();
+        mock_many(vec![(200, body.clone()), (200, body)])
+    }
+
+    #[test]
+    fn pc_sentinel_usa_a_lista_de_releases_e_respeita_o_canal() {
+        let (base, h) = mock_self_releases();
+        let estavel = check_pc_sentinel(false, &base);
+        assert_eq!(estavel.disponivel, "v1.2.0", "detalhe: {}", estavel.detalhe);
+        assert!(
+            estavel.detalhe.contains("estável"),
+            "detalhe: {}",
+            estavel.detalhe
+        );
+        let beta = check_pc_sentinel(true, &base);
+        assert_eq!(
+            beta.disponivel, "v1.3.0-beta.2",
+            "detalhe: {}",
+            beta.detalhe
+        );
+        assert!(beta.detalhe.contains("beta"), "detalhe: {}", beta.detalhe);
+        let _ = h.join();
+    }
+
+    #[test]
+    fn pc_sentinel_sem_releases_fica_informativo() {
+        let (base, h) = mock_many(vec![(404, "{}".into())]);
+        let item = check_pc_sentinel(false, &base);
+        assert_eq!(item.status, "informativo");
+        assert!(
+            item.detalhe.contains("Nenhum release"),
+            "detalhe: {}",
+            item.detalhe
+        );
+        let _ = h.join();
     }
 
     #[test]

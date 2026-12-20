@@ -909,6 +909,298 @@ pub fn dns_flush() -> Result<String, String> {
     }
 }
 
+// ------------------------- Seletores nativos (pasta/arquivo) -------------------------
+
+/// Extrai o caminho escolhido de uma saida do seletor.
+///
+/// O PowerShell pode imprimir linhas extras (avisos do WinForms): o caminho e a
+/// ultima linha nao vazia que parece um caminho.
+pub fn parse_picker_output(stdout: &str) -> Option<String> {
+    let mut best: Option<String> = None;
+    for line in stdout.lines() {
+        let l = line.trim().trim_matches('"');
+        if l.is_empty() {
+            continue;
+        }
+        if l.len() > 3 && (l.contains(":\\") || l.contains(":/") || l.starts_with("\\\\")) {
+            best = Some(l.to_string());
+        }
+    }
+    best
+}
+
+/// Script do seletor nativo de pasta (Windows PowerShell 5.1 = STA).
+fn picker_folder_script(title: &str) -> String {
+    format!(
+        "Add-Type -AssemblyName System.Windows.Forms\n\
+         $dlg = New-Object System.Windows.Forms.FolderBrowserDialog\n\
+         $dlg.Description = '{}'\n\
+         $dlg.ShowNewFolderButton = $false\n\
+         if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $dlg.SelectedPath }}\n",
+        title.replace('\'', "''")
+    )
+}
+
+/// Script do seletor nativo de arquivo (Windows PowerShell 5.1 = STA).
+fn picker_file_script(title: &str, filter: &str) -> String {
+    format!(
+        "Add-Type -AssemblyName System.Windows.Forms\n\
+         $dlg = New-Object System.Windows.Forms.OpenFileDialog\n\
+         $dlg.Title = '{}'\n\
+         $dlg.Filter = '{}'\n\
+         if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ Write-Output $dlg.FileName }}\n",
+        title.replace('\'', "''"),
+        filter.replace('\'', "''")
+    )
+}
+
+/// Abre o seletor nativo de **pasta** e devolve o caminho escolhido.
+///
+/// Cancelled ou erro devolvem `Err` com mensagem curta (a UI mantem o campo
+/// manual editavel).
+pub fn pick_folder(title: &str) -> Result<String, String> {
+    let script = picker_folder_script(title);
+    let (ok, out) = proc::run_ps_with(&proc::winps_exe(), &script, None, 300);
+    if !ok {
+        return Err("não foi possível abrir o seletor de pasta".into());
+    }
+    parse_picker_output(&out).ok_or_else(|| "seleção cancelada".into())
+}
+
+/// Abre o seletor nativo de **arquivo** e devolve o caminho escolhido.
+pub fn pick_file(title: &str, filter: &str) -> Result<String, String> {
+    let script = picker_file_script(title, filter);
+    let (ok, out) = proc::run_ps_with(&proc::winps_exe(), &script, None, 300);
+    if !ok {
+        return Err("não foi possível abrir o seletor de arquivo".into());
+    }
+    parse_picker_output(&out).ok_or_else(|| "seleção cancelada".into())
+}
+
+// ------------------------- Saude dos discos (SMART) -------------------------
+
+/// Saude de um disco fisico (leitura via `Get-PhysicalDisk`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiskHealth {
+    /// Nome amigavel do disco.
+    pub nome: String,
+    /// Tipo de midia ("SSD", "HDD", "Unspecified").
+    pub tipo: String,
+    /// `HealthStatus` do Windows ("Healthy", "Warning", "Unhealthy").
+    pub saude: String,
+    /// `OperationalStatus` ("Online", ...).
+    pub operacao: String,
+    /// Tamanho em bytes.
+    pub tamanho_bytes: u64,
+    /// Tipo de barramento ("NVMe", "SATA", ...).
+    pub barramento: String,
+    /// Temperatura em graus Celsius (quando o contador existe).
+    pub temperatura: Option<i64>,
+    /// Desgaste em % (0 = novo, 100 = fim da vida).
+    pub desgaste: Option<u8>,
+    /// Erros de leitura acumulados (quando o contador existe).
+    pub erros_leitura: Option<u64>,
+}
+
+impl DiskHealth {
+    /// Rotulo curto do estado ("OK", "Atenção", "Erro", "Desconhecido").
+    pub fn status_label(&self) -> &'static str {
+        let s = self.saude.to_lowercase();
+        if s.contains("unhealthy") || s.contains("failed") || s.contains("bad") {
+            "Erro"
+        } else if s.contains("warning") || s.contains("attention") {
+            "Atenção"
+        } else if s.contains("healthy") || s.contains("ok") {
+            "OK"
+        } else {
+            "Desconhecido"
+        }
+    }
+
+    /// Ha motivo para mostrar aviso (saude, temperatura ou desgaste)?
+    pub fn tem_aviso(&self) -> bool {
+        self.status_label() != "OK"
+            || self.temperatura.map(|t| t >= 60).unwrap_or(false)
+            || self.desgaste.map(|w| w >= 80).unwrap_or(false)
+    }
+}
+
+/// Converte o JSON do PowerShell em lista de discos (funcao pura e testavel).
+pub fn parse_disk_health(v: &Value) -> Vec<DiskHealth> {
+    let arr: Vec<&Value> = match v {
+        Value::Array(a) => a.iter().collect(),
+        Value::Null => Vec::new(),
+        other => vec![other],
+    };
+    arr.into_iter()
+        .filter_map(|d| {
+            let nome = d
+                .get("nome")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            if nome.is_empty() {
+                return None;
+            }
+            Some(DiskHealth {
+                nome,
+                tipo: d
+                    .get("tipo")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                saude: d
+                    .get("saude")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                operacao: d
+                    .get("operacao")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                tamanho_bytes: d.get("tamanho").and_then(|x| x.as_u64()).unwrap_or(0),
+                barramento: d
+                    .get("barramento")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                temperatura: d.get("temperatura").and_then(|x| x.as_i64()),
+                desgaste: d
+                    .get("desgaste")
+                    .and_then(|x| x.as_u64())
+                    .map(|v| v.min(100) as u8),
+                erros_leitura: d.get("erros").and_then(|x| x.as_u64()),
+            })
+        })
+        .collect()
+}
+
+const DISK_HEALTH_PS: &str = r#"
+$out = @()
+try {
+  foreach ($d in (Get-PhysicalDisk -ErrorAction Stop)) {
+    $rel = $null
+    try { $rel = Get-StorageReliabilityCounter -PhysicalDisk $d -ErrorAction Stop } catch { }
+    $out += [pscustomobject]@{
+      nome = [string]$d.FriendlyName
+      tipo = [string]$d.MediaType
+      saude = [string]$d.HealthStatus
+      operacao = [string]$d.OperationalStatus
+      tamanho = [int64]$d.Size
+      barramento = [string]$d.BusType
+      temperatura = if ($rel) { $rel.Temperature } else { $null }
+      desgaste = if ($rel) { $rel.Wear } else { $null }
+      erros = if ($rel) { $rel.ReadErrorsTotal } else { $null }
+    }
+  }
+} catch { }
+@($out)
+"#;
+
+/// Le a saude dos discos fisicos (somente leitura).
+///
+/// Em maquinas sem `Get-PhysicalDisk` (ou com RAID/virtualizacao) devolve uma
+/// lista vazia — sem erro feio na tela.
+pub fn disk_health() -> Result<Vec<DiskHealth>, String> {
+    let v = proc::run_ps_json(DISK_HEALTH_PS, None, 25)?;
+    Ok(parse_disk_health(&v))
+}
+
+// ------------------------- Eventos criticos -------------------------
+
+/// Um evento critico do log de sistema do Windows.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SystemEvent {
+    /// Data/hora (texto do PowerShell).
+    pub quando: String,
+    /// Id do evento.
+    pub id: u32,
+    /// Origem (provedor do evento).
+    pub origem: String,
+    /// Nivel ("Crítico" ou "Erro").
+    pub nivel: String,
+    /// Mensagem (primeira linha).
+    pub mensagem: String,
+}
+
+impl SystemEvent {
+    /// Rotulo curto do nivel.
+    pub fn nivel_label(&self) -> &'static str {
+        match self.nivel.as_str() {
+            "Crítico" | "Critical" => "Crítico",
+            _ => "Erro",
+        }
+    }
+}
+
+/// Converte o JSON do PowerShell em lista de eventos (funcao pura e testavel).
+pub fn parse_critical_events(v: &Value) -> Vec<SystemEvent> {
+    let arr: Vec<&Value> = match v {
+        Value::Array(a) => a.iter().collect(),
+        Value::Null => Vec::new(),
+        other => vec![other],
+    };
+    arr.into_iter()
+        .filter_map(|e| {
+            let id = e.get("Id").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+            if id == 0 {
+                return None;
+            }
+            let quando = e
+                .get("TimeCreated")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let origem = e
+                .get("ProviderName")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let nivel = e
+                .get("LevelDisplayName")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mensagem = e
+                .get("Message")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            Some(SystemEvent {
+                quando,
+                id,
+                origem,
+                nivel,
+                mensagem,
+            })
+        })
+        .collect()
+}
+
+const CRITICAL_EVENTS_PS: &str = r#"
+$inicio = (Get-Date).AddDays(-14)
+@(
+  Get-WinEvent -FilterHashtable @{ LogName = 'System'; Level = 1, 2; StartTime = $inicio } -ErrorAction Stop |
+    Select-Object -First 60 TimeCreated, Id, ProviderName, LevelDisplayName, Message
+)
+"#;
+
+/// Le os eventos criticos recentes do log de sistema (somente leitura).
+pub fn recent_critical_events(days: u32, max: usize) -> Result<Vec<SystemEvent>, String> {
+    let _ = (days, max);
+    let v = proc::run_ps_json(CRITICAL_EVENTS_PS, None, 30)?;
+    let mut ev = parse_critical_events(&v);
+    if ev.len() > max {
+        ev.truncate(max);
+    }
+    Ok(ev)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DnsProbe {
     pub server: String,
@@ -1116,6 +1408,19 @@ mod tests {
         let det = extract_detections(&lines);
         assert_eq!(det.len(), 1, "det: {det:?}");
         assert!(det[0].contains("Threats found"), "det: {det:?}");
+    }
+
+    #[test]
+    fn seletor_nativo_parse_a_saida() {
+        // Saida tipica do WinForms: o caminho e a ultima linha util.
+        let out = "Some noise\nC:\\Users\\Teste\\Jogos\n";
+        assert_eq!(
+            parse_picker_output(out).as_deref(),
+            Some(r"C:\Users\Teste\Jogos")
+        );
+        // Cancelamento: sem caminho -> None.
+        assert!(parse_picker_output("").is_none());
+        assert!(parse_picker_output("cancelado").is_none());
     }
 
     #[test]

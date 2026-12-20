@@ -23,12 +23,499 @@ pub const TOOL_HINTS: &[(&str, &str)] = &[
     ("defrag", "Desfragmentação"),
     ("wsus", "WSUS Offline"),
     ("windows update", "Windows Update"),
+    // Tron v13 substituiu o CCleaner pelo BleachBit (com whitelist de cookies).
+    ("bleachbit", "BleachBit"),
     ("ccleaner", "CCleaner"),
     ("debloat", "Debloat"),
     ("telemetry", "Remoção de telemetria"),
     ("restore point", "Ponto de restauração"),
     ("chkdsk", "CHKDSK"),
 ];
+
+// ------------------------- Dicionario pt-BR das opcoes -------------------------
+
+/// Ajuda em pt-BR de uma opcao do TronScript (v12/v13).
+///
+/// Toda opcao reconhecida pelo app tem uma entrada aqui: `title` e o texto
+/// curto ao lado do interruptor e o resto vai no tooltip. Opcoes de versoes
+/// futuras sem entrada aqui caem no fallback rotulado (nunca inventado).
+#[derive(Debug, Clone, Copy)]
+pub struct TronVarHelp {
+    /// Nome canonico da variavel no settings do Tron.
+    pub var: &'static str,
+    /// Switch equivalente na linha de comando.
+    pub switch: &'static str,
+    /// Titulo curto em pt-BR (vai ao lado do interruptor).
+    pub title: &'static str,
+    /// O que a opcao faz de verdade.
+    pub what: &'static str,
+    /// Efeito de ligar.
+    pub effect_on: &'static str,
+    /// Efeito de desligar.
+    pub effect_off: &'static str,
+    /// Padrao do Tron quando conhecido.
+    pub default_on: Option<bool>,
+    /// Cautela (dados que saem, reinicio, risco).
+    pub caution: Option<&'static str>,
+}
+
+/// Catalogo pt-BR das opcoes do TronScript 12.x/13.x.
+pub const VAR_HELP: &[TronVarHelp] = &[
+    TronVarHelp {
+        var: "AUTORUN",
+        switch: "-a",
+        title: "Execução automática",
+        what: "Roda o TronScript sem a tela de boas-vindas e sem as perguntas interativas. Implica aceitar a licença (-e) e combina com -np para seguir até o fim sem parar.",
+        effect_on: "O Tron arranca sozinho, em modo não interativo.",
+        effect_off: "O Tron abre as perguntas normais antes de começar.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "AUTORUN_IN_SAFE_MODE",
+        switch: "-asm",
+        title: "Automático em Modo de Segurança",
+        what: "Reinicia o PC e reexecuta o Tron em Modo de Segurança antes de rodar (comportamento legado). Use só se suspeitar de malware ativo que impeça a execução normal.",
+        effect_on: "O PC reinicia em Modo de Segurança e o Tron volta a rodar lá.",
+        effect_off: "O Tron roda no Windows normal.",
+        default_on: Some(false),
+        caution: Some("Reinicia o computador sem avisar. É um recurso legado: o Modo de Segurança não existe em todas as edições do Windows."),
+    },
+    TronVarHelp {
+        var: "DRY_RUN",
+        switch: "-d",
+        title: "Simulação",
+        what: "Percorre o script inteiro sem aplicar as correções: serve para ver o que o Tron faria. Nada é alterado no Windows.",
+        effect_on: "Só mostra o que seria feito.",
+        effect_off: "Executa as correções de verdade.",
+        default_on: Some(false),
+        caution: Some("A simulação só é garantida se o script do Tron respeitar o -d; confira o log ao final para conferir."),
+    },
+    TronVarHelp {
+        var: "DEV_MODE",
+        switch: "-dev",
+        title: "Modo desenvolvedor",
+        what: "Ignora a detecção de versão do Windows e deixa o script rodar em sistemas não suportados.",
+        effect_on: "O Tron roda mesmo fora dos sistemas suportados.",
+        effect_off: "O Tron recusa rodar em um Windows não suportado.",
+        default_on: Some(false),
+        caution: Some("Perigoso: em um Windows incompatível o script pode deixar o sistema quebrado."),
+    },
+    TronVarHelp {
+        var: "EULA_ACCEPTED",
+        switch: "-e",
+        title: "Aceitar licença (EULA)",
+        what: "Suprime a tela de aceite do aviso de licença do TronScript. A execução automática (-a) já implica esta opção.",
+        effect_on: "A tela de licença é pulada.",
+        effect_off: "A tela de licença aparece.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "EMAIL_REPORT",
+        switch: "-er",
+        title: "Enviar relatório por e-mail",
+        what: "Envia o log e o relatório pós-execução para o e-mail configurado em SwithMailSettings.xml (o arquivo precisa estar configurado antes).",
+        effect_on: "O relatório sai da máquina por e-mail.",
+        effect_off: "Nada é enviado por e-mail.",
+        default_on: Some(false),
+        caution: Some("Dados da sua máquina saem para fora. Só ligue se você configurou o destinatário de propósito."),
+    },
+    TronVarHelp {
+        var: "PRESERVE_METRO_APPS",
+        switch: "-m",
+        title: "Preservar apps pré-instalados",
+        what: "Mantém os aplicativos que vieram de fábrica com o Windows/PC durante a remoção de programas.",
+        effect_on: "Os apps de fábrica continuam instalados.",
+        effect_off: "Os apps de fábrica podem ser removidos.",
+        default_on: Some(true),
+        caution: Some("A opção de pular o Debloat (-sdb) implica esta."),
+    },
+    TronVarHelp {
+        var: "NO_PAUSE",
+        switch: "-np",
+        title: "Sem pausa no fim",
+        what: "Pula a pausa final do script (a espera para pressionar uma tecla).",
+        effect_on: "O script termina e a janela fecha sozinha.",
+        effect_off: "O script fica esperando no fim.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "AUTO_SHUTDOWN",
+        switch: "-o",
+        title: "Desligar ao terminar",
+        what: "Desliga o PC quando o Tron termina a execução.",
+        effect_on: "O PC desliga sozinho ao final.",
+        effect_off: "O PC continua ligado.",
+        default_on: Some(false),
+        caution: Some("Desliga o PC sem pedir confirmação. Salve o que estiver aberto antes."),
+    },
+    TronVarHelp {
+        var: "PRESERVE_POWER_SCHEME",
+        switch: "-p",
+        title: "Preservar plano de energia",
+        what: "Mantém o seu plano de energia. Sem esta opção o Tron redefine o plano de energia para o padrão do Windows no final.",
+        effect_on: "Seu plano de energia é mantido.",
+        effect_off: "O plano de energia volta ao padrão do Windows.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "PRESERVE_MALWAREBYTES",
+        switch: "-pmb",
+        title: "Preservar Malwarebytes",
+        what: "Não desinstala o Malwarebytes que o próprio Tron instalou durante a execução.",
+        effect_on: "O Malwarebytes continua instalado.",
+        effect_off: "O Malwarebytes instalado pelo Tron é removido no fim.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "AUTO_REBOOT_DELAY",
+        switch: "-r",
+        title: "Reinício automático (15 s)",
+        what: "Reinicia o PC ao final da execução. Com esta opção o Tron espera 15 segundos antes de reiniciar.",
+        effect_on: "O PC reinicia sozinho ao final.",
+        effect_off: "O PC não reinicia ao final.",
+        default_on: Some(false),
+        caution: Some("Reinicia o computador. Feche e salve tudo antes."),
+    },
+    TronVarHelp {
+        var: "SKIP_ANTIVIRUS_SCANS",
+        switch: "-sa",
+        title: "Pular todos os scans de antivírus",
+        what: "Pula de uma vez o AdwCleaner, o Kaspersky (KVRT), o Malwarebytes e o SAV.",
+        effect_on: "Nenhum scanner de antivírus roda.",
+        effect_off: "Os scanners rodam normalmente.",
+        default_on: Some(false),
+        caution: Some("O PC fica sem varredura de malware nesta execução."),
+    },
+    TronVarHelp {
+        var: "SKIP_ADWCLEANER_SCAN",
+        switch: "-sac",
+        title: "Pular AdwCleaner",
+        what: "Pula a varredura do AdwCleaner (adware, extensões de navegador, sequestro de página inicial).",
+        effect_on: "O AdwCleaner não roda.",
+        effect_off: "O AdwCleaner roda.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "SKIP_KASPERSKY_SCAN",
+        switch: "-sk",
+        title: "Pular Kaspersky (KVRT)",
+        what: "Pula a varredura do Kaspersky Virus Removal Tool (remoção de malware).",
+        effect_on: "O KVRT não roda.",
+        effect_off: "O KVRT roda.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "SKIP_MBAM_INSTALL",
+        switch: "-sm",
+        title: "Pular Malwarebytes",
+        what: "Pula a instalação e a execução do Malwarebytes.",
+        effect_on: "O Malwarebytes não é instalado.",
+        effect_off: "O Malwarebytes é instalado e roda.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "SKIP_APP_PATCHES",
+        switch: "-sap",
+        title: "Pular correções de aplicativos",
+        what: "Não aplica correções (patches) em aplicativos instalados — hoje o Tron atualiza o 7-Zip embutido.",
+        effect_on: "Nenhuma correção de app é aplicada.",
+        effect_off: "As correções de app são aplicadas.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "SKIP_COOKIE_CLEANUP",
+        switch: "-scc",
+        title: "Pular limpeza de cookies",
+        what: "Pula a limpeza de cookies do navegador. Sem esta opção o Tron já preserva a maioria dos cookies de login; com ela, TODOS os cookies são preservados.",
+        effect_on: "Nenhum cookie é apagado.",
+        effect_off: "Cookies de navegação (e alguns de login) são limpos.",
+        default_on: Some(false),
+        caution: Some("Preserva todos os cookies: alguns sites podem pedir login de novo."),
+    },
+    TronVarHelp {
+        var: "SKIP_CUSTOM_SCRIPTS",
+        switch: "-scs",
+        title: "Pular scripts customizados",
+        what: "Não executa os arquivos .bat que existirem na pasta do Tron (Etapa 9).",
+        effect_on: "Os .bat da pasta do Tron não rodam.",
+        effect_off: "Os .bat da pasta do Tron rodam.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "SKIP_DEFRAG",
+        switch: "-sd",
+        title: "Pular desfragmentação",
+        what: "Força a pular a desfragmentação mesmo em disco de estado sólido (HDD). O padrão é pular automaticamente em SSD.",
+        effect_on: "A desfragmentação não roda.",
+        effect_off: "A desfragmentação roda (em HDD).",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "SKIP_DEBLOAT",
+        switch: "-sdb",
+        title: "Pular Debloat",
+        what: "Pula a remoção de programas pré-instalados de fábrica (bloatware).",
+        effect_on: "Nenhum app de fábrica é removido.",
+        effect_off: "Os apps de fábrica podem ser removidos.",
+        default_on: Some(false),
+        caution: Some("Esta opção implica preservar os apps pré-instalados (-m)."),
+    },
+    TronVarHelp {
+        var: "SKIP_DEBLOAT_UPDATE",
+        switch: "-sdu",
+        title: "Pular atualização do Debloat",
+        what: "Não baixa as listas novas de programas para remover antes da Etapa 2 (evita uso de rede e demora).",
+        effect_on: "O Tron usa a lista de Debloat que já está no PC.",
+        effect_off: "O Tron atualiza a lista de Debloat (usa a rede).",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "SKIP_DISM_CLEANUP",
+        switch: "-sdc",
+        title: "Pular limpeza com DISM",
+        what: "Pula o comando DISM /StartComponentCleanup, que limpa a loja de componentes do Windows (WinSxS).",
+        effect_on: "O DISM não roda.",
+        effect_off: "O DISM roda (pode demorar bastante).",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "SKIP_EVENT_LOG_CLEAR",
+        switch: "-se",
+        title: "Pular limpeza de logs de eventos",
+        what: "Não faz backup nem limpa os logs de eventos do Windows (Visualizador de Eventos).",
+        effect_on: "Os logs de eventos são preservados.",
+        effect_off: "Os logs de eventos são copiados e limpos.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "SKIP_ONEDRIVE_REMOVAL",
+        switch: "-sor",
+        title: "Pular remoção do OneDrive",
+        what: "Não desinstala nem desvincula o OneDrive, mesmo que esteja em uso.",
+        effect_on: "O OneDrive continua instalado.",
+        effect_off: "O OneDrive é removido.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "SKIP_PAGEFILE_RESET",
+        switch: "-spr",
+        title: "Pular reset do arquivo de paginação",
+        what: "Não redefine o arquivo de paginação (pagefile.sys) para a opção \"deixar o Windows gerenciar\".",
+        effect_on: "O arquivo de paginação continua como está.",
+        effect_off: "O arquivo de paginação é redefinido.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "SKIP_TELEMETRY_REMOVAL",
+        switch: "-str",
+        title: "Só desligar telemetria",
+        what: "Em vez de remover os componentes de telemetria do Windows, apenas desliga o envio de dados de diagnóstico.",
+        effect_on: "A telemetria é desligada, mas os componentes continuam instalados.",
+        effect_off: "Os componentes de telemetria são removidos.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "SKIP_WINDOWS_UPDATES",
+        switch: "-swu",
+        title: "Pular Windows Update",
+        what: "Pula as atualizações do Windows (as offline e as online).",
+        effect_on: "O Windows Update não roda.",
+        effect_off: "O Windows Update roda.",
+        default_on: Some(false),
+        caution: Some("O PC fica sem as correções de segurança do Windows nesta execução."),
+    },
+    TronVarHelp {
+        var: "SKIP_WSUS_OFFLINE",
+        switch: "-swo",
+        title: "Pular WSUS offline",
+        what: "Não usa o pacote WSUS Offline que existir na pasta do Tron (as atualizações online ainda são tentadas).",
+        effect_on: "O WSUS Offline não é usado.",
+        effect_off: "O WSUS Offline é usado, se estiver na pasta.",
+        default_on: Some(false),
+        caution: None,
+    },
+    TronVarHelp {
+        var: "UPLOAD_DEBUG_LOGS",
+        switch: "-udl",
+        title: "Enviar logs ao autor do Tron",
+        what: "Envia o tron.log e um identificador do sistema para o desenvolvedor do TronScript.",
+        effect_on: "Os logs são enviados para fora da máquina.",
+        effect_off: "Nada é enviado.",
+        default_on: Some(false),
+        caution: Some("Sai dados da sua máquina. Só ligue se quiser ajudar o projeto."),
+    },
+    TronVarHelp {
+        var: "UNICORN_POWER_MODE",
+        switch: "-upm",
+        title: "Modo Unicórnio",
+        what: "Modo \"turbina\" do autor do Tron: roda partes do script de forma mais agressiva e mais verbosa. É uma curtosia do autor, sem efeito garantido.",
+        effect_on: "O script roda no modo experimental.",
+        effect_off: "O script roda normalmente.",
+        default_on: Some(false),
+        caution: Some("Modo experimental: o resultado é imprevisível."),
+    },
+    TronVarHelp {
+        var: "VERBOSE",
+        switch: "-v",
+        title: "Saída detalhada",
+        what: "Mostra a saída completa dos programas chamados (AdwCleaner, KVRT, DISM…).",
+        effect_on: "O log fica muito maior e a execução mais lenta.",
+        effect_off: "O log fica resumido.",
+        default_on: Some(false),
+        caution: Some("Deixa a execução bem mais lenta em máquinas com muitos arquivos."),
+    },
+    TronVarHelp {
+        var: "SELF_DESTRUCT",
+        switch: "-x",
+        title: "Autodestruição",
+        what: "O Tron apaga a própria pasta de instalação ao terminar. Os logs ficam.",
+        effect_on: "A pasta do Tron é apagada depois da execução.",
+        effect_off: "A pasta do Tron é mantida.",
+        default_on: Some(false),
+        caution: Some("Depois disso o app perde a instalação detectada do Tron e o caminho configurado deixa de existir."),
+    },
+];
+
+/// Grafias alternativas (typos do settings e renomes historicos) -> nome canonico.
+fn canonical_var(up: &str) -> &'static str {
+    match up {
+        "SKIP_KASKPERSKY_SCAN" | "SKIP_KASPERSKY" | "SKIP_KASPERSKY_SCAN" => "SKIP_KASPERSKY_SCAN",
+        "SKIP_ADWCLEANER" => "SKIP_ADWCLEANER_SCAN",
+        "SKIP_MBAM" => "SKIP_MBAM_INSTALL",
+        "SKIP_WU" => "SKIP_WINDOWS_UPDATES",
+        "SKIP_ONEDRIVE" => "SKIP_ONEDRIVE_REMOVAL",
+        "SKIP_TELEMETRY" => "SKIP_TELEMETRY_REMOVAL",
+        "SKIP_PAGEFILE" => "SKIP_PAGEFILE_RESET",
+        "SKIP_EVENT_LOG" => "SKIP_EVENT_LOG_CLEAR",
+        "SKIP_COOKIES" => "SKIP_COOKIE_CLEANUP",
+        "SKIP_DISM" => "SKIP_DISM_CLEANUP",
+        "SKIP_CUSTOM" => "SKIP_CUSTOM_SCRIPTS",
+        "SKIP_DEBO" => "SKIP_DEBLOAT",
+        "SKIP_APP_PATCH" => "SKIP_APP_PATCHES",
+        "SKIP_WSUS" => "SKIP_WSUS_OFFLINE",
+        "SKIP_ANTIVIRUS" => "SKIP_ANTIVIRUS_SCANS",
+        "SKIP_DEFRAGMENTATION" => "SKIP_DEFRAG",
+        "UNICORN" => "UNICORN_POWER_MODE",
+        "DRYRUN" => "DRY_RUN",
+        "AUTORUN_SAFE_MODE" => "AUTORUN_IN_SAFE_MODE",
+        "AUTO_REBOOT" => "AUTO_REBOOT_DELAY",
+        "AUTO_SHUTDOWN_DELAY" => "AUTO_SHUTDOWN",
+        _ => "",
+    }
+}
+
+/// Normaliza o nome de uma variavel do Tron (maiusculas + correcoes de grafia).
+pub fn normalize_var(var: &str) -> String {
+    let up = var.trim().to_uppercase();
+    let canon = canonical_var(&up);
+    if canon.is_empty() {
+        up
+    } else {
+        canon.to_string()
+    }
+}
+
+/// Ajuda pt-BR de uma variavel do Tron (`None` = opcao desconhecida).
+pub fn var_help(var: &str) -> Option<TronVarHelp> {
+    let norm = normalize_var(var);
+    VAR_HELP.iter().find(|h| h.var == norm).copied()
+}
+
+/// Titulo curto em pt-BR de uma opcao do Tron.
+///
+/// Opcao conhecida: titulo do dicionario. Opcao desconhecida (Tron futuro):
+/// rotulo explicito — nunca um nome de variavel em ingles cru.
+pub fn option_title(var: &str) -> String {
+    match var_help(var) {
+        Some(h) => h.title.to_string(),
+        None => "Opção do Tron (não traduzida)".to_string(),
+    }
+}
+
+/// Traduz o valor bruto do settings (`yes`/`no`) para pt-BR.
+pub fn default_value_ptbr(default: &str) -> String {
+    match default.trim().to_lowercase().as_str() {
+        "no" | "false" | "0" | "" => "desligado".to_string(),
+        "yes" | "true" | "1" => "ligado".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Selo compacto do valor padrao do Tron (traduzido, com caso especial do -r).
+pub fn default_badge(var: &str, default: &str) -> String {
+    let raw = default.trim().to_lowercase();
+    if normalize_var(var) == "AUTO_REBOOT_DELAY" {
+        return match raw.as_str() {
+            "15" => "padrão: 15 s".to_string(),
+            "" | "no" | "false" | "0" => "padrão: desligado".to_string(),
+            other => format!("padrão: {other} s"),
+        };
+    }
+    format!("padrão: {}", default_value_ptbr(default))
+}
+
+/// Tooltip completo (pt-BR) de uma opcao: o que faz, variavel/switch, efeito,
+/// padrao, cautela e — por ultimo — o texto original do Tron.
+///
+/// O texto original em ingles so aparece na ultima linha, rotulado; nunca e o
+/// texto principal (era a reclamacao central do usuario na v1.0).
+pub fn option_tooltip(opt: &TronOption) -> String {
+    let mut t = String::new();
+    match var_help(&opt.var) {
+        Some(h) => {
+            t.push_str(h.what);
+            t.push_str("\n\n");
+            t.push_str(&format!("Variável: {} · switch: {}", h.var, h.switch));
+            t.push('\n');
+            t.push_str(&format!("Ligado: {}", h.effect_on));
+            t.push('\n');
+            t.push_str(&format!("Desligado: {}", h.effect_off));
+            if let Some(c) = h.caution {
+                t.push_str("\n\nCautela: ");
+                t.push_str(c);
+            }
+        }
+        None => {
+            t.push_str(
+                "Opção do Tron ainda não traduzida pelo PC Sentinel (provavelmente uma versão mais nova do TronScript).\n\nO app não descreve o efeito desta opção para não inventar comportamento — confira o texto original do Tron no fim do tooltip.",
+            );
+            t.push_str(&format!(
+                "\n\nVariável: {} · switch: {}",
+                opt.var,
+                opt.switch.clone().unwrap_or_default()
+            ));
+        }
+    }
+    t.push_str(&format!(
+        "\nPadrão do Tron: {}",
+        default_value_ptbr(&opt.default)
+    ));
+    if opt.is_skip {
+        t.push_str("\nÉ uma opção SKIP: ligada, o Tron pula a etapa correspondente.");
+    }
+    if !opt.desc.trim().is_empty() {
+        t.push_str("\n\nOriginal (EN): ");
+        t.push_str(opt.desc.trim());
+    }
+    t
+}
 
 const EXCLUDED_SWITCH_VARS: &[&str] = &["CONFIG_DUMP", "HELP"];
 const PRESERVE_VARS: &[&str] = &[
@@ -490,25 +977,58 @@ pub fn parse_tron(root: &Path) -> TronInfo {
     info
 }
 
+/// Normaliza um caminho manual do TronScript: aceita a pasta ou o `tron.bat`.
+fn tron_dir_from_path(configured: &str) -> PathBuf {
+    let p = PathBuf::from(configured.trim());
+    if p.file_name()
+        .and_then(|s| s.to_str())
+        .map(|s| s.eq_ignore_ascii_case("tron.bat"))
+        .unwrap_or(false)
+    {
+        p.parent().map(|x| x.to_path_buf()).unwrap_or(p.clone())
+    } else {
+        p
+    }
+}
+
+/// Procura o TronScript.
+///
+/// Sem `cfg`, faz a busca automatica. Com `cfg`:
+/// - `tron_auto_detect` **desligado**: vale **so** o caminho manual informado
+///   (se estiver vazio, nada e detectado — a UI mostra "informe o caminho");
+/// - `tron_auto_detect` **ligado**: o caminho manual (se existir) e usado como
+///   atalho e, se nao servir, a busca automatica assume.
 pub fn discover(cfg: Option<&crate::core::config::Config>) -> Option<TronInfo> {
     if let Some(c) = cfg {
-        if let Some(configured) = c.get_str("tron_path") {
-            let p = PathBuf::from(configured);
-            let dir = if p
-                .file_name()
-                .and_then(|s| s.to_str())
-                .map(|s| s.eq_ignore_ascii_case("tron.bat"))
-                .unwrap_or(false)
-            {
-                p.parent().map(|x| x.to_path_buf()).unwrap_or(p.clone())
-            } else {
-                p
-            };
+        let auto = c.get_bool("tron_auto_detect");
+        let manual = c
+            .get_str("tron_path")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if !auto {
+            // So o caminho manual vale.
+            let configured = manual?;
+            let dir = tron_dir_from_path(&configured);
             return if dir.join("tron.bat").exists() {
                 Some(parse_tron(&dir))
             } else {
                 None
             };
+        }
+        // Com deteccao automatica ligada, o caminho manual e um atalho valido.
+        if let Some(configured) = &manual {
+            let dir = tron_dir_from_path(configured);
+            if dir.join("tron.bat").exists() {
+                return Some(parse_tron(&dir));
+            }
+        }
+        // A instalacao **gerenciada pelo app** (baixada pelo proprio PC Sentinel)
+        // tem prioridade: e a versao que o app instalou e atualizou.
+        if let Some(m) = c.get_str("tron_managed_path") {
+            let dir = tron_dir_from_path(&m);
+            if dir.join("tron.bat").exists() {
+                return Some(parse_tron(&dir));
+            }
         }
     }
     let home = std::env::var("USERPROFILE")
@@ -589,8 +1109,7 @@ pub fn presets() -> Vec<(&'static str, Selection)> {
         m.insert("NO_PAUSE".into(), true);
         m
     };
-    let mut padrao = base();
-    padrao.entry("AUTORUN".into()).or_insert(true);
+    let padrao = base();
 
     // "So antivirus": pula debloat, limpezas, otimizacoes, scripts customizados,
     // rede e Windows Update; deixa ligado apenas os scans de antivirus.
@@ -636,6 +1155,23 @@ pub fn build_args(info: &TronInfo, selected: &Selection) -> Vec<String> {
     args
 }
 
+/// Acrescenta o switch de simulacao (`-d`) aos args, sem duplicar.
+pub fn with_dry_run(args: &[String]) -> Vec<String> {
+    let mut out = args.to_vec();
+    if !out.iter().any(|a| a == "-d") {
+        out.push("-d".into());
+    }
+    out
+}
+
+/// Os switches atuais pedem reinicio/desligamento no fim da execucao?
+///
+/// (`-r` reinicia, `-o` desliga, `-asm` reinicia em Modo de Seguraanca.)
+pub fn requests_reboot(args: &[String]) -> bool {
+    args.iter()
+        .any(|a| matches!(a.as_str(), "-r" | "-o" | "-asm"))
+}
+
 pub fn preview_plan(info: &TronInfo, selected: &Selection) -> Vec<PlanItem> {
     let mut items = Vec::new();
     for opt in &info.options {
@@ -648,7 +1184,7 @@ pub fn preview_plan(info: &TronInfo, selected: &Selection) -> Vec<PlanItem> {
         } else {
             opt.stage.clone()
         };
-        let text = format!("{stage}: {} ({sw})", opt.label());
+        let text = format!("{stage}: {} ({sw})", option_title(&opt.var));
         if opt.is_skip {
             items.push(PlanItem {
                 text,
@@ -898,6 +1434,8 @@ pub fn start_run(
     record_run(json!({
         "started_at": started, "profile": profile_name, "args": args,
         "version": info.version, "log_path": log_path.to_string_lossy(),
+        // O PID permite reatachar a execucao depois de fechar/reabrir o app.
+        "pid": handle.pid,
     }));
     Ok(handle)
 }
@@ -1302,6 +1840,91 @@ mod tests {
     }
 
     #[test]
+    fn deteccao_automatica_desligada_usa_so_o_caminho_manual() {
+        let root = tmp_root("auto-off");
+        make_fixture(&root);
+        let cfg_path = root.join("cfg.json");
+        let mut cfg = crate::core::config::Config::new(None, Some(cfg_path));
+        cfg.set("tron_path", serde_json::json!(root.to_string_lossy()));
+        // Automatico LIGADO: encontra pelo caminho configurado.
+        cfg.set("tron_auto_detect", serde_json::json!(true));
+        assert!(discover(Some(&cfg)).is_some());
+        // Automatico DESLIGADO e caminho manual invalido: nao encontra nada
+        // (a deteccao automatica nao "vaza" o caminho).
+        cfg.set("tron_path", serde_json::json!("C:\\nao\\existe\\tron"));
+        cfg.set("tron_auto_detect", serde_json::json!(false));
+        assert!(discover(Some(&cfg)).is_none());
+        // Com o caminho manual correto, funciona mesmo com o automatico off.
+        cfg.set("tron_path", serde_json::json!(root.to_string_lossy()));
+        assert!(discover(Some(&cfg)).is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deteccao_automatica_desligada_sem_caminho_nao_busca_nada() {
+        // Sem caminho manual e com o automatico DESLIGADO: nada e detectado
+        // (a busca automatica nao "vaza" o caminho).
+        let root = tmp_root("auto-off-sem-caminho");
+        make_fixture(&root);
+        let mut cfg = crate::core::config::Config::new(None, Some(root.join("cfg.json")));
+        cfg.set("tron_path", serde_json::Value::Null);
+        cfg.set("tron_auto_detect", serde_json::json!(false));
+        assert!(
+            discover(Some(&cfg)).is_none(),
+            "com a deteccao automatica desligada e sem caminho manual, nada deve ser detectado"
+        );
+        // Ligando a deteccao automatica, a busca volta a funcionar (o resultado
+        // depende da maquina; o que nao pode acontecer e devolver o caminho
+        // manual invalido).
+        cfg.set("tron_auto_detect", serde_json::json!(true));
+        if let Some(f) = discover(Some(&cfg)) {
+            assert_ne!(
+                f.root.to_string_lossy().replace('/', "\\"),
+                root.to_string_lossy().replace('/', "\\"),
+                "nao devolveu o caminho manual invalido"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rotulos_pt_br_dos_estagios() {
+        assert_eq!(stage_label("stage_0_prep"), Some("Preparação"));
+        assert_eq!(
+            stage_label("stage_1_tempclean"),
+            Some("Limpeza de temporários")
+        );
+        assert_eq!(stage_label("stage_2_de-bloat"), Some("Debloat"));
+        assert_eq!(stage_label("stage_3_disinfect"), Some("Desinfecção"));
+        assert_eq!(stage_label("stage_4_repair"), Some("Reparo"));
+        assert_eq!(stage_label("stage_5_patch"), Some("Patches"));
+        assert_eq!(stage_label("stage_6_optimize"), Some("Otimização"));
+        assert_eq!(stage_label("stage_7_wrap-up"), Some("Finalização"));
+        assert_eq!(
+            stage_label("stage_9_manual_tools"),
+            Some("Ferramentas manuais")
+        );
+        // Estagio desconhecido: sem invencao.
+        assert_eq!(stage_label("stage_42_futuro"), None);
+        assert_eq!(stage_label("nao_e_stage"), None);
+        // Todo rotulo devolvido e pt-BR (sem "_" nem minusculas de log).
+        for s in [
+            "stage_0_prep",
+            "stage_1_tempclean",
+            "stage_2_de-bloat",
+            "stage_3_disinfect",
+            "stage_4_repair",
+            "stage_5_patch",
+            "stage_6_optimize",
+            "stage_7_wrap-up",
+            "stage_9_manual_tools",
+        ] {
+            let lbl = stage_label(s).unwrap();
+            assert!(!lbl.contains('_'), "{lbl} ainda parece nome cru de log");
+        }
+    }
+
+    #[test]
     fn discover_config_path_and_none() {
         let root = tmp_root("discover");
         make_fixture(&root);
@@ -1319,6 +1942,9 @@ mod tests {
         std::fs::create_dir_all(&empty).unwrap();
         let mut cfg2 = crate::core::config::Config::new(None, Some(empty.join("cfg.json")));
         cfg2.set("tron_path", serde_json::json!(empty.to_string_lossy()));
+        // Com a deteccao automatica DESLIGADA, um caminho sem `tron.bat` nao
+        // encontra nada (so o caminho manual vale).
+        cfg2.set("tron_auto_detect", serde_json::json!(false));
         assert!(discover(Some(&cfg2)).is_none());
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&empty);
@@ -1721,6 +2347,434 @@ mod tests {
         assert_eq!(sobras.len(), 1, "sobrou arquivo temporario: {sobras:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    // ------------------ Dicionario pt-BR das opcoes ------------------
+
+    /// Todas as flags gerais do Tron (v12/v13) tem de estar no dicionario.
+    const GENERAL_FLAGS: &[&str] = &[
+        "AUTORUN",
+        "AUTORUN_IN_SAFE_MODE",
+        "DRY_RUN",
+        "DEV_MODE",
+        "EULA_ACCEPTED",
+        "EMAIL_REPORT",
+        "PRESERVE_METRO_APPS",
+        "NO_PAUSE",
+        "AUTO_SHUTDOWN",
+        "PRESERVE_POWER_SCHEME",
+        "PRESERVE_MALWAREBYTES",
+        "AUTO_REBOOT_DELAY",
+        "UNICORN_POWER_MODE",
+        "UPLOAD_DEBUG_LOGS",
+        "VERBOSE",
+        "SELF_DESTRUCT",
+    ];
+
+    #[test]
+    fn dicionario_cobre_todas_as_opcoes_conhecidas() {
+        // 1) O catalogo do fixture (v12).
+        for (_, var) in FULL_SWITCHES {
+            assert!(
+                var_help(var).is_some(),
+                "variavel do catalogo sem entrada no dicionario: {var}"
+            );
+        }
+        // 2) As flags gerais (v12/v13).
+        for var in GENERAL_FLAGS {
+            assert!(var_help(var).is_some(), "flag geral sem dicionario: {var}");
+        }
+        // 3) Todos os SKIP_* do catalogo real do settings.
+        for v in VAR_HELP.iter().filter(|h| h.var.starts_with("SKIP_")) {
+            assert!(
+                v.title.len() > 3 && !v.title.is_empty(),
+                "titulo vazio: {}",
+                v.var
+            );
+        }
+    }
+
+    #[test]
+    fn dicionario_normaliza_typos_e_grafias_historicas() {
+        // Typo do settings v12: SKIP_KASKPERSKY_SCAN.
+        assert_eq!(normalize_var("SKIP_KASKPERSKY_SCAN"), "SKIP_KASPERSKY_SCAN");
+        assert!(var_help("SKIP_KASKPERSKY_SCAN").is_some());
+        assert!(var_help("skip_kaskpersky_scan").is_some());
+        // Maiusculas/espacos.
+        assert_eq!(normalize_var("  skip_debloat "), "SKIP_DEBLOAT");
+        // Renomes historicos aceitos.
+        for alias in [
+            "SKIP_MBAM",
+            "SKIP_ADWCLEANER",
+            "SKIP_WU",
+            "SKIP_ONEDRIVE",
+            "UNICORN",
+            "DRYRUN",
+            "AUTORUN_SAFE_MODE",
+        ] {
+            assert!(var_help(alias).is_some(), "alias sem dicionario: {alias}");
+        }
+        // Variavel desconhecida continua desconhecida (sem inventar).
+        assert!(var_help("SKIP_INVENTADA_DO_FUTURO").is_none());
+    }
+
+    #[test]
+    fn titulo_nunca_cai_em_ingles_cru() {
+        for h in VAR_HELP {
+            let t = option_title(h.var);
+            assert_eq!(t, h.title);
+            // Nenhum titulo pode ser igual a variavel crua em ingles.
+            assert_ne!(t, h.var);
+            for proibido in [
+                "Dry Run",
+                "Eula",
+                "Unicorn",
+                "Self Destruct",
+                "Verbose",
+                "Autorun",
+                "No Pause",
+                "Email Report",
+                "Dev Mode",
+                "Auto Shutdown",
+            ] {
+                assert!(
+                    !t.contains(proibido),
+                    "titulo com ingles cru em {}: {t}",
+                    h.var
+                );
+            }
+        }
+        // Opcao desconhecida: rotulo explicito, nunca a variavel em ingles.
+        let t = option_title("SKIP_FUTURO_QUALQUER");
+        assert!(t.contains("não traduzida"), "titulo: {t}");
+        assert!(!t.contains("FUTURO_QUALQUER"), "titulo: {t}");
+    }
+
+    #[test]
+    fn tooltip_tem_explicacao_variavel_efeito_padrao_e_original_no_fim() {
+        let opt = TronOption {
+            var: "SKIP_DEBLOAT".into(),
+            switch: Some("-sdb".into()),
+            default: "no".into(),
+            desc: "Skip de-bloat section (OEM bloat removal). Implies -m".into(),
+            stage: "stage_2_de-bloat".into(),
+            kind: "skip".into(),
+            is_skip: true,
+        };
+        let tip = option_tooltip(&opt);
+        assert!(tip.contains("Pula a remoção"), "tooltip: {tip}");
+        assert!(tip.contains("Variável: SKIP_DEBLOAT"), "tooltip: {tip}");
+        assert!(tip.contains("switch: -sdb"), "tooltip: {tip}");
+        assert!(tip.contains("Ligado:"), "tooltip: {tip}");
+        assert!(tip.contains("Desligado:"), "tooltip: {tip}");
+        assert!(tip.contains("Padrão do Tron: desligado"), "tooltip: {tip}");
+        // O texto original vem por ultimo e rotulado.
+        let pos_en = tip.find("Original (EN):").expect("sem original");
+        let pos_pto = tip.find("Pula a remoção").expect("sem pt-BR");
+        assert!(pos_en > pos_pto, "original antes do texto pt-BR: {tip}");
+        assert!(tip.ends_with("Implies -m"), "tooltip: {tip}");
+    }
+
+    #[test]
+    fn tooltip_de_opcao_desconhecida_nao_inventa_comportamento() {
+        let opt = TronOption {
+            var: "SKIP_FUTURO".into(),
+            switch: Some("-sfut".into()),
+            default: "no".into(),
+            desc: "Some brand new switch".into(),
+            stage: "stage_3_x".into(),
+            kind: "skip".into(),
+            is_skip: true,
+        };
+        let tip = option_tooltip(&opt);
+        assert!(tip.contains("não traduzida"), "tooltip: {tip}");
+        assert!(tip.contains("Variável: SKIP_FUTURO"), "tooltip: {tip}");
+        assert!(tip.ends_with("Some brand new switch"), "tooltip: {tip}");
+    }
+
+    #[test]
+    fn badge_do_reinicio_automatico_nao_fica_solto() {
+        assert_eq!(default_badge("AUTO_REBOOT_DELAY", "0"), "padrão: desligado");
+        assert_eq!(
+            default_badge("AUTO_REBOOT_DELAY", "no"),
+            "padrão: desligado"
+        );
+        assert_eq!(default_badge("AUTO_REBOOT_DELAY", "15"), "padrão: 15 s");
+        assert_eq!(default_badge("SKIP_DEBLOAT", "no"), "padrão: desligado");
+        assert_eq!(default_badge("SKIP_DEBLOAT", "yes"), "padrão: ligado");
+    }
+
+    #[test]
+    fn simulacao_acrescenta_o_switch_d_sem_duplicar() {
+        let args = vec!["-a".to_string(), "-np".to_string()];
+        let dry = with_dry_run(&args);
+        assert!(dry.contains(&"-d".to_string()));
+        assert_eq!(dry.iter().filter(|a| *a == "-d").count(), 1);
+        let dry2 = with_dry_run(&dry);
+        assert_eq!(dry2.iter().filter(|a| *a == "-d").count(), 1);
+    }
+
+    #[test]
+    fn aviso_de_reinicio_detecta_r_o_e_asm() {
+        assert!(requests_reboot(&["-r".to_string()]));
+        assert!(requests_reboot(&["-o".to_string()]));
+        assert!(requests_reboot(&["-asm".to_string()]));
+        assert!(!requests_reboot(&["-a".to_string(), "-np".to_string()]));
+        assert!(!requests_reboot(&[]));
+    }
+
+    // ------------------ Resumo da ultima execucao ------------------
+
+    const LOG_FIXTURE: &str = r#"2026-12-18 21:00:00 [INFO] TronScript starting
+TRON_VERSION=12.0.8
+:stage_1_prepare
+[INFO] stage_1_prepare done
+:stage_2_de-bloat
+[ERROR] Could not remove app Foo
+[INFO] stage_2_de-bloat done
+:stage_3_disinfect
+CRITICAL: KVRT failed to start
+[INFO] stage_3_disinfect done
+Elapsed time: 00:12:34
+Rebooting the computer in 15 seconds
+"#;
+
+    #[test]
+    fn resumo_da_ultima_execucao_extrai_tudo() {
+        let s = parse_last_run_summary(LOG_FIXTURE);
+        assert_eq!(s.version, "12.0.8");
+        assert!(
+            s.stages.iter().any(|x| x.contains("stage_2_de-bloat")),
+            "{:?}",
+            s.stages
+        );
+        assert!(
+            s.stages.iter().any(|x| x.contains("stage_3_disinfect")),
+            "{:?}",
+            s.stages
+        );
+        assert_eq!(s.error_count, 1, "erros: {:?}", s.errors);
+        assert_eq!(s.critical_count, 1);
+        assert_eq!(s.duration_secs, Some(754.0));
+        assert!(
+            s.reboot_signals.iter().any(|x| x.contains("reinício")),
+            "{:?}",
+            s.reboot_signals
+        );
+        assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn resumo_tolera_log_vazio_ou_parcial() {
+        let s = parse_last_run_summary("");
+        assert!(s.is_empty());
+        assert_eq!(s.lines, 0);
+        let s2 = parse_last_run_summary("lixo sem nada\nmais lixo");
+        assert!(s2.version.is_empty());
+        assert!(s2.duration_secs.is_none());
+        assert_eq!(s2.lines, 2);
+    }
+
+    /// Fixture sintetica do TronScript **v13**: estagios novos, `BleachBit` no
+    /// lugar do CCleaner e opcoes que o app ainda nao conhece.
+    fn make_v13_fixture(root: &Path) {
+        write(
+            &root.join("resources/functions/initialize_environment.bat"),
+            "set TRON_VERSION=13.0.0\nset TRON_DATE=2026-10-30\n",
+        );
+        let mut tron =
+            String::from("set SCRIPT_VERSION=4.0.0\n:parse_cmdline_args\nfor %%i in (%*) do (\n");
+        for (sw, var) in [
+            ("-a", "AUTORUN"),
+            ("-d", "DRY_RUN"),
+            ("-dev", "DEV_MODE"),
+            ("-er", "EMAIL_REPORT"),
+            ("-upm", "UNICORN_POWER_MODE"),
+            ("-udl", "UPLOAD_DEBUG_LOGS"),
+            ("-v", "VERBOSE"),
+            ("-x", "SELF_DESTRUCT"),
+            ("-sdb", "SKIP_DEBLOAT"),
+            ("-sac", "SKIP_ADWCLEANER_SCAN"),
+            ("-sk", "SKIP_KASPERSKY_SCAN"),
+            ("-sm", "SKIP_MBAM_INSTALL"),
+            ("-sap", "SKIP_APP_PATCHES"),
+            ("-scc", "SKIP_COOKIE_CLEANUP"),
+            ("-scs", "SKIP_CUSTOM_SCRIPTS"),
+            ("-sd", "SKIP_DEFRAG"),
+            ("-sdc", "SKIP_DISM_CLEANUP"),
+            ("-se", "SKIP_EVENT_LOG_CLEAR"),
+            ("-sor", "SKIP_ONEDRIVE_REMOVAL"),
+            ("-spr", "SKIP_PAGEFILE_RESET"),
+            ("-str", "SKIP_TELEMETRY_REMOVAL"),
+            ("-swu", "SKIP_WINDOWS_UPDATES"),
+            ("-swo", "SKIP_WSUS_OFFLINE"),
+            ("-sfuturo", "SKIP_OPCAO_DO_FUTURO"),
+        ] {
+            tron.push_str(&format!("  if /i %%i=={sw} set {var}=yes\n"));
+        }
+        tron.push_str(")\n");
+        // Estagios do v13 (nomes diferentes dos do v12) com as chaves SKIP.
+        tron.push_str(":stage_1_prepare\n");
+        tron.push_str(":stage_2_de-bloat\nif /i %SKIP_DEBLOAT%==no call deblob.bat\n");
+        tron.push_str(":stage_4_smart_check\n");
+        tron.push_str(
+            ":stage_5_cleanup\nif /i %SKIP_COOKIE_CLEANUP%==no call bleachbit.exe --clean\n",
+        );
+        tron.push_str(":stage_7_bloat_removal\n");
+        tron.push_str(":stage_9_custom_scripts\nif /i %SKIP_CUSTOM_SCRIPTS%==no call custom.bat\n");
+        write(&root.join("tron.bat"), &tron);
+        let settings = ":: LOG\nset LOGPATH=%SystemDrive%\\logs\\tron\nset LOGFILE=tron.log\n\
+                        :: AUTORUN (-a) = Automatic execution\n\
+                        :: SKIP_DEBLOAT (-sdb) = Skip de-bloat section\n\
+                        :: SKIP_OPCAO_DO_FUTURO (-sfuturo) = Brand new switch nobody knows\n\
+                        set AUTORUN=no\nset DRY_RUN=no\nset DEV_MODE=no\n\
+                        set SKIP_DEBLOAT=no\nset SKIP_OPCAO_DO_FUTURO=no\n";
+        write(
+            &root.join("resources/functions/tron_settings.bat"),
+            settings,
+        );
+        // Etapa v13 com BleachBit (sem CCleaner).
+        write(
+            &root.join("resources/stage_5_cleanup/stage_5_cleanup.bat"),
+            "call bleachbit.exe --clean\n",
+        );
+        write(
+            &root.join("resources/stage_4_smart_check/stage_4_smart_check.bat"),
+            "echo SMART check\n",
+        );
+    }
+
+    #[test]
+    fn fixture_v13_e_analisada_sem_quebrar() {
+        let root = tmp_root("v13");
+        make_v13_fixture(&root);
+        let info = parse_tron(&root);
+        assert_eq!(info.version, "13.0.0");
+        assert_eq!(info.date, "2026-10-30");
+        // As opcoes conhecidas continuam mapeadas.
+        assert!(info.option("DRY_RUN").is_some(), "DRY_RUN sumiu");
+        assert_eq!(
+            info.option("DRY_RUN").unwrap().switch.as_deref(),
+            Some("-d")
+        );
+        assert!(info.option("SKIP_DEBLOAT").is_some());
+        // A opcao nova (futura) aparece no catalogo, mas sem dicionario.
+        let nova = info.option("SKIP_OPCAO_DO_FUTURO");
+        assert!(nova.is_some(), "a opcao nova deveria aparecer no catalogo");
+        let nova = nova.unwrap();
+        assert!(
+            var_help(&nova.var).is_none(),
+            "ainda nao ha dicionario para ela"
+        );
+        // ... e o app a trata sem inventar comportamento.
+        assert_eq!(option_title(&nova.var), "Opção do Tron (não traduzida)");
+        let tip = option_tooltip(&nova);
+        assert!(tip.contains("não traduzida"), "tooltip: {tip}");
+        assert!(
+            tip.ends_with("Brand new switch nobody knows"),
+            "tooltip: {tip}"
+        );
+        // Estagio novo do v13 e reconhecido (atribuicao por `stage_*`).
+        assert_eq!(
+            info.option("SKIP_DEBLOAT").unwrap().stage,
+            "stage_2_de-bloat",
+            "o estagio do v13 deveria ser atribuido"
+        );
+        assert_eq!(
+            info.option("SKIP_COOKIE_CLEANUP").unwrap().stage,
+            "stage_5_cleanup"
+        );
+        // BleachBit entra nas ferramentas do estagio (v13 trocou o CCleaner).
+        let tools = info
+            .stage_tools
+            .get("stage_5_cleanup")
+            .cloned()
+            .unwrap_or_default()
+            .join(" ");
+        assert!(tools.contains("BleachBit"), "ferramentas: {tools}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resumo_aceita_duracao_em_minutos_e_segundos() {
+        assert_eq!(parse_duration_secs("00:01:00"), Some(60.0));
+        assert_eq!(parse_duration_secs("02:30"), Some(150.0));
+        assert_eq!(parse_duration_secs("12m 34s"), Some(754.0));
+        assert_eq!(parse_duration_secs("754"), Some(754.0));
+        assert_eq!(parse_duration_secs(""), None);
+    }
+
+    // ------------------ Pre-voo ------------------
+
+    #[test]
+    fn pre_voo_parse_do_json_do_powershell() {
+        let v = serde_json::json!({
+            "disk": {"drive": "C:", "total": 500_000_000_000u64, "free": 40_000_000_000u64},
+            "battery": {"present": true, "charging": false, "percent": 62},
+            "restore": {"available": true, "last": "2026-12-18 10:00:00", "error": ""},
+            "tron_running": false,
+            "tron_running_detail": ""
+        });
+        let p = parse_preflight(&v);
+        assert_eq!(p.disk.drive, "C:");
+        assert_eq!(p.disk.free_bytes, 40_000_000_000);
+        assert!(p.battery.present && !p.battery.charging);
+        assert_eq!(p.battery.percent, Some(62));
+        assert!(p.restore.available);
+        assert!(p.hard_block().is_none());
+        // Bateria fora da tomada = aviso, nao bloqueio.
+        assert_eq!(p.soft_warnings().len(), 1);
+    }
+
+    #[test]
+    fn pre_voo_bloqueia_com_pouco_espaco_ou_tron_rodando() {
+        let pouco = parse_preflight(&serde_json::json!({
+            "disk": {"drive": "C:", "total": 500_000_000_000u64, "free": 2_000_000_000u64},
+            "battery": {"present": false},
+            "restore": {"available": true}
+        }));
+        let b = pouco.hard_block().expect("pouco espaco deveria bloquear");
+        assert!(b.contains("Espaço livre"), "bloqueio: {b}");
+
+        let rodando = parse_preflight(&serde_json::json!({
+            "disk": {"drive": "C:", "total": 500_000_000_000u64, "free": 400_000_000_000u64},
+            "tron_running": true,
+            "tron_running_detail": "PID 1234"
+        }));
+        let b2 = rodando.hard_block().expect("tron rodando deveria bloquear");
+        assert!(b2.contains("PID 1234"), "bloqueio: {b2}");
+    }
+
+    #[test]
+    fn pre_voo_avisa_sem_restore_point() {
+        let p = parse_preflight(&serde_json::json!({
+            "disk": {"drive": "C:", "free": 400_000_000_000u64},
+            "battery": {"present": false},
+            "restore": {"available": false, "error": "sem privilégio"}
+        }));
+        assert!(p.hard_block().is_none());
+        let avisos = p.soft_warnings();
+        assert_eq!(avisos.len(), 1);
+        assert!(avisos[0].contains("restauração"), "aviso: {:?}", avisos);
+    }
+
+    // ------------------ Re-atachar execucao ------------------
+
+    #[test]
+    fn reatacha_a_execucao_viva_do_historico() {
+        let hist = vec![
+            serde_json::json!({"pid": 111, "profile": "padrão", "args": ["-a"], "log_path": "C:\\logs\\tron\\tron.log", "started_at": "2026-12-19T10:00:00"}),
+            serde_json::json!({"pid": 222, "profile": "padrão", "args": ["-np"], "log_path": "C:\\logs\\tron\\tron.log", "started_at": "2026-12-19T09:00:00"}),
+            serde_json::json!({"profile": "antigo", "args": []}),
+        ];
+        let vivo = |pid: u32| pid == 222;
+        let h = pick_live_run(&hist, &vivo).expect("deveria reatachar o PID 222");
+        assert_eq!(h.pid, 222);
+        assert_eq!(h.profile, "padrão");
+        assert_eq!(h.args, vec!["-np".to_string()]);
+        // Sem PID vivo: nada e reatachado.
+        let nenhum = |_pid: u32| false;
+        assert!(pick_live_run(&hist, &nenhum).is_none());
+    }
 }
 
 /// PID de um `cmd.exe` rodando `tron.bat` (checagem read-only via CIM), se houver.
@@ -1735,4 +2789,536 @@ if ($null -eq $p) { 0 } else { [int]$p }
         Ok(serde_json::Value::Number(n)) => n.as_u64().filter(|v| *v > 0).map(|v| v as u32),
         _ => None,
     }
+}
+
+// ------------------------- Resumo da ultima execucao -------------------------
+
+/// Resumo legivel do log de uma execucao do TronScript.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TronRunSummary {
+    /// Versao do TronScript detectada no log.
+    pub version: String,
+    /// Etapas (stage_*) vista no log, na ordem em que aparecem.
+    pub stages: Vec<String>,
+    /// Quantidade de linhas de erro encontradas.
+    pub error_count: usize,
+    /// Quantidade de linhas criticas encontradas.
+    pub critical_count: usize,
+    /// Primeiras linhas de erro (para o tooltip/detalhe).
+    pub errors: Vec<String>,
+    /// Duracao em segundos (quando o log informa).
+    pub duration_secs: Option<f64>,
+    /// Texto bruto da duracao ("00:12:34"), quando existir.
+    pub duration_text: String,
+    /// Sinais de reinicio/desligamento no log.
+    pub reboot_signals: Vec<String>,
+    /// Motivo de parada reconhecivel ("cancelado", "erro", ...).
+    pub stop_reason: String,
+    /// Total de linhas lidas (para dizer "log vazio" com precisao).
+    pub lines: usize,
+}
+
+impl TronRunSummary {
+    /// Ha algo a mostrar no card "Ultima execucao"?
+    pub fn is_empty(&self) -> bool {
+        self.version.is_empty()
+            && self.stages.is_empty()
+            && self.errors.is_empty()
+            && self.duration_secs.is_none()
+            && self.stop_reason.is_empty()
+    }
+}
+
+/// Rotulo **pt-BR** de um estagio do Tron (`stage_N_nome` do log).
+///
+/// Devolve `None` para estagios desconhecidos (a UI mostra o nome cru, sem
+/// inventar comportamento). O nome cru continua disponivel para o tooltip.
+pub fn stage_label(stage: &str) -> Option<&'static str> {
+    let low = stage.trim().to_ascii_lowercase();
+    let rest = low.strip_prefix("stage_")?;
+    let nome = rest.split_once('_').map(|(_, r)| r).unwrap_or(rest);
+    let nome = nome.trim().trim_end_matches(".bat");
+    Some(match nome {
+        "prep" | "prepare" | "preparation" => "Preparação",
+        "tempclean" | "temp-clean" | "cleantemp" | "temp" => "Limpeza de temporários",
+        "de-bloat" | "deblob" | "debloat" => "Debloat",
+        "disinfect" | "disinfection" => "Desinfecção",
+        "repair" | "fix" => "Reparo",
+        "patch" | "patches" | "app-patches" => "Patches",
+        "optimize" | "optimise" | "optimization" => "Otimização",
+        "wrap-up" | "wrapup" | "final" | "finalize" | "finalization" => "Finalização",
+        "manual_tools" | "manual-tools" | "tools" => "Ferramentas manuais",
+        "cleanup" => "Limpeza",
+        "smart_check" | "smart" => "Verificação SMART",
+        "bloat_removal" => "Remoção de bloat",
+        "custom_scripts" => "Scripts personalizados",
+        _ => return None,
+    })
+}
+
+/// Converte "HH:MM:SS", "MM:SS", "12m 34s" ou "754.2 s" em segundos.
+fn parse_duration_secs(raw: &str) -> Option<f64> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.contains(':') {
+        let parts: Vec<f64> = s
+            .split(':')
+            .filter_map(|p| p.trim().parse::<f64>().ok())
+            .collect();
+        if parts.is_empty() {
+            return None;
+        }
+        let mut total = 0.0;
+        for p in parts {
+            total = total * 60.0 + p;
+        }
+        return Some(total);
+    }
+    // "12m 34s" / "12 min 34 s"
+    let mut total = 0.0;
+    let mut found = false;
+    let mut num = String::new();
+    let mut unit = String::new();
+    for ch in s.chars() {
+        if ch.is_ascii_digit() || ch == '.' {
+            if !unit.is_empty() {
+                let v: f64 = num.parse().unwrap_or(0.0);
+                total += match unit.as_str() {
+                    "h" | "hr" | "hrs" | "hora" | "horas" => v * 3600.0,
+                    "m" | "min" | "minutos" | "mins" => v * 60.0,
+                    _ => v,
+                };
+                found = true;
+                num.clear();
+                unit.clear();
+            }
+            num.push(ch);
+        } else if ch.is_ascii_alphabetic() {
+            unit.push(ch.to_ascii_lowercase());
+        }
+    }
+    if !unit.is_empty() {
+        let v: f64 = num.parse().unwrap_or(0.0);
+        total += match unit.as_str() {
+            "h" | "hr" | "hrs" | "hora" | "horas" => v * 3600.0,
+            "m" | "min" | "minutos" | "mins" => v * 60.0,
+            _ => v,
+        };
+        found = true;
+    }
+    if found {
+        Some(total)
+    } else {
+        // "754.2" ou "754.2 seconds"
+        s.split_whitespace()
+            .next()
+            .and_then(|n| n.parse::<f64>().ok())
+    }
+}
+
+/// Extrai o resumo da ultima execucao a partir do texto do log do Tron.
+///
+/// Tolera log ausente, vazio, parcial e de versoes diferentes (v11/v12/v13).
+pub fn parse_last_run_summary(log_text: &str) -> TronRunSummary {
+    let mut s = TronRunSummary::default();
+    if log_text.trim().is_empty() {
+        return s;
+    }
+    let re_ver = Regex::new(r"(?i)TRON_VERSION\s*[=:]\s*([0-9][0-9A-Za-z.\-]*)").unwrap();
+    let re_ver2 = Regex::new(r"(?i)TronScript\s+v?([0-9][0-9A-Za-z.\-]*)").unwrap();
+    let re_elapsed =
+        Regex::new(r"(?i)Elapsed(?:\s+time)?\s*[::]\s*([0-9][0-9A-Za-z.: ]*)").unwrap();
+    let re_stage = Regex::new(r"(?i)(stage[_\-]?\d+[a-z0-9_\-]*)").unwrap();
+
+    for line in log_text.lines() {
+        s.lines += 1;
+        let low = line.to_lowercase();
+
+        if s.version.is_empty() {
+            if let Some(c) = re_ver.captures(line) {
+                s.version = c[1].trim().to_string();
+            } else if let Some(c) = re_ver2.captures(line) {
+                s.version = c[1].trim().to_string();
+            }
+        }
+
+        // Estagios: rotulos `stage_N_nome` (v12/v13) — sem duplicar.
+        if let Some(c) = re_stage.captures(&low) {
+            let st = c[1].to_string();
+            if !s.stages.contains(&st) {
+                s.stages.push(st);
+            }
+        }
+
+        // Erros: "[ERROR]", "ERROR:", "CRITICAL".
+        let is_critical =
+            low.contains("critical") || low.contains("[crit]") || low.contains("fatal");
+        let is_error = is_critical
+            || low.contains("[error]")
+            || low.contains("error:")
+            || low.contains("erro:")
+            || low.contains("failed:")
+            || low.contains("exception");
+        if is_error {
+            if is_critical {
+                s.critical_count += 1;
+            } else {
+                s.error_count += 1;
+            }
+            if s.errors.len() < 8 {
+                s.errors.push(line.trim().to_string());
+            }
+        }
+
+        // Duracao.
+        if s.duration_secs.is_none() {
+            if let Some(c) = re_elapsed.captures(line) {
+                let raw = c[1].trim().trim_end_matches(['.', ',']).trim().to_string();
+                if let Some(secs) = parse_duration_secs(&raw) {
+                    s.duration_secs = Some(secs);
+                    s.duration_text = raw;
+                }
+            }
+        }
+
+        // Sinais de reinicio/desligamento.
+        for (needle, label) in [
+            ("rebooting", "reinício"),
+            ("reboot requested", "reinício"),
+            ("scheduling restart", "reinício"),
+            ("shutting down", "desligamento"),
+            ("shutdown", "desligamento"),
+            ("restarting computer", "reinício"),
+        ] {
+            if low.contains(needle) && !s.reboot_signals.iter().any(|x| x == label) {
+                s.reboot_signals.push(label.to_string());
+            }
+        }
+
+        // Motivo de parada.
+        if s.stop_reason.is_empty() {
+            if low.contains("user aborted") || low.contains("aborted by user") {
+                s.stop_reason = "Execução abortada pelo usuário".into();
+            } else if low.contains("cancelled") || low.contains("canceled") {
+                s.stop_reason = "Execução cancelada".into();
+            } else if low.contains("fatal error") {
+                s.stop_reason = "Erro fatal durante a execução".into();
+            }
+        }
+    }
+    s
+}
+
+// ------------------------- Pre-voo (disco/bateria/restore point) -------------------------
+
+/// Espaco do disco do Windows.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PreflightDisk {
+    pub drive: String,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+}
+
+/// Estado da bateria (Notebook).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PreflightBattery {
+    /// A maquina tem bateria?
+    pub present: bool,
+    /// Está na tomada?
+    pub charging: bool,
+    /// Carga em % (quando o Windows informa).
+    pub percent: Option<u8>,
+}
+
+/// Ultimo ponto de restauracao do Windows.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PreflightRestore {
+    /// O sistema tem pontos de restauracao (e o app conseguiu ler)?
+    pub available: bool,
+    /// Data/hora do ultimo ponto (texto original do PowerShell).
+    pub last: String,
+    /// Mensagem de erro (ex.: "sem privilégio").
+    pub error: String,
+}
+
+/// Resultado do pre-voo (curto e honesto: bloqueios duros x avisos).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Preflight {
+    pub disk: PreflightDisk,
+    pub battery: PreflightBattery,
+    pub restore: PreflightRestore,
+    /// Ja existe um Tron rodando neste PC?
+    pub tron_running: bool,
+    /// Detalhe do bloqueio (ex.: "PID 1234").
+    pub tron_running_detail: String,
+    /// Erro geral da coleta (vazio = tudo certo).
+    pub error: String,
+}
+
+/// Espaco livre minimo (em bytes) para o pre-voo nao bloquear: 10 GB.
+pub const PREFLIGHT_MIN_FREE_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+
+impl Preflight {
+    /// Bloqueio duro: o app nao deve deixar iniciar o Tron.
+    ///
+    /// So bloqueia por poco espaco em disco ou por um Tron ja rodando.
+    pub fn hard_block(&self) -> Option<String> {
+        if self.tron_running {
+            return Some(format!(
+                "Já existe uma execução do TronScript em andamento{}.",
+                if self.tron_running_detail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", self.tron_running_detail)
+                }
+            ));
+        }
+        if self.disk.free_bytes > 0 && self.disk.free_bytes < PREFLIGHT_MIN_FREE_BYTES {
+            return Some(format!(
+                "Espaço livre em {} insuficiente ({} de {} necessários).",
+                if self.disk.drive.is_empty() {
+                    "C:".to_string()
+                } else {
+                    self.disk.drive.clone()
+                },
+                human_bytes(self.disk.free_bytes),
+                human_bytes(PREFLIGHT_MIN_FREE_BYTES)
+            ));
+        }
+        None
+    }
+
+    /// Avisos suaves (nao bloqueiam a execucao).
+    pub fn soft_warnings(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.battery.present && !self.battery.charging {
+            out.push("O PC está na bateria: ligue na tomada antes de uma limpeza pesada.".into());
+        }
+        if !self.restore.available {
+            let motivo = if self.restore.error.trim().is_empty() {
+                "não foi possível verificar".to_string()
+            } else {
+                self.restore.error.trim().to_string()
+            };
+            out.push(format!(
+                "Sem ponto de restauração recente confirmado ({}). Crie um antes de mexer no Windows.",
+                motivo
+            ));
+        }
+        out
+    }
+}
+
+/// Formata bytes em pt-BR compacto ("9,4 GB").
+pub fn human_bytes(n: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = n as f64;
+    let mut i = 0usize;
+    while v >= 1024.0 && i + 1 < UNITS.len() {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{n} B")
+    } else {
+        format!("{:.1} {}", v, UNITS[i]).replace('.', ",")
+    }
+}
+
+/// Converte o JSON do PowerShell em [`Preflight`] (funcao pura e testavel).
+pub fn parse_preflight(v: &Value) -> Preflight {
+    let mut p = Preflight::default();
+    if let Some(d) = v.get("disk") {
+        p.disk.drive = d
+            .get("drive")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        p.disk.total_bytes = d.get("total").and_then(|x| x.as_u64()).unwrap_or(0);
+        p.disk.free_bytes = d.get("free").and_then(|x| x.as_u64()).unwrap_or(0);
+    }
+    if let Some(b) = v.get("battery") {
+        p.battery.present = b.get("present").and_then(|x| x.as_bool()).unwrap_or(false);
+        p.battery.charging = b.get("charging").and_then(|x| x.as_bool()).unwrap_or(false);
+        p.battery.percent = b
+            .get("percent")
+            .and_then(|x| x.as_u64())
+            .map(|v| v.min(255) as u8);
+    }
+    if let Some(r) = v.get("restore") {
+        p.restore.available = r
+            .get("available")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false);
+        p.restore.last = r
+            .get("last")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        p.restore.error = r
+            .get("error")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+    }
+    p.tron_running = v
+        .get("tron_running")
+        .and_then(|x| x.as_bool())
+        .unwrap_or(false);
+    p.tron_running_detail = v
+        .get("tron_running_detail")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    p.error = v
+        .get("error")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    p
+}
+
+/// Script PowerShell do pre-voo: disco + bateria (uma unica chamada).
+const PREFLIGHT_DISK_BATTERY_PS: &str = r#"
+$disk = $null
+try {
+  $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'" -ErrorAction Stop | Select-Object -First 1
+  if ($d) { $disk = [pscustomobject]@{ drive = [string]$d.DeviceID; total = [int64]$d.Size; free = [int64]$d.FreeSpace } }
+} catch { }
+if (-not $disk) {
+  try {
+    $p = Get-PSDrive -Name C -ErrorAction Stop
+    $disk = [pscustomobject]@{ drive = 'C:'; total = [int64]($p.Used + $p.Free); free = [int64]$p.Free }
+  } catch { }
+}
+$bat = [pscustomobject]@{ present = $false; charging = $true; percent = $null }
+try {
+  $b = Get-CimInstance Win32_Battery -ErrorAction Stop | Select-Object -First 1
+  if ($b) {
+    $bat = [pscustomobject]@{
+      present = $true
+      charging = ([int]$b.BatteryStatus -eq 2)
+      percent = [int]$b.EstimatedChargeRemaining
+    }
+  }
+} catch { }
+[pscustomobject]@{ disk = $disk; battery = $bat }
+"#;
+
+/// Script do ponto de restauracao (Windows PowerShell 5.1 tem o cmdlet).
+const PREFLIGHT_RESTORE_PS: &str = r#"
+try {
+  $rp = Get-ComputerRestorePoint -ErrorAction Stop | Sort-Object CreationTime -Descending | Select-Object -First 1
+  if ($rp) {
+    [pscustomobject]@{ available = $true; last = [string]$rp.CreationTime; error = '' }
+  } else {
+    [pscustomobject]@{ available = $false; last = ''; error = 'nenhum ponto de restauração encontrado' }
+  }
+} catch {
+  [pscustomobject]@{ available = $false; last = ''; error = $_.Exception.Message }
+}
+"#;
+
+/// Coleta o pre-voo (disco, bateria, ponto de restauracao e estado do Tron).
+///
+/// Roda em background: nunca no frame. Falhas viram "indisponivel", nunca erro feio.
+pub fn collect_preflight() -> Preflight {
+    let mut merged = serde_json::Map::new();
+
+    match proc::run_ps_json(PREFLIGHT_DISK_BATTERY_PS, None, 25) {
+        Ok(v) => {
+            merged.insert("disk".into(), v.get("disk").cloned().unwrap_or(Value::Null));
+            merged.insert(
+                "battery".into(),
+                v.get("battery").cloned().unwrap_or(Value::Null),
+            );
+        }
+        Err(e) => {
+            merged.insert("disk".into(), Value::Null);
+            merged.insert("battery".into(), Value::Null);
+            merged.insert("error".into(), json!(e));
+        }
+    }
+
+    // Ponto de restauracao: cmdlets do Windows PowerShell 5.1 (o PS7 nao tem).
+    match proc::run_ps_json_with(&proc::winps_exe(), PREFLIGHT_RESTORE_PS, None, 30) {
+        Ok(v) => {
+            merged.insert("restore".into(), v.get("restore").cloned().unwrap_or(v));
+        }
+        Err(e) => {
+            merged.insert(
+                "restore".into(),
+                json!({"available": false, "last": "", "error": e}),
+            );
+        }
+    }
+
+    // Estado do Tron: leitura local (historico) — sem PowerShell.
+    let running = other_tron_running();
+    merged.insert("tron_running".into(), json!(running.is_some()));
+    merged.insert(
+        "tron_running_detail".into(),
+        json!(running.map(|p| format!("PID {p}")).unwrap_or_default()),
+    );
+
+    parse_preflight(&Value::Object(merged))
+}
+
+// ------------------------- Re-atachar execucao viva -------------------------
+
+/// Converte uma entrada do historico em [`RunHandle`] (None se nao tiver PID).
+pub fn run_handle_from_history(entry: &Value) -> Option<RunHandle> {
+    let pid = entry.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    if pid == 0 {
+        return None;
+    }
+    let started_at = entry
+        .get("started_at")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let profile = entry
+        .get("profile")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let args = entry
+        .get("args")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let log_path = entry
+        .get("log_path")
+        .and_then(|v| v.as_str())
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    Some(RunHandle {
+        pid,
+        log_path,
+        started_at,
+        args,
+        profile,
+    })
+}
+
+/// Escolhe a entrada mais recente do historico cujo PID ainda esta vivo.
+///
+/// `is_alive` e injetado para o teste ser puro (nenhum processo e consultado).
+pub fn pick_live_run(history: &[Value], is_alive: &dyn Fn(u32) -> bool) -> Option<RunHandle> {
+    for entry in history.iter() {
+        let Some(handle) = run_handle_from_history(entry) else {
+            continue;
+        };
+        if is_alive(handle.pid) {
+            return Some(handle);
+        }
+    }
+    None
 }

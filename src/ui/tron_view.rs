@@ -1,11 +1,11 @@
 //! View do TronScript: deteccao da instalacao local, perfis, plano, execucao confirmada
 //! e acompanhamento ao vivo do log do Tron.
 use super::widgets::{
-    self, ConfirmAnswer, ConfirmState, LogView, Toasts, ACCENT, BORDER, MUTED, OK, TEXT, TEXT_SEC,
-    WARN,
+    self, ConfirmAnswer, ConfirmState, LogView, Toasts, ACCENT, BORDER, ERR, MUTED, OK, TEXT,
+    TEXT_SEC, WARN,
 };
 use crate::core::config::Config;
-use crate::core::{hydra, proc, tron};
+use crate::core::{hydra, proc, tron, tron_update};
 use eframe::egui::{self, RichText};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 /// Acao destrutiva aguardando confirmacao do usuario.
 enum TronAction {
-    /// Executar o Tron com os switches do plano.
-    StartRun(Vec<String>),
+    /// Executar o Tron com os switches do plano (`dry_run` = simulacao -d).
+    StartRun { args: Vec<String>, dry_run: bool },
     /// Sobrescrever `tron_settings.bat` com o overlay do perfil.
     ApplyOverlay,
     /// Restaurar `tron_settings.bat` a partir de um backup `.bak-*`.
@@ -43,6 +43,28 @@ pub struct TronView {
     last_alive_check: Instant,
     history: Vec<serde_json::Value>,
     last_fingerprint: String,
+    /// Pre-voo (disco/bateria/restore point/Tron rodando) — coletado em background.
+    preflight: Option<tron::Preflight>,
+    preflight_loading: bool,
+    preflight_rx: Option<std::sync::mpsc::Receiver<tron::Preflight>>,
+    /// Resumo da ultima execucao (parse do log do Tron).
+    last_summary: Option<tron::TronRunSummary>,
+    last_summary_loading: bool,
+    summary_rx: Option<std::sync::mpsc::Receiver<tron::TronRunSummary>>,
+    /// Id do botao que iniciou a coleta do pre-voo (evita reentrada).
+    preflight_token: u64,
+    /// Tarefa de consulta da fonte oficial do TronScript.
+    release_task: Option<widgets::TaskSlot<Result<tron_update::TronRelease, String>>>,
+    /// Release oficial encontrado (pronto para baixar).
+    available_release: Option<tron_update::TronRelease>,
+    /// Erro da ultima consulta da fonte oficial.
+    release_error: Option<String>,
+    /// Confirmacao do download/instalacao.
+    update_confirm: Option<ConfirmState>,
+    /// Release escolhido para instalar.
+    pending_release: Option<tron_update::TronRelease>,
+    /// Tarefa de download + extracao + instalacao.
+    update_task: Option<widgets::TaskSlot<tron_update::InstallOutcome>>,
 }
 
 impl TronView {
@@ -66,6 +88,19 @@ impl TronView {
             last_alive_check: Instant::now(),
             history: Vec::new(),
             last_fingerprint: String::new(),
+            preflight: None,
+            preflight_loading: false,
+            preflight_rx: None,
+            last_summary: None,
+            last_summary_loading: false,
+            summary_rx: None,
+            preflight_token: 0,
+            release_task: None,
+            available_release: None,
+            release_error: None,
+            update_confirm: None,
+            pending_release: None,
+            update_task: None,
         }
     }
 
@@ -73,11 +108,136 @@ impl TronView {
         self.tron_alive
     }
 
+    /// Snapshot das tarefas desta view para o pop-up global de tarefas.
+    pub fn task_summaries(&self) -> Vec<widgets::TaskSummary> {
+        let mut out: Vec<widgets::TaskSummary> = Vec::new();
+        if let Some(slot) = &self.update_task {
+            out.push(widgets::TaskSummary {
+                id: "tron-update".into(),
+                view: "Tron",
+                label: slot.label.clone(),
+                elapsed_secs: slot.elapsed_secs(),
+                progress: slot.progress(),
+                cancellable: true,
+            });
+        }
+        if let Some(slot) = &self.release_task {
+            out.push(widgets::TaskSummary {
+                id: "tron-release".into(),
+                view: "Tron",
+                label: slot.label.clone(),
+                elapsed_secs: slot.elapsed_secs(),
+                progress: slot.progress(),
+                cancellable: false,
+            });
+        }
+        if !self.tron_alive {
+            return out;
+        }
+        let elapsed = self
+            .run
+            .as_ref()
+            .and_then(|r| r.started_at.parse::<chrono::DateTime<chrono::Local>>().ok())
+            .map(|d| (chrono::Local::now() - d).num_seconds().max(0) as f32)
+            .unwrap_or(0.0);
+        out.push(widgets::TaskSummary {
+            id: "tron-run".into(),
+            view: "Tron",
+            label: self
+                .run
+                .as_ref()
+                .map(|r| format!("TronScript em execução (PID {})", r.pid))
+                .unwrap_or_else(|| "TronScript em execução".into()),
+            elapsed_secs: elapsed,
+            progress: widgets::Progress {
+                done: 0,
+                total: 0,
+                text: "acompanhando o log do Tron".into(),
+            },
+            cancellable: false,
+        });
+        out
+    }
+
+    /// Cancela a tarefa com o id informado (o pop-up global chama isto).
+    pub fn cancel_task(&mut self, id: &str) -> bool {
+        // O Tron roda em uma janela propria: o app so para de acompanhar.
+        if id == "tron-run" {
+            self.tracking = false;
+            return true;
+        }
+        if id == "tron-update" {
+            if let Some(slot) = &self.update_task {
+                slot.cancel();
+            }
+            return true;
+        }
+        false
+    }
+
+    // --------------------- Baixar / instalar o TronScript ---------------------
+
+    /// Consulta a fonte oficial (bmrf.org) e guarda a maior versao.
+    fn start_release_check(&mut self) {
+        if self.release_task.is_some() {
+            return;
+        }
+        self.release_task = Some(widgets::TaskSlot::spawn(
+            "Consultar a versão oficial do Tron",
+            |_ctx, _p| Ok(tron_update::fetch_latest_tron()),
+        ));
+    }
+
+    /// Baixa, confere, extrai e instala o TronScript (em background).
+    fn start_install(&mut self, rel: tron_update::TronRelease) {
+        if self.update_task.is_some() {
+            return;
+        }
+        let label = format!("Instalando o Tron v{}", rel.version);
+        self.update_task = Some(widgets::TaskSlot::spawn(label, move |ctx, p| {
+            let mut log = |l: &str| ctx.log(l);
+            let mut prog = |done: u64, total: u64, txt: &str| {
+                let total_mb = (total / 1024 / 1024).max(1);
+                let done_mb = done / 1024 / 1024;
+                widgets::set_progress(
+                    &p,
+                    done_mb as usize,
+                    total_mb as usize,
+                    format!("{txt} ({done_mb}/{total_mb} MB)"),
+                );
+            };
+            tron_update::install_latest_tron(&rel, Some(&ctx), &mut prog, &mut log)
+        }));
+    }
+
+    /// Corpo do modal de confirmacao do download/instalacao.
+    fn install_confirm_body(rel: &tron_update::TronRelease) -> String {
+        format!(
+            "Vai BAIXAR e INSTALAR o TronScript v{} ({}) da fonte oficial:\n\n{}\n\n\
+             • Tamanho do pacote: {:.0} MB\n\
+             • SHA-256 (oficial, conferido na baixa): {}\n\
+             • O arquivo é um pacote auto-extraível (SFX do 7-Zip): ele é EXTRAÍDO, nunca executado.\n\
+             • Precisa do 7-Zip instalado para extrair.\n\
+             • A instalação vai para a pasta gerenciada do PC Sentinel (data\\tron); a sua \
+             instalação atual do Tron (em Downloads, etc.) NÃO é apagada.\n\
+             • A versão gerenciada anterior (se houver) fica guardada como \"tron.old\".\n\n\
+             O download usa a internet e ocupa ~{:.0} MB em disco.\n\nConfirmar?",
+            rel.version,
+            rel.date,
+            rel.url,
+            rel.size as f64 / 1024.0 / 1024.0,
+            rel.sha256,
+            rel.size as f64 / 1024.0 / 1024.0,
+        )
+    }
+
     /// Carrega Tron/perfis/histórico em background na abertura do app (dados locais, leitura rápida).
     pub fn preload(&mut self, cfg: &Config) {
         if !self.loaded {
             self.initial_load(cfg);
             self.last_fingerprint = Self::signature(cfg);
+            self.start_preflight();
+            self.start_last_summary();
         }
     }
 
@@ -89,8 +249,8 @@ impl TronView {
         }
         let sig = Self::signature(cfg);
         if sig != self.last_fingerprint {
+            // `reload` ja recarrega perfis e historico (nao repetir aqui).
             self.reload(cfg);
-            self.profiles = tron::profiles_load();
             self.last_fingerprint = sig;
         }
     }
@@ -111,11 +271,15 @@ impl TronView {
     }
 
     /// Assinatura barata (sem PowerShell): metadados do Tron detectado + perfis + histórico.
+    ///
+    /// O **log do Tron nao entra** na assinatura: ele muda a cada linha durante a
+    /// execução e faria a aba recarregar sem parar (bug M4). O acompanhamento usa
+    /// `tail_log`, que lê o log por conta própria.
     fn signature(cfg: &Config) -> String {
         let info = tron::discover(Some(cfg));
         let base = match &info {
             Some(i) => format!(
-                "{}|{}|{}|{}|{}|{}",
+                "{}|{}|{}|{}|{}",
                 i.root.display(),
                 i.version,
                 i.date,
@@ -124,10 +288,6 @@ impl TronView {
                     .as_ref()
                     .map(|p| Self::file_stamp(p))
                     .unwrap_or_default(),
-                i.log_path
-                    .as_ref()
-                    .map(|p| Self::file_stamp(p))
-                    .unwrap_or_default()
             ),
             None => "none".to_string(),
         };
@@ -164,6 +324,91 @@ impl TronView {
 
         self.tick(ctx);
 
+        // ---- Tarefas de download/instalacao do TronScript ----
+        let mut finished_release: Option<Result<Result<tron_update::TronRelease, String>, String>> =
+            None;
+        if let Some(slot) = &mut self.release_task {
+            if let Some(r) = slot.poll() {
+                finished_release = Some(r);
+            }
+        }
+        if let Some(r) = finished_release {
+            self.release_task = None;
+            match r {
+                Ok(Ok(rel)) => {
+                    self.release_error = None;
+                    self.available_release = Some(rel);
+                }
+                Ok(Err(e)) => {
+                    self.release_error = Some(e);
+                    self.available_release = None;
+                }
+                Err(e) => {
+                    self.release_error = Some(e);
+                    self.available_release = None;
+                }
+            }
+        }
+        let mut finished_install: Option<Result<tron_update::InstallOutcome, String>> = None;
+        if let Some(slot) = &mut self.update_task {
+            if let Some(r) = slot.poll() {
+                finished_install = Some(r);
+            }
+        }
+        if let Some(r) = finished_install {
+            self.update_task = None;
+            match r {
+                Ok(out) => {
+                    crate::core::sound::play_completion(false);
+                    // O app passa a usar a instalacao gerenciada.
+                    cfg.set("tron_managed_path", json!(out.dest.display().to_string()));
+                    cfg.set("tron_path", json!(out.dest.display().to_string()));
+                    if let Err(e) = cfg.save() {
+                        toasts.err(format!("Falha ao salvar o caminho do Tron: {e}"));
+                    }
+                    toasts.ok(format!(
+                        "Tron v{} instalado em {}",
+                        out.version,
+                        out.dest.display()
+                    ));
+                    self.reload(cfg);
+                    self.available_release = None;
+                }
+                Err(e) => {
+                    crate::core::sound::play_completion(true);
+                    if e.contains("cancelado") {
+                        toasts.ok("Instalação do Tron cancelada — nada foi alterado.");
+                    } else {
+                        toasts.err(format!("Falha ao instalar o Tron: {e}"));
+                    }
+                }
+            }
+        }
+        // Confirmacao do download/instalacao (modal).
+        match widgets::confirm(ctx, &mut self.update_confirm) {
+            ConfirmAnswer::Confirmed => {
+                if let Some(rel) = self.pending_release.take() {
+                    self.start_install(rel);
+                }
+            }
+            ConfirmAnswer::Cancelled => {
+                self.pending_release = None;
+            }
+            ConfirmAnswer::Pending => {}
+        }
+
+        // Painel da tarefa de download/instalacao (fora da rolagem).
+        if let Some(slot) = &self.update_task {
+            widgets::task_panel(ui, slot);
+            ui.add_space(6.0);
+            widgets::hint(
+                ui,
+                "Cancelar interrompe o download ou a extração (o arquivo parcial é apagado e nada \
+                 é alterado). O instalador baixado nunca é executado.",
+            );
+            ui.add_space(8.0);
+        }
+
         // Cópias locais evitam conflitos de empréstimo entre os cartões.
         let info = self.info.clone();
         let run = self.run.clone();
@@ -174,7 +419,7 @@ impl TronView {
         let history = std::mem::take(&mut self.history);
 
         // Pedidos de acao feitos nos cartoes (resolvidos em confirmacao depois do frame).
-        let mut start_requested: Option<Vec<String>> = None;
+        let mut start_requested: Option<(Vec<String>, bool)> = None;
         let mut overlay_requested = false;
         let mut restore_requested: Option<PathBuf> = None;
         let mut delete_requested: Option<String> = None;
@@ -182,14 +427,20 @@ impl TronView {
         let mut profile_changed = false;
         let mut stop_tracking = false;
         let mut resume_tracking = false;
+        let mut preflight_requested = false;
+        let mut open_releases = false;
+        let mut summary_requested = false;
+        let mut check_release_requested = false;
+        let mut install_release_requested: Option<tron_update::TronRelease> = None;
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.heading("TronScript");
             hint_tip(
                 ui,
-                "Detecção local, plano e execução — o app não baixa nem instala o Tron.",
-                "O TronScript limpa e otimiza o Windows. O PC Sentinel não baixa nem instala o Tron: \
-                 ele apenas detecta a instalação local, mostra o plano e exige confirmação antes de agir.",
+                "Detecção local, plano, execução e instalação oficial do Tron.",
+                "O TronScript limpa e otimiza o Windows. O PC Sentinel detecta a instalação local, \
+                 mostra o plano e exige confirmação antes de agir. Também é possível baixar a \
+                 versão oficial do bmrf.org (com SHA-256 conferido) — o instalador nunca é executado.",
             );
             ui.add_space(8.0);
 
@@ -207,7 +458,7 @@ impl TronView {
                         });
                         ui.add_space(6.0);
                         widgets::kv(ui, "Versão:", &info.version);
-                        widgets::kv(ui, "Build:", &info.date);
+                        widgets::kv(ui, "Pacote:", &info.date);
                         widgets::kv(ui, "Script:", &info.script_version);
                         widgets::kv(ui, "Pasta:", &info.root.display().to_string());
                         match &info.log_path {
@@ -230,14 +481,47 @@ impl TronView {
                                 ),
                             );
                         }
+                        // Versão nova do Tron (lida do ultimo relatorio local — sem rede).
+                        {
+                            let report = crate::core::updates::load_last(
+                                &crate::core::paths::updates_last_path(),
+                            );
+                            let item = report.and_then(|r| {
+                                r.items.into_iter().find(|i| i.id == "tron")
+                            });
+                            if let Some(it) = item {
+                                if it.status == "atualizacao_disponivel"
+                                    && !it.disponivel.is_empty()
+                                {
+                                    ui.horizontal(|ui| {
+                                        widgets::badge(
+                                            ui,
+                                            &format!("versão nova disponível: {}", it.disponivel),
+                                            WARN,
+                                        );
+                                        if ui
+                                            .small_button("Ver releases")
+                                            .on_hover_text(
+                                                "Abre a página de releases do TronScript no navegador \
+                                                 (somente leitura; nenhuma chamada extra de rede).",
+                                            )
+                                            .clicked()
+                                        {
+                                            open_releases = true;
+                                        }
+                                    });
+                                }
+                            }
+                        }
                     }
                     None => {
                         widgets::badge(ui, "TronScript não encontrado", WARN);
                         hint_tip(
                             ui,
                             "Nenhuma instalação local encontrada.",
-                            "Nenhuma instalação local do TronScript foi encontrada. O app não baixa \
-                             nem instala o Tron — ele só controla uma instalação existente.",
+                            "Nenhuma instalação local do TronScript foi encontrada. Você pode baixar \
+                             a versão oficial abaixo (o app instala numa pasta gerenciada) ou apontar \
+                             o caminho em Configurações > TronScript.",
                         );
                         hint_tip(
                             ui,
@@ -245,6 +529,67 @@ impl TronView {
                             "Se o Tron estiver em outra pasta, aponte o caminho em Configurações > \
                              TronScript (campo \"Pasta do Tron\") e clique em \"Procurar novamente\".",
                         );
+                    }
+                }
+                // --------------- Baixar / atualizar o TronScript ---------------
+                ui.add_space(8.0);
+                {
+                    let release = self.available_release.clone();
+                    let erro = self.release_error.clone();
+                    let busy_release = self.release_task.is_some();
+                    let busy_update = self.update_task.is_some();
+                    if let Some(r) = &release {
+                        let tem_nova = info
+                            .as_ref()
+                            .map(|i| {
+                                crate::core::tron_update::compare_version(&r.version, &i.version)
+                                    == std::cmp::Ordering::Greater
+                            })
+                            .unwrap_or(true);
+                        widgets::badge(
+                            ui,
+                            &format!("versão oficial: v{} ({})", r.version, r.date),
+                            ACCENT,
+                        );
+                        if tem_nova {
+                            widgets::badge(ui, "há versão mais nova", WARN);
+                        } else {
+                            widgets::badge(ui, "já está na versão mais nova", OK);
+                        }
+                        if ui
+                            .add_enabled(!busy_update, widgets::primary_button(&format!(
+                                "{} Tron v{}",
+                                if tem_nova {
+                                    "Atualizar"
+                                } else {
+                                    "Instalar"
+                                },
+                                r.version
+                            )))
+                            .on_hover_text(
+                                "Baixa o pacote oficial do bmrf.org, confere o SHA-256, extrai com o \
+                                 7-Zip (sem executar o instalador) e instala na pasta gerenciada do \
+                                 PC Sentinel. Você precisa confirmar antes.",
+                            )
+                            .clicked()
+                        {
+                            install_release_requested = Some(r.clone());
+                        }
+                    } else if let Some(e) = &erro {
+                        widgets::badge(ui, "fonte oficial indisponível", WARN);
+                        hint_tip(ui, &format!("{e}"), "Não foi possível consultar a fonte oficial.");
+                    }
+                    if ui
+                        .add_enabled(!busy_release && !busy_update, egui::Button::new(
+                            "Verificar versão oficial",
+                        ))
+                        .on_hover_text(
+                            "Consulta o índice oficial do TronScript (bmrf.org) e mostra a maior \
+                             versão disponível com o SHA-256.",
+                        )
+                        .clicked()
+                    {
+                        check_release_requested = true;
                     }
                 }
                 ui.add_space(8.0);
@@ -456,8 +801,8 @@ impl TronView {
                                     continue;
                                 };
                                 let mut value = selected.get(&opt.var).copied().unwrap_or(false);
-                                let title = option_title(&opt.var);
-                                let tip = option_tip(opt);
+                                let title = tron::option_title(&opt.var);
+                                let tip = tron::option_tooltip(opt);
                                 let row = ui.horizontal(|ui| {
                                     let resp = widgets::switch(ui, &mut value);
                                     resp.clone().on_hover_text(&tip);
@@ -465,13 +810,23 @@ impl TronView {
                                     // Opções SKIP_* ganham um realce laranja discreto.
                                     let color = if opt.is_skip { WARN } else { TEXT };
                                     ui.label(RichText::new(&title).size(13.0).color(color));
+                                    // Opção desconhecida (Tron mais novo): mostra a variável
+                                    // para o usuário saber o que é (sem inventar comportamento).
+                                    if tron::var_help(&opt.var).is_none() {
+                                        ui.label(
+                                            RichText::new(&opt.var)
+                                                .monospace()
+                                                .size(11.0)
+                                                .color(MUTED),
+                                        );
+                                    }
                                     ui.label(
                                         RichText::new(format!("[{sw}]"))
                                             .monospace()
                                             .size(11.5)
                                             .color(MUTED),
                                     );
-                                    widgets::badge(ui, &default_label(&opt.default), MUTED);
+                                    widgets::badge(ui, &tron::default_badge(&opt.var, &opt.default), MUTED);
                                     resp
                                 });
                                 row.response.on_hover_text(&tip);
@@ -507,6 +862,9 @@ impl TronView {
                     ui.horizontal(|ui| {
                         widgets::badge(ui, &format!("{} itens ativos", args.len()), OK);
                         widgets::badge(ui, &format!("{pulados} pulados"), WARN);
+                        if args.iter().any(|a| a == "-d") {
+                            widgets::badge(ui, "Simulação (-d)", ACCENT);
+                        }
                     });
                     ui.add_space(6.0);
                     ui.label(RichText::new("Comando gerado:").size(12.0).color(MUTED));
@@ -561,6 +919,109 @@ impl TronView {
             });
             ui.add_space(10.0);
 
+            // ---------------------------- Pre-voo ---------------------------
+            {
+                let pf = self.preflight.clone();
+                let loading = self.preflight_loading;
+                let block = pf.as_ref().and_then(|p| p.hard_block());
+                let warns = pf
+                    .as_ref()
+                    .map(|p| p.soft_warnings())
+                    .unwrap_or_default();
+                widgets::card(ui, "Pré-voo", |ui| {
+                    if loading && pf.is_none() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            widgets::hint(ui, "Coletando espaço em disco, bateria e ponto de restauração…");
+                        });
+                    }
+                    match &pf {
+                        Some(p) => {
+                            // Disco
+                            ui.horizontal(|ui| {
+                                if p.disk.free_bytes > 0
+                                    && p.disk.free_bytes < tron::PREFLIGHT_MIN_FREE_BYTES
+                                {
+                                    widgets::badge(ui, "Espaço em disco insuficiente", WARN);
+                                } else {
+                                    widgets::badge(ui, "Disco OK", OK);
+                                }
+                                if p.disk.total_bytes > 0 {
+                                    widgets::badge(
+                                        ui,
+                                        &format!(
+                                            "{} livres de {}",
+                                            tron::human_bytes(p.disk.free_bytes),
+                                            tron::human_bytes(p.disk.total_bytes)
+                                        ),
+                                        MUTED,
+                                    );
+                                }
+                            });
+                            // Bateria
+                            if p.battery.present {
+                                ui.horizontal(|ui| {
+                                    if p.battery.charging {
+                                        widgets::badge(ui, "Na tomada", OK);
+                                    } else {
+                                        widgets::badge(ui, "Na bateria", WARN);
+                                    }
+                                    if let Some(pct) = p.battery.percent {
+                                        widgets::badge(ui, &format!("{pct}%"), MUTED);
+                                    }
+                                });
+                            }
+                            // Ponto de restauracao
+                            ui.horizontal(|ui| {
+                                if p.restore.available {
+                                    widgets::badge(ui, "Ponto de restauração recente", OK);
+                                } else {
+                                    widgets::badge(ui, "Ponto de restauração indisponível", WARN);
+                                }
+                                if !p.restore.last.is_empty() {
+                                    widgets::hint(ui, &p.restore.last);
+                                }
+                            });
+                            // Estado do Tron
+                            if p.tron_running {
+                                widgets::badge(ui, "Tron já em execução", WARN);
+                            }
+                            for w in warns.iter() {
+                                widgets::hint(ui, w);
+                            }
+                            if let Some(b) = &block {
+                                widgets::badge(ui, "Execução bloqueada no pré-voo", WARN);
+                                widgets::hint(ui, b);
+                            }
+                        }
+                        None => {
+                            widgets::hint(
+                                ui,
+                                "Pré-voo ainda não coletado.",
+                            );
+                        }
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(!loading, egui::Button::new("Atualizar pré-voo"))
+                            .on_hover_text(
+                                "Recoleta espaço em disco, bateria, ponto de restauração e o estado do Tron. \
+                                 Roda em segundo plano — a janela não trava.",
+                            )
+                            .clicked()
+                        {
+                            preflight_requested = true;
+                        }
+                        widgets::hint(
+                            ui,
+                            "Coleta em segundo plano; a janela não trava.",
+                        );
+                    });
+                });
+                ui.add_space(10.0);
+            }
+
             // ---------------------------- Acoes -----------------------------
             widgets::card(ui, "Ações", |ui| {
                 let Some(info_ref) = info.as_ref() else {
@@ -573,21 +1034,40 @@ impl TronView {
                 };
                 let admin = proc::is_admin();
                 let live = self.tron_alive;
+                // Bloqueio duro do pre-voo (pouco espaco / Tron ja rodando).
+                let preflight_block = self.preflight.as_ref().and_then(|p| p.hard_block());
+                let can_run = admin && !live && preflight_block.is_none();
                 ui.horizontal(|ui| {
                     let tip = if !admin {
                         "Requer administrador — eleve pelo topo da janela para habilitar."
                     } else if live {
                         "Já existe um Tron em execução acompanhado por este app."
+                    } else if let Some(b) = preflight_block.as_ref() {
+                        b.as_str()
                     } else {
                         "Abre um console com cmd /k tron.bat e os switches do plano. \
                          Exige digitar CONFIRMAR para confirmar."
                     };
                     if ui
-                        .add_enabled(admin && !live, widgets::primary_button("Iniciar Tron"))
+                        .add_enabled(can_run, widgets::primary_button("Iniciar Tron"))
                         .on_hover_text(tip)
                         .clicked()
                     {
-                        start_requested = Some(tron::build_args(info_ref, &selected));
+                        start_requested = Some((tron::build_args(info_ref, &selected), false));
+                    }
+                    if ui
+                        .add_enabled(can_run, egui::Button::new("Simulação (-d)"))
+                        .on_hover_text(
+                            "Roda o Tron em modo SIMULAÇÃO: percorre o script inteiro sem aplicar \
+                             as correções — nada é alterado no Windows. Usa o mesmo fluxo de \
+                             confirmação (digitar CONFIRMAR).",
+                        )
+                        .clicked()
+                    {
+                        start_requested = Some((
+                            tron::with_dry_run(&tron::build_args(info_ref, &selected)),
+                            true,
+                        ));
                     }
                     if ui
                         .button("Abrir pasta do Tron")
@@ -615,6 +1095,9 @@ impl TronView {
                         "Já existe um Tron em execução acompanhado por este app. Aguarde terminar \
                          ou feche o console do Tron antes de iniciar outro.",
                     );
+                } else if let Some(b) = preflight_block.as_ref() {
+                    widgets::badge(ui, "Execução bloqueada no pré-voo", WARN);
+                    hint_tip(ui, b, b);
                 }
                 ui.add_space(10.0);
                 divider(ui);
@@ -668,6 +1151,108 @@ impl TronView {
                 );
             });
             ui.add_space(10.0);
+
+            // ------------------------ Ultima execucao ----------------------
+            {
+                let summary = self.last_summary.clone();
+                let loading = self.last_summary_loading;
+                widgets::card(ui, "Última execução", |ui| {
+                    if loading && summary.is_none() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            widgets::hint(ui, "Lendo o log do Tron…");
+                        });
+                    }
+                    match &summary {
+                        Some(s) if !s.is_empty() => {
+                            ui.horizontal(|ui| {
+                                if !s.version.is_empty() {
+                                    widgets::badge(ui, &format!("v{}", s.version), MUTED);
+                                }
+                                if let Some(secs) = s.duration_secs {
+                                    widgets::badge(ui, &format!("duração {secs:.0} s"), MUTED);
+                                }
+                                if s.error_count > 0 {
+                                    widgets::badge(ui, &format!("{} erro(s)", s.error_count), WARN);
+                                }
+                                if s.critical_count > 0 {
+                                    widgets::badge(ui, &format!("{} crítico(s)", s.critical_count), ERR);
+                                }
+                                if s.reboot_signals.is_empty() {
+                                    widgets::badge(ui, "sem reinício", OK);
+                                } else {
+                                    widgets::badge(
+                                        ui,
+                                        &format!("reboot/{}", s.reboot_signals.join(", ")),
+                                        WARN,
+                                    );
+                                }
+                            });
+                            if !s.stop_reason.is_empty() {
+                                widgets::hint(ui, &s.stop_reason);
+                            }
+                            if !s.stages.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("Etapas executadas:")
+                                        .size(12.5)
+                                        .color(MUTED),
+                                );
+                                ui.horizontal_wrapped(|ui| {
+                                    for st in s.stages.iter() {
+                                        match crate::core::tron::stage_label(st) {
+                                            Some(lbl) => widgets::badge_tip(ui, lbl, MUTED, st),
+                                            None => widgets::badge_tip(
+                                                ui,
+                                                st,
+                                                MUTED,
+                                                "Estágio não traduzido (mostrando o nome do log).",
+                                            ),
+                                        }
+                                    }
+                                });
+                            }
+                            if !s.errors.is_empty() {
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("Primeiros erros:").size(12.5).color(MUTED));
+                                for e in s.errors.iter().take(5) {
+                                    let line = ellipsis(e, 110);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&line).monospace().size(11.0).color(WARN),
+                                        )
+                                        .wrap(),
+                                    )
+                                    .on_hover_text(e);
+                                }
+                            }
+                        }
+                        Some(_) => {
+                            hint_tip(
+                                ui,
+                                "Sem log do Tron para resumir.",
+                                "O log da última execução não foi encontrado (ou está vazio). O resumo \
+                                 aparece aqui depois da primeira execução do TronScript.",
+                            );
+                        }
+                        None => {
+                            widgets::hint(ui, "Resumo ainda não coletado.");
+                        }
+                    }
+                    ui.add_space(4.0);
+                    if ui
+                        .add_enabled(!loading, egui::Button::new("Atualizar resumo"))
+                        .on_hover_text(
+                            "Relê o log do Tron e refaz o resumo da última execução (erros, \
+                             duração, etapas e sinais de reinício).",
+                        )
+                        .clicked()
+                    {
+                        summary_requested = true;
+                    }
+                });
+                ui.add_space(10.0);
+            }
 
             // ------------------------- Execucao ----------------------------
             widgets::card(ui, "Execução do Tron", |ui| {
@@ -848,21 +1433,79 @@ impl TronView {
         if reload_requested {
             self.reload(cfg);
         }
+        if preflight_requested {
+            self.start_preflight();
+        }
+        if summary_requested {
+            self.start_last_summary();
+        }
+        if check_release_requested {
+            self.start_release_check();
+        }
+        if let Some(rel) = install_release_requested {
+            self.pending_release = Some(rel.clone());
+            self.update_confirm = Some(ConfirmState::new(
+                format!("Instalar o TronScript v{}", rel.version),
+                Self::install_confirm_body(&rel),
+                "Baixar e instalar",
+                true,
+            ));
+        }
+        if open_releases {
+            // Abre o navegador padrao na pagina de releases (sem chamada extra de rede).
+            let _ = crate::core::proc::run_command(
+                "explorer.exe",
+                &["https://github.com/bmrf/tron/releases".to_string()],
+                None,
+                &[],
+                Some(std::time::Duration::from_secs(10)),
+            );
+        }
 
         // Cada acao destrutiva vira uma confirmacao explicita.
-        if let Some(args) = start_requested {
-            self.confirm = Some(ConfirmState::new(
-                "Iniciar TronScript",
+        if let Some((args, dry_run)) = start_requested {
+            let mut body = if dry_run {
                 format!(
-                    "Isso abre um console (cmd /k tron.bat) com {} switch(es) e roda o Tron de verdade no Windows.\n\n\
+                    "SIMULAÇÃO: o Tron vai percorrer o script inteiro sem aplicar correções — \
+                     nada será alterado no Windows.\n\n\
+                     Isso abre um console (cmd /k tron.bat) com {} switch(es), incluindo o -d \
+                     (simulação) do modo de teste.\n\n\
+                     Confirme para continuar.",
+                    args.len()
+                )
+            } else {
+                format!(
+                    "Isso abre um console (cmd /k tron.bat) com {} switch(es) e roda o Tron de \
+                     verdade no Windows.\n\n\
                      O Tron altera o sistema (serviços, registro, arquivos) e pode reiniciar a máquina.\n\n\
                      Confirme para continuar.",
                     args.len()
-                ),
-                "Iniciar Tron",
-                true,
-            ).typed("CONFIRMAR"));
-            self.pending = Some(TronAction::StartRun(args));
+                )
+            };
+            // Aviso de reinicio: -r (reinicia), -o (desliga), -asm (reinicia em
+            // Modo de Seguranca). O aviso e apenas informative — a confirmacao
+            // exigindo CONFIRMAR continua igual.
+            if tron::requests_reboot(&args) {
+                body.push_str(
+                    "\n\nATENÇÃO: a seleção atual pede REINÍCIO/DESLIGAMENTO no final \
+                     (-r reinicia, -o desliga, -asm reinicia em Modo de Segurança). \
+                     O PC pode reiniciar ou desligar sozinho quando o Tron terminar.",
+                );
+            }
+            self.confirm = Some(
+                ConfirmState::new(
+                    if dry_run {
+                        "Simular TronScript (-d)"
+                    } else {
+                        "Iniciar TronScript"
+                    },
+                    body,
+                    if dry_run { "Simular" } else { "Iniciar Tron" },
+                    !dry_run,
+                )
+                .typed("CONFIRMAR"),
+            );
+            self.pending = Some(TronAction::StartRun { args, dry_run });
         }
         if overlay_requested {
             self.confirm = Some(ConfirmState::new(
@@ -917,7 +1560,71 @@ impl TronView {
             .map(|(_, s)| s.clone());
         self.selected = found.unwrap_or_else(|| tron::preset(&name));
         self.history = tron::run_history();
+        self.reattach_live_run();
         self.loaded = true;
+    }
+
+    /// Re-atacha a execucao viva do historico (F10/M6).
+    ///
+    /// Ao reabrir o app, se a ultima execucao do `tron_runs.json` ainda tem um
+    /// PID vivo, o card "Execucao do Tron" volta a acompanhar o log em vez de
+    /// mostrar "nenhuma execucao em acompanhamento".
+    fn reattach_live_run(&mut self) {
+        if self.run.is_some() {
+            return;
+        }
+        let history = tron::run_history();
+        let Some(handle) = tron::pick_live_run(&history, &|pid| tron::is_running(pid)) else {
+            return;
+        };
+        self.run = Some(handle);
+        self.tron_alive = true;
+        self.tracking = true;
+        self.log_offset = 0;
+        self.log_seen_at = None;
+        self.last_tail = Instant::now();
+        self.last_alive_check = Instant::now();
+    }
+
+    /// Coleta o pre-voo em background (nunca no frame).
+    fn start_preflight(&mut self) {
+        if self.preflight_loading {
+            return;
+        }
+        self.preflight_loading = true;
+        self.preflight_token += 1;
+        let (tx, rx) = std::sync::mpsc::channel::<tron::Preflight>();
+        self.preflight_rx = Some(rx);
+        let _ = std::thread::Builder::new()
+            .name("task-tron-preflight".into())
+            .spawn(move || {
+                let p = tron::collect_preflight();
+                let _ = tx.send(p);
+            });
+    }
+
+    /// Le e resume o log da ultima execucao em background.
+    fn start_last_summary(&mut self) {
+        if self.last_summary_loading {
+            return;
+        }
+        let Some(info) = self.info.clone() else {
+            return;
+        };
+        let Some(log_path) = info.log_path.clone() else {
+            return;
+        };
+        self.last_summary_loading = true;
+        let (tx, rx) = std::sync::mpsc::channel::<tron::TronRunSummary>();
+        self.summary_rx = Some(rx);
+        let _ = std::thread::Builder::new()
+            .name("task-tron-resumo".into())
+            .spawn(move || {
+                // Le so o fim do log: o resumo nao precisa do arquivo inteiro.
+                let text = read_tail(&log_path, 512 * 1024);
+                let s = tron::parse_last_run_summary(&text);
+                let _ = tx.send(s);
+            });
     }
 
     /// Refaz discover/profiles preservando a seleção atual quando o perfil ainda existe.
@@ -945,7 +1652,7 @@ impl TronView {
 
     fn execute(&mut self, action: TronAction, cfg: &mut Config, toasts: &mut Toasts) {
         match action {
-            TronAction::StartRun(args) => {
+            TronAction::StartRun { args, dry_run } => {
                 let Some(info) = self.info.clone() else {
                     toasts.err("TronScript não encontrado — configure a pasta em Configurações > TronScript.");
                     return;
@@ -963,9 +1670,15 @@ impl TronView {
                         self.last_alive_check = Instant::now();
                         self.run = Some(handle);
                         self.history = tron::run_history();
-                        toasts.ok(format!(
-                            "Tron iniciado (PID {pid}) — acompanhe o log abaixo."
-                        ));
+                        if dry_run {
+                            toasts.ok(format!(
+                                "Simulação do Tron iniciada (PID {pid}) — nada será alterado."
+                            ));
+                        } else {
+                            toasts.ok(format!(
+                                "Tron iniciado (PID {pid}) — acompanhe o log abaixo."
+                            ));
+                        }
                     }
                     Err(e) => toasts.err(format!("Falha ao iniciar o Tron: {e}")),
                 }
@@ -1046,6 +1759,22 @@ impl TronView {
 
     /// Le o log do Tron e atualiza o estado de "em execução" (barato, sem I/O pesado).
     fn tick(&mut self, ctx: &egui::Context) {
+        // Coletas em background (pre-voo e resumo da ultima execucao).
+        if let Some(rx) = &self.preflight_rx {
+            if let Ok(p) = rx.try_recv() {
+                self.preflight = Some(p);
+                self.preflight_loading = false;
+                self.preflight_rx = None;
+            }
+        }
+        if let Some(rx) = &self.summary_rx {
+            if let Ok(s) = rx.try_recv() {
+                self.last_summary = Some(s);
+                self.last_summary_loading = false;
+                self.summary_rx = None;
+            }
+        }
+
         let Some(run) = self.run.clone() else { return };
 
         if self.tracking && self.last_tail.elapsed() >= Duration::from_millis(500) {
@@ -1112,85 +1841,6 @@ fn stage_label(stage: &str) -> String {
     mapped
 }
 
-/// Rotulo curto e legivel (pt-BR) de uma opcao do Tron.
-fn option_title(var: &str) -> String {
-    let known = match var {
-        "AUTORUN" => "Execução automática",
-        "NO_PAUSE" => "Sem pausa",
-        "SKIP_ANTIVIRUS_SCANS" => "Pular scans de antivírus",
-        "SKIP_ADWCLEANER_SCAN" => "Pular scan do AdwCleaner",
-        "SKIP_KASPERSKY_SCAN" => "Pular scan do Kaspersky",
-        "SKIP_MBAM_INSTALL" => "Pular instalação do Malwarebytes",
-        "SKIP_APP_PATCHES" => "Pular correções de aplicativos",
-        "SKIP_CUSTOM_SCRIPTS" => "Pular scripts customizados",
-        "SKIP_COOKIE_CLEANUP" => "Pular limpeza de cookies",
-        "SKIP_DEBLOAT" => "Pular Debloat",
-        "SKIP_DEBLOAT_UPDATE" => "Pular atualização do Debloat",
-        "SKIP_DEFRAG" => "Pular desfragmentação",
-        "SKIP_DISM_CLEANUP" => "Pular limpeza com DISM",
-        "SKIP_EVENT_LOG_CLEAR" => "Pular limpeza de log de eventos",
-        "SKIP_ONEDRIVE_REMOVAL" => "Pular remoção do OneDrive",
-        "SKIP_PAGEFILE_RESET" => "Pular reset do arquivo de paginação",
-        "SKIP_TELEMETRY_REMOVAL" => "Pular remoção de telemetria",
-        "SKIP_WINDOWS_UPDATES" => "Pular Windows Update",
-        "SKIP_WSUS_OFFLINE" => "Pular WSUS offline",
-        _ => "",
-    };
-    if !known.is_empty() {
-        return known.to_string();
-    }
-    // Fallback: humaniza o nome da variável.
-    let base = var.strip_prefix("SKIP_").unwrap_or(var);
-    let words: Vec<String> = base
-        .split('_')
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut chars = w.chars();
-            match chars.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect();
-    let joined = words.join(" ");
-    if var.starts_with("SKIP_") {
-        format!("Pular {joined}")
-    } else {
-        joined
-    }
-}
-
-/// Texto do tooltip de uma opcao (descricao original do Tron + como o switch age).
-fn option_tip(opt: &tron::TronOption) -> String {
-    let mut tip = String::new();
-    if !opt.desc.is_empty() {
-        tip.push_str(&opt.desc);
-    } else {
-        tip.push_str(&option_title(&opt.var));
-    }
-    tip.push_str(&format!(
-        "\n\nVariável: {} · switch: {}",
-        opt.var,
-        opt.switch.clone().unwrap_or_default()
-    ));
-    if opt.is_skip {
-        tip.push_str("\nLigado = o Tron pula esta etapa.");
-    } else {
-        tip.push_str("\nLigado = o switch entra na linha de comando do Tron.");
-    }
-    tip.push_str(&format!("\nPadrão do Tron: {}", opt.default));
-    tip
-}
-
-/// Selo compacto do valor padrão do Tron (traduzido para pt-BR).
-fn default_label(default: &str) -> String {
-    match default.trim().to_lowercase().as_str() {
-        "no" | "false" | "0" => "padrão: não".to_string(),
-        "yes" | "true" | "1" => "padrão: sim".to_string(),
-        other => format!("padrão: {other}"),
-    }
-}
-
 /// Linha curta com a explicação completa no tooltip (evita paredes de texto).
 fn hint_tip(ui: &mut egui::Ui, short: &str, tip: &str) {
     ui.add(egui::Label::new(RichText::new(short).color(TEXT_SEC).size(12.0)).wrap())
@@ -1222,4 +1872,26 @@ fn ellipsis(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// Le apenas o fim de um arquivo (o log do Tron pode ter dezenas de MB).
+fn read_tail(path: &std::path::Path, max_bytes: u64) -> String {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return String::new();
+    };
+    let len = meta.len();
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(_) => return String::new(),
+    };
+    use std::io::{Read, Seek, SeekFrom};
+    let start = len.saturating_sub(max_bytes);
+    if f.seek(SeekFrom::Start(start)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    if f.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf).into_owned()
 }

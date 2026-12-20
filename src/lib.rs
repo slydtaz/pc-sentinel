@@ -12,7 +12,10 @@ pub fn run() -> eframe::Result {
             .with_inner_size([1200.0, 800.0])
             .with_min_inner_size([980.0, 640.0])
             .with_title("PC Sentinel")
-            .with_icon(std::sync::Arc::new(icon)),
+            .with_icon(std::sync::Arc::new(icon))
+            // Abre maximizada e em primeiro plano (o app nao fica no fundo).
+            .with_maximized(true)
+            .with_active(true),
         ..Default::default()
     };
     eframe::run_native(

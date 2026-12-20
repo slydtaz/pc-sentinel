@@ -12,6 +12,7 @@ use super::widgets::{
 };
 use crate::core::config::Config;
 use crate::core::safety::Receipt;
+use crate::core::startup;
 use crate::core::{booster, paths, proc, safety};
 use eframe::egui::{self, RichText};
 use serde_json::Value;
@@ -49,6 +50,14 @@ enum BoosterAction {
         receipt_id: String,
         tweak_title: String,
     },
+    /// Liga/desliga um programa de inicializacao (grava o `StartupApproved`).
+    ToggleStartup {
+        id: String,
+        nome: String,
+        comando: String,
+        escopo: startup::StartupScope,
+        enabled: bool,
+    },
 }
 
 /// Intencoes coletadas pela UI durante o frame (evita capturar `&mut self` dentro do ScrollArea).
@@ -57,6 +66,7 @@ struct Intent {
     action: Option<BoosterAction>,
     refresh: bool,
     reload_receipts: bool,
+    reload_startup: bool,
 }
 
 /// Copia editavel de um tweak, usada para montar o texto de confirmacao sem manter borrow de `self`.
@@ -81,6 +91,10 @@ pub struct BoosterView {
     admin: bool,
     loaded: bool,
     last_refresh: Option<Instant>,
+    /// Id do tweak que esta aplicando/revertendo (spinner no switch dele).
+    syncing: Option<String>,
+    /// Programas de inicializacao (leitura do registro/pastas).
+    startup_items: Vec<startup::StartupItem>,
 }
 
 impl BoosterView {
@@ -97,11 +111,39 @@ impl BoosterView {
             admin: proc::is_admin(),
             loaded: false,
             last_refresh: None,
+            syncing: None,
+            startup_items: Vec::new(),
         }
     }
 
     pub fn busy(&self) -> bool {
         self.task.is_some()
+    }
+
+    /// Tarefas desta view para o pop-up global (resumo barato, sem I/O).
+    pub fn task_summaries(&self) -> Vec<widgets::TaskSummary> {
+        let Some(slot) = &self.task else {
+            return Vec::new();
+        };
+        vec![widgets::TaskSummary {
+            id: "booster-main".into(),
+            view: "Booster",
+            label: slot.label.clone(),
+            elapsed_secs: slot.elapsed_secs(),
+            progress: slot.progress(),
+            cancellable: true,
+        }]
+    }
+
+    /// Cancela a tarefa com o id informado (pop-up global).
+    pub fn cancel_task(&mut self, id: &str) -> bool {
+        if id == "booster-main" {
+            if let Some(slot) = &self.task {
+                slot.cancel();
+            }
+            return true;
+        }
+        false
     }
 
     /// Auto-load na abertura do app: comeca a detectar tweaks + saude + recibos em background.
@@ -142,6 +184,7 @@ impl BoosterView {
         if !self.loaded {
             self.loaded = true;
             self.start_refresh(false);
+            self.startup_items = startup::list();
         }
 
         self.poll_task(toasts);
@@ -153,7 +196,7 @@ impl BoosterView {
                     if self.busy() {
                         toasts.err("Aguarde a tarefa atual terminar antes de aplicar ou reverter");
                     } else {
-                        self.start_action(action);
+                        self.start_action(action, toasts);
                     }
                 }
             }
@@ -169,8 +212,15 @@ impl BoosterView {
         let detect_map = self.detect_map.clone();
         let receipts = self.receipts.clone();
         let health = self.health.clone();
+        let startup_items = self.startup_items.clone();
         let admin = self.admin;
         let busy = self.busy();
+        // Estado de sincronizacao: o tweak em Applying mostra spinner; os
+        // demais ficam bloqueados com o cadeado.
+        let sync = match &self.syncing {
+            Some(id) => widgets::SyncState::syncing(id.clone()),
+            None => widgets::SyncState::default(),
+        };
         // Ha confirmacao aberta: os controles ficam travados para nao empilhar acoes.
         let locked = self.confirm.is_some();
 
@@ -241,10 +291,52 @@ impl BoosterView {
                         ui.add_space(6.0);
                         ui.label(RichText::new(cat.as_str()).strong().size(13.0).color(ACCENT));
                         if let Some(a) =
-                            tweak_list_ui(ui, items, &detect_map, &receipts, busy, admin, locked)
+                            tweak_list_ui(
+                                ui,
+                                &TweakRows {
+                                    items,
+                                    detect: &detect_map,
+                                    receipts: &receipts,
+                                    busy,
+                                    admin,
+                                    locked,
+                                    sync: &sync,
+                                },
+                            )
                         {
                             intent.action = Some(a);
                         }
+                    }
+                });
+                ui.add_space(10.0);
+
+                // ------------------- programas de inicializacao ---------------
+                widgets::card(ui, "Programas de inicialização", |ui| {
+                    widgets::hint(
+                        ui,
+                        "Programas que o Windows executa ao iniciar. Desligar um item grava apenas o \
+                         estado \"desabilitado\" do Windows (nada é desinstalado) e cria um recibo \
+                         reversível em data/backups.",
+                    );
+                    ui.add_space(6.0);
+                    if startup_items.is_empty() {
+                        widgets::hint(ui, "nenhum item de inicialização encontrado.");
+                    } else {
+                        let total = startup_items.len();
+                        let ativos = startup_items.iter().filter(|i| i.enabled).count();
+                        widgets::badge(ui, &format!("{ativos} de {total} habilitados"), OK);
+                        ui.add_space(4.0);
+                        for item in &startup_items {
+                            startup_row(ui, item, busy, admin, &mut intent);
+                        }
+                    }
+                    ui.add_space(6.0);
+                    if ui
+                        .button("Atualizar inicialização")
+                        .on_hover_text("Relê as chaves Run e StartupApproved do Windows (somente leitura).")
+                        .clicked()
+                    {
+                        intent.reload_startup = true;
                     }
                 });
                 ui.add_space(10.0);
@@ -302,6 +394,9 @@ impl BoosterView {
         if intent.refresh {
             self.start_refresh(false);
         }
+        if intent.reload_startup {
+            self.startup_items = startup::list();
+        }
         if let Some(action) = intent.action {
             self.prepare_action(action, toasts);
         }
@@ -322,6 +417,8 @@ impl BoosterView {
         if let Some(slot) = self.task.take() {
             self.logs.extend(slot.drain_logs());
         }
+        self.syncing = None;
+        crate::core::sound::play_completion(res.is_err());
         match res {
             Ok(BoosterTask::Refresh {
                 detect,
@@ -365,11 +462,26 @@ impl BoosterView {
         let cat = self.catalog.clone();
         self.task = Some(TaskSlot::spawn("Verificar booster", move |tctx, p| {
             let total = cat.len().max(1);
+            // Uma unica consulta para os pacotes UWP (em vez de uma por tweak).
+            let tem_uwp = cat
+                .iter()
+                .any(|t| matches!(t.action, booster::TweakAction::Uwp { .. }));
+            let uwp = if tem_uwp {
+                tctx.log("Consultando os pacotes UWP instalados (1 consulta)…");
+                Some(booster::UwpIndex::load())
+            } else {
+                None
+            };
             let mut detect: Vec<(String, String)> = Vec::with_capacity(cat.len());
             for (i, t) in cat.iter().enumerate() {
                 widgets::set_progress(&p, i + 1, total, t.title);
                 tctx.log(format!("Detectando: {}", t.title));
-                let d = booster::detect(t);
+                let d = match (&t.action, &uwp) {
+                    (booster::TweakAction::Uwp { pattern }, Some(idx)) => {
+                        booster::detect_uwp(pattern, idx)
+                    }
+                    _ => booster::detect(t),
+                };
                 tctx.log(format!("  {} -> {}", t.id, d));
                 detect.push((t.id.to_string(), d));
             }
@@ -389,6 +501,7 @@ impl BoosterView {
 
     /// Aplica um tweak confirmado (gera recibo).
     fn start_apply(&mut self, id: String) {
+        self.syncing = Some(id.clone());
         let title = self
             .catalog
             .iter()
@@ -412,6 +525,7 @@ impl BoosterView {
 
     /// Reverte um recibo confirmado.
     fn start_revert(&mut self, id: String, title: String) {
+        self.syncing = Some(id.clone());
         self.task = Some(TaskSlot::spawn("Reverter tweak", move |tctx, _p| {
             tctx.log(format!("Revertendo {title} ({id})"));
             let base = paths::backups_dir();
@@ -424,7 +538,7 @@ impl BoosterView {
         }));
     }
 
-    fn start_action(&mut self, action: BoosterAction) {
+    fn start_action(&mut self, action: BoosterAction, toasts: &mut Toasts) {
         match action {
             BoosterAction::Apply(id) => self.start_apply(id),
             BoosterAction::Revert(id, title) => self.start_revert(id, title),
@@ -432,7 +546,46 @@ impl BoosterView {
                 receipt_id,
                 tweak_title,
             } => self.start_revert(receipt_id, tweak_title),
+            BoosterAction::ToggleStartup {
+                id,
+                nome,
+                comando,
+                escopo,
+                enabled,
+            } => self.start_toggle_startup(&id, &nome, &comando, escopo, enabled, toasts),
         }
+    }
+
+    /// Liga/desliga um programa de inicializacao (grava o `StartupApproved`).
+    fn start_toggle_startup(
+        &mut self,
+        id: &str,
+        nome: &str,
+        comando: &str,
+        escopo: startup::StartupScope,
+        enabled: bool,
+        toasts: &mut Toasts,
+    ) {
+        let Some(item) = self.startup_items.iter().find(|i| i.id == id) else {
+            return;
+        };
+        let item = item.clone();
+        match startup::set_enabled(&item, enabled) {
+            Ok(r) => {
+                self.startup_items = startup::list();
+                let _ = (nome, comando);
+                if enabled {
+                    toasts.ok(format!("Inicializacao habilitada: {nome}"));
+                } else {
+                    toasts.ok(format!("Inicializacao desabilitada: {nome}"));
+                }
+                let _ = r;
+            }
+            Err(e) => {
+                toasts.err(format!("Falha ao alterar a inicializacao: {e}"));
+            }
+        }
+        let _ = escopo;
     }
 
     /// Monta a confirmacao (nada e executado antes do clique em "Aplicar"/"Reverter").
@@ -480,6 +633,45 @@ impl BoosterView {
                         c.require_typed = Some("CONFIRMAR".into());
                     }
                 }
+            }
+            BoosterAction::ToggleStartup {
+                id,
+                nome,
+                comando,
+                escopo,
+                enabled,
+            } => {
+                let acao_txt = if enabled { "Habilitar" } else { "Desabilitar" };
+                let mut body = format!(
+                    "Vai {acao_txt} a inicializacao de \"{nome}\" no Windows.\n\n\
+                     Comando: {comando}\n\n\
+                     O app grava apenas o estado \"habilitado/desabilitado\" do Windows (o valor Run \
+                     NUNCA e apagado, e o programa nao e desinstalado). Um recibo reversivel sera \
+                     criado em data/backups.",
+                );
+                if escopo == startup::StartupScope::Maquina {
+                    body.push_str(
+                        "\n\nEste item vale para TODOS os usuarios do PC: exige execucao como \
+                         administrador.",
+                    );
+                }
+                self.pending = Some(BoosterAction::ToggleStartup {
+                    id,
+                    nome,
+                    comando,
+                    escopo,
+                    enabled,
+                });
+                let mut c = ConfirmState::new(
+                    format!("{acao_txt} inicializacao"),
+                    body,
+                    if enabled { "Habilitar" } else { "Desabilitar" },
+                    !enabled,
+                );
+                if escopo == startup::StartupScope::Maquina {
+                    c.require_typed = Some("CONFIRMAR".into());
+                }
+                self.confirm = Some(c);
             }
             BoosterAction::TurnOff {
                 receipt_id,
@@ -537,19 +729,22 @@ fn group_by_category(catalog: &[booster::Tweak]) -> Vec<(String, Vec<booster::Tw
 }
 
 /// Desenha a lista de tweaks de uma categoria. Devolve a acao clicada (se houver).
-fn tweak_list_ui(
-    ui: &mut egui::Ui,
-    items: &[booster::Tweak],
-    detect: &HashMap<String, String>,
-    receipts: &[Receipt],
+/// Contexto das linhas de tweak (evita listas longas de argumentos).
+struct TweakRows<'a> {
+    items: &'a [booster::Tweak],
+    detect: &'a HashMap<String, String>,
+    receipts: &'a [Receipt],
     busy: bool,
     admin: bool,
     locked: bool,
-) -> Option<BoosterAction> {
+    sync: &'a widgets::SyncState,
+}
+
+fn tweak_list_ui(ui: &mut egui::Ui, ctx: &TweakRows<'_>) -> Option<BoosterAction> {
     let mut picked: Option<BoosterAction> = None;
-    for t in items {
+    for t in ctx.items {
         ui.add_space(6.0);
-        if let Some(a) = tweak_row(ui, t, detect.get(t.id), receipts, busy, admin, locked) {
+        if let Some(a) = tweak_row(ui, t, ctx.detect.get(t.id), ctx) {
             picked = Some(a);
         }
     }
@@ -562,11 +757,16 @@ fn tweak_row(
     ui: &mut egui::Ui,
     t: &booster::Tweak,
     detected: Option<&String>,
-    receipts: &[Receipt],
-    busy: bool,
-    admin: bool,
-    locked: bool,
+    ctx: &TweakRows<'_>,
 ) -> Option<BoosterAction> {
+    let TweakRows {
+        receipts,
+        busy,
+        admin,
+        locked,
+        sync,
+        ..
+    } = *ctx;
     let uwp = matches!(t.action, booster::TweakAction::Uwp { .. });
     let on_demand = matches!(
         t.action,
@@ -608,7 +808,17 @@ fn tweak_row(
                 }
                 acao = ui
                     .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        tweak_control(ui, t, detected, state, receipt, busy, locked, blocked_admin)
+                        tweak_control(
+                            ui,
+                            t,
+                            detected,
+                            state,
+                            receipt,
+                            busy,
+                            locked,
+                            blocked_admin,
+                            sync,
+                        )
                     })
                     .inner;
             });
@@ -649,7 +859,9 @@ fn tweak_control(
     busy: bool,
     locked: bool,
     blocked_admin: bool,
+    sync: &widgets::SyncState,
 ) -> Option<BoosterAction> {
+    #[allow(clippy::too_many_arguments)]
     let mut picked: Option<BoosterAction> = None;
     let uwp = matches!(t.action, booster::TweakAction::Uwp { .. });
     let on_demand = matches!(
@@ -704,7 +916,7 @@ fn tweak_control(
                 None => "Verificando o estado no Windows…".to_string(),
                 Some(raw) => format!("Não foi possível detectar o estado: {raw}"),
             };
-            switch_readonly(ui, false, &tip);
+            switch_readonly_with(ui, false, &tip, sync.is_syncing(t.id), sync.is_locked(t.id));
         }
         // Desligado: ligar aplica o tweak (com confirmacao).
         Some(false) => {
@@ -722,10 +934,16 @@ fn tweak_control(
                 )
             };
             if blocked_admin || busy || locked {
-                switch_readonly(ui, false, &tip);
+                switch_readonly_with(ui, false, &tip, sync.is_syncing(t.id), sync.is_locked(t.id));
             } else {
                 let mut on = false;
-                let resp = widgets::switch(ui, &mut on).on_hover_text(tip);
+                let resp = widgets::switch_with_sync(
+                    ui,
+                    &mut on,
+                    sync.is_syncing(t.id),
+                    sync.is_locked(t.id),
+                )
+                .on_hover_text(tip);
                 if resp.changed() && on {
                     picked = Some(BoosterAction::Apply(t.id.to_string()));
                 }
@@ -752,10 +970,16 @@ fn tweak_control(
                 )
             };
             if busy || locked {
-                switch_readonly(ui, true, &tip);
+                switch_readonly_with(ui, true, &tip, sync.is_syncing(t.id), sync.is_locked(t.id));
             } else {
                 let mut on = true;
-                let resp = widgets::switch(ui, &mut on).on_hover_text(tip);
+                let resp = widgets::switch_with_sync(
+                    ui,
+                    &mut on,
+                    sync.is_syncing(t.id),
+                    sync.is_locked(t.id),
+                )
+                .on_hover_text(tip);
                 if resp.changed() && !on {
                     picked = Some(BoosterAction::TurnOff {
                         receipt_id: r.id.clone(),
@@ -836,6 +1060,18 @@ fn badge_tip(ui: &mut egui::Ui, text: &str, color: egui::Color32, tip: &str) -> 
 
 /// Interruptor visual sem interacao (estado bloqueado): mostra a posicao em tons apagados.
 fn switch_readonly(ui: &mut egui::Ui, on: bool, tip: &str) {
+    switch_readonly_with(ui, on, tip, false, false)
+}
+
+/// Interruptor desabilitado, com marcador de sincronizacao/bloqueio.
+fn switch_readonly_with(ui: &mut egui::Ui, on: bool, tip: &str, syncing: bool, locked: bool) {
+    if syncing {
+        ui.spinner();
+    } else if locked {
+        let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+        widgets::paint_icon(ui.painter(), r, widgets::Icon::Lock, widgets::MUTED);
+        ui.label(RichText::new("bloqueado").size(10.5).color(widgets::MUTED));
+    }
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(40.0, 22.0), egui::Sense::hover());
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
@@ -1120,6 +1356,79 @@ fn receipt_status_badge(status: &str) -> (&'static str, egui::Color32) {
         "erro" => ("erro", ERR),
         _ => ("desconhecido", MUTED),
     }
+}
+
+/// Linha de um programa de inicializacao (switch + comando truncado).
+fn startup_row(
+    ui: &mut egui::Ui,
+    item: &startup::StartupItem,
+    busy: bool,
+    admin: bool,
+    intent: &mut Intent,
+) {
+    let mut ligado = item.enabled;
+    ui.horizontal(|ui| {
+        let (exe, args) = startup::parse_command_line(&item.command);
+        let resp = widgets::switch(ui, &mut ligado);
+        resp.on_hover_text(format!(
+            "Comando: {}\nChave: {}\n\nDesligar grava apenas o estado \"desabilitado\" do Windows \
+             (o valor Run nunca é apagado) e cria um recibo reversível.",
+            item.command, item.source
+        ));
+        ui.add_space(4.0);
+        ui.label(RichText::new(&item.name).strong().size(13.0));
+        widgets::badge(ui, item.scope.label(), MUTED);
+        if !item.can_toggle {
+            widgets::badge(ui, "somente leitura", MUTED);
+        }
+        if !exe.is_empty() {
+            ui.label(
+                RichText::new(ellipsis(&exe, 46))
+                    .monospace()
+                    .size(11.0)
+                    .color(MUTED),
+            )
+            .on_hover_text(format!(
+                "{}{}",
+                exe,
+                if args.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {args}")
+                }
+            ));
+        }
+        let pode =
+            !busy && item.can_toggle && (item.scope != startup::StartupScope::Maquina || admin);
+        let resp = ui.add_enabled(
+            pode,
+            egui::Button::new(if ligado { "Desligar" } else { "Ligar" }),
+        );
+        let resp = resp.on_hover_text(
+            "Grava o estado de inicialização do Windows e cria um recibo reversível. \
+             Itens da máquina exigem administrador (digite CONFIRMAR).",
+        );
+        if resp.clicked() && ligado != item.enabled {
+            intent.action = Some(BoosterAction::ToggleStartup {
+                id: item.id.clone(),
+                nome: item.name.clone(),
+                comando: item.command.clone(),
+                escopo: item.scope,
+                enabled: ligado,
+            });
+        }
+    });
+    ui.add_space(2.0);
+}
+
+/// Corta textos longos mantendo o original no tooltip.
+fn ellipsis(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 #[cfg(test)]

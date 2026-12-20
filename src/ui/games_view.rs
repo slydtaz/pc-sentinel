@@ -6,6 +6,7 @@ use super::widgets::{
     WARN,
 };
 use crate::core::config::Config;
+use crate::core::dangerous::{self, DangerousFile};
 use crate::core::game_deps::{self, DependencyReport, NetworkMode, NetworkReport};
 use crate::core::hydra::{self, HydraGame, HydraInstall};
 use crate::core::hydra_cleanup::{
@@ -13,13 +14,14 @@ use crate::core::hydra_cleanup::{
     UninstallReport,
 };
 use crate::core::paths;
+use crate::core::scan_pages::{Page, Pages};
 use crate::core::scanners::{
     self, DefenderSummary, Finding, GameScanOptions, GameScanOutcome, InventorySummary, ScanReport,
     ScanSummaryRow, Severity, Verdict,
 };
 use crate::core::virustotal::{self, VTResult};
 use eframe::egui::{self, Color32, RichText};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 /// Mensagem amigavel mostrada quando o usuario cancela uma tarefa (nao e erro).
@@ -34,7 +36,7 @@ fn is_cancel_message(e: &str) -> bool {
 /// Resultado que volta da thread de trabalho.
 enum GameTask {
     Load {
-        hydra: Option<HydraInstall>,
+        hydras: Vec<HydraInstall>,
         library: Vec<HydraGame>,
         history: Vec<ScanSummaryRow>,
         accepted: Vec<(String, String, String)>,
@@ -52,6 +54,34 @@ enum GameTask {
     DeleteRestos(DeleteReport),
     /// Resultado da desinstalacao de um jogo.
     Uninstall(UninstallReport),
+    /// Resultado da quarentena dos arquivos perigosos.
+    Quarantine(dangerous::QuarantineReport),
+}
+
+/// Quantos scans de jogos podem rodar ao mesmo tempo.
+pub const MAX_CONCURRENT_SCANS: usize = 4;
+
+/// Opcoes do cartao de scan (agrupadas para nao estourar os argumentos).
+struct ScanUi {
+    vt_budget: i64,
+    vt_cap: i64,
+    vt_key: bool,
+    main_busy: bool,
+    scans_running: usize,
+}
+
+/// Um scan de jogo em andamento (varios em paralelo).
+struct ScanSlot {
+    /// Identificador unico (usado pelo pop-up global para cancelar).
+    id: u64,
+    /// Nome do jogo verificado.
+    title: String,
+    /// Pasta alvo.
+    root: PathBuf,
+    /// A tarefa em background do scan.
+    slot: TaskSlot<GameTask>,
+    /// Log proprio do scan.
+    logs: LogView,
 }
 
 /// Acao pendente de confirmacao.
@@ -80,22 +110,41 @@ enum GameAction {
     Uninstall {
         game: HydraGame,
     },
+    /// Quarentena dos arquivos perigosos apontados pelo scan (mantem o jogo).
+    QuarantineDangerous {
+        files: Vec<DangerousFile>,
+        roots: Vec<PathBuf>,
+        label: String,
+    },
+    /// Remover o jogo inteiro **e** os arquivos perigosos de fora da pasta.
+    UninstallWithDangerous {
+        game: HydraGame,
+        extras: Vec<DangerousFile>,
+        roots: Vec<PathBuf>,
+    },
 }
 
 pub struct GamesView {
     loaded: bool,
-    hydra: Option<HydraInstall>,
+    /// Todos os Hydra detectados (Neo, Electron e portatil).
+    hydras: Vec<HydraInstall>,
     library: Vec<HydraGame>,
     selected_key: Option<String>,
     history: Vec<ScanSummaryRow>,
     opts: GameScanOptions,
     task: Option<TaskSlot<GameTask>>,
+    /// Scans de jogos rodando ao mesmo tempo.
+    scans: Vec<ScanSlot>,
+    /// Contador de ids de scan.
+    next_scan_id: u64,
     logs: LogView,
     confirm: Option<ConfirmState>,
     pending: Option<GameAction>,
     outcome: Option<GameScanOutcome>,
     report: Option<ScanReport>,
     report_paths: Option<(Option<String>, Option<String>)>,
+    /// Paginas de resultado (uma por verificacao concluida).
+    pages: Pages<GameScanOutcome>,
     network: Option<NetworkReport>,
     accepted: Vec<(String, String, String)>,
     net_seconds: String,
@@ -110,24 +159,29 @@ pub struct GamesView {
     last_cleanup_result: Option<DeleteReport>,
     /// Assinatura do banco do Hydra + scans.db na ultima carga (para revalidar ao abrir a aba).
     last_fingerprint: String,
+    /// Ultimo relatorio de scan por jogo (carregado sob demanda, em cache).
+    reports_cache: HashMap<String, Option<(String, ScanReport)>>,
 }
 
 impl GamesView {
     pub fn new() -> Self {
         Self {
             loaded: false,
-            hydra: None,
+            hydras: Vec::new(),
             library: Vec::new(),
             selected_key: None,
             history: Vec::new(),
             opts: GameScanOptions::default(),
             task: None,
+            scans: Vec::new(),
+            next_scan_id: 0,
             logs: LogView::default(),
             confirm: None,
             pending: None,
             outcome: None,
             report: None,
             report_paths: None,
+            pages: Pages::new(),
             network: None,
             accepted: Vec::new(),
             net_seconds: "60".to_string(),
@@ -137,17 +191,137 @@ impl GamesView {
             cleanup_out_sel: HashSet::new(),
             last_cleanup_result: None,
             last_fingerprint: String::new(),
+            reports_cache: HashMap::new(),
         }
     }
 
+    /// Ha alguma tarefa (principal ou scan) em andamento?
     pub fn busy(&self) -> bool {
+        self.task.is_some() || !self.scans.is_empty()
+    }
+
+    /// A tarefa principal (carga/cleanup/rede) esta rodando?
+    fn main_busy(&self) -> bool {
         self.task.is_some()
+    }
+
+    /// Scans de jogos em andamento (para o pop-up global de tarefas).
+    pub fn task_summaries(&self) -> Vec<widgets::TaskSummary> {
+        let mut out: Vec<widgets::TaskSummary> = Vec::new();
+        if let Some(slot) = &self.task {
+            out.push(widgets::TaskSummary {
+                id: "games-main".into(),
+                view: "Jogos",
+                label: slot.label.clone(),
+                elapsed_secs: slot.elapsed_secs(),
+                progress: slot.progress(),
+                cancellable: true,
+            });
+        }
+        for s in &self.scans {
+            out.push(widgets::TaskSummary {
+                id: format!("game-scan-{}", s.id),
+                view: "Jogos",
+                label: format!("Verificando {}", s.title),
+                elapsed_secs: s.slot.elapsed_secs(),
+                progress: s.slot.progress(),
+                cancellable: true,
+            });
+        }
+        out
+    }
+
+    /// Cancela a tarefa com o id informado (pop-up global).
+    pub fn cancel_task(&mut self, id: &str) -> bool {
+        if id == "games-main" {
+            if let Some(slot) = &self.task {
+                slot.cancel();
+            }
+            return true;
+        }
+        if let Some(s) = self
+            .scans
+            .iter_mut()
+            .find(|s| format!("game-scan-{}", s.id) == id)
+        {
+            s.slot.cancel();
+            return true;
+        }
+        false
     }
 
     /// Auto-carregamento na abertura do app: busca biblioteca + restos em background.
     pub fn preload(&mut self, cfg: &Config) {
-        if !self.loaded && self.task.is_none() {
+        if !self.loaded && self.task.is_none() && self.scans.is_empty() {
             self.start_load(cfg);
+        }
+    }
+
+    // -------------------------- Paginas de resultado --------------------------
+
+    /// Adiciona uma pagina de resultado e passa a exibi-la.
+    fn push_page(&mut self, outcome: GameScanOutcome) {
+        // Se a pagina ja existe, preserva os caminhos de arquivo que a nova
+        // versao nao trouxe (ex.: relatorio aberto do historico).
+        let outcome = match self
+            .pages
+            .items()
+            .iter()
+            .find(|p| p.id == outcome.report.id)
+        {
+            Some(existing) if outcome.json_path.is_none() && outcome.md_path.is_none() => {
+                let mut o = outcome;
+                o.json_path = existing.payload.json_path.clone();
+                o.md_path = existing.payload.md_path.clone();
+                o
+            }
+            _ => outcome,
+        };
+        let rep = &outcome.report;
+        let when = rep
+            .finished_at
+            .split('T')
+            .nth(1)
+            .map(|s| s.chars().take(5).collect::<String>())
+            .unwrap_or_default();
+        let page = Page {
+            id: rep.id.clone(),
+            title: rep.target_name.clone(),
+            verdict: rep.verdict.label().to_string(),
+            when,
+            payload: outcome,
+        };
+        self.pages.push(page);
+        self.sync_page_to_display();
+    }
+
+    /// Seleciona uma pagina e restaura o relatorio exibido.
+    fn select_page(&mut self, idx: usize) {
+        if self.pages.select(idx) {
+            self.sync_page_to_display();
+        }
+    }
+
+    /// Fecha uma pagina (e limpa o resultado se era a exibida).
+    fn close_page(&mut self, idx: usize) {
+        if self.pages.close(idx) {
+            self.sync_page_to_display();
+        }
+    }
+
+    /// Passa o conteudo da pagina selecionada para o que a UI exibe.
+    fn sync_page_to_display(&mut self) {
+        match self.pages.current() {
+            Some(p) => {
+                self.outcome = Some(p.payload.clone());
+                self.report = Some(p.payload.report.clone());
+                self.report_paths = Some((p.payload.json_path.clone(), p.payload.md_path.clone()));
+            }
+            None => {
+                self.outcome = None;
+                self.report = None;
+                self.report_paths = None;
+            }
         }
     }
 
@@ -192,12 +366,13 @@ impl GamesView {
     /// Ao abrir a aba: se o banco do Hydra ou o historico de scans mudou, recarrega biblioteca/restos.
     pub fn refresh_if_changed(&mut self, cfg: &mut Config) {
         if !self.loaded {
-            if self.task.is_none() {
+            if self.task.is_none() && self.scans.is_empty() {
                 self.start_load(cfg);
             }
             return;
         }
-        if self.task.is_some() {
+        // Nao recarrega no meio de um scan (o scan deve terminar undisturbed).
+        if self.task.is_some() || !self.scans.is_empty() {
             return;
         }
         let fp = Self::data_fingerprint();
@@ -230,6 +405,9 @@ impl GamesView {
             self.apply_task_result(res, was_cancelled, toasts, cfg);
         }
 
+        // 1b) Scans de jogos em paralelo: cada um tem o seu resultado e log.
+        self.poll_scans(toasts);
+
         // 2) Confirmacao ANTES do ScrollArea (janela modal).
         match widgets::confirm(ctx, &mut self.confirm) {
             ConfirmAnswer::Confirmed => {
@@ -248,14 +426,15 @@ impl GamesView {
             self.start_load(cfg);
         }
 
-        let busy = self.task.is_some();
+        let busy = self.busy();
+        let main_busy = self.main_busy();
+        let scans_running = self.scans.len();
         let vt_budget = cfg.get_i64("vt_daily_budget");
         let vt_cap = cfg.get_i64("vt_scan_cap");
         let vt_key = virustotal::has_vt_key(cfg);
         let mut reload = false;
 
-        // Painel da tarefa SEMPRE visivel (fora da rolagem): nao some ao rolar a pagina.
-        // Mostra a barra de progresso, a etapa atual (texto dinamico), o tempo e o botao Cancelar.
+        // Painel da tarefa principal SEMPRE visivel (fora da rolagem).
         if let Some(slot) = &self.task {
             widgets::task_panel(ui, slot);
             ui.add_space(4.0);
@@ -265,6 +444,74 @@ impl GamesView {
                  Nada é salvo nem alterado e os relatórios anteriores continuam intactos.",
             );
             ui.add_space(8.0);
+        }
+
+        // Scans de jogos simultaneos: painel compacto acima da rolagem.
+        if scans_running > 0 {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{scans_running} scan(s) em andamento"))
+                        .strong()
+                        .size(13.0),
+                );
+                if scans_running >= MAX_CONCURRENT_SCANS {
+                    widgets::badge(ui, "limite de scans simultâneos", WARN);
+                }
+            });
+            ui.add_space(4.0);
+            for s in self.scans.iter() {
+                egui::Frame::new()
+                    .fill(Color32::from_rgb(23, 29, 37))
+                    .stroke(egui::Stroke::new(1.0_f32, widgets::BORDER))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(RichText::new(&s.title).strong().size(13.0));
+                            ui.label(
+                                RichText::new(format!("{:.0}s", s.slot.elapsed_secs()))
+                                    .color(MUTED)
+                                    .size(11.5),
+                            );
+                            if ui
+                                .button("Cancelar")
+                                .on_hover_text(
+                                    "Cancela apenas este scan. Os outros scans continuam. \
+                                     Nada é salvo pela metade.",
+                                )
+                                .clicked()
+                            {
+                                s.slot.cancel();
+                            }
+                        });
+                        let resp = ui.label(
+                            RichText::new(s.root.display().to_string())
+                                .monospace()
+                                .size(11.0)
+                                .color(MUTED),
+                        );
+                        resp.on_hover_text(s.root.display().to_string());
+                        let p = s.slot.progress();
+                        if p.total > 0 {
+                            let frac = (p.done as f32 / p.total as f32).clamp(0.0, 1.0);
+                            let text = if p.text.is_empty() {
+                                format!("{}/{}", p.done, p.total)
+                            } else {
+                                format!("{} — {}/{}", p.text, p.done, p.total)
+                            };
+                            ui.add(
+                                egui::ProgressBar::new(frac)
+                                    .desired_width(ui.available_width())
+                                    .text(text),
+                            );
+                        } else if !p.text.is_empty() {
+                            ui.label(RichText::new(&p.text).color(MUTED).size(11.5));
+                        }
+                    });
+                ui.add_space(4.0);
+            }
+            ui.add_space(6.0);
         }
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -283,7 +530,16 @@ impl GamesView {
             ui.add_space(10.0);
             self.card_cleanup_outside(ui, busy, cfg);
             ui.add_space(10.0);
-            self.card_scan_options(ui, vt_budget, vt_cap, vt_key, busy);
+            self.card_scan_options(
+                ui,
+                ScanUi {
+                    vt_budget,
+                    vt_cap,
+                    vt_key,
+                    main_busy,
+                    scans_running,
+                },
+            );
             ui.add_space(10.0);
             self.card_result(ui, busy, toasts);
             ui.add_space(10.0);
@@ -319,38 +575,43 @@ impl GamesView {
 
     /// Cartao do Hydra. Retorna `true` quando o usuario pediu recarregar a biblioteca.
     fn card_hydra(&mut self, ui: &mut egui::Ui, busy: bool) -> bool {
-        let hydra = self.hydra.clone();
+        let hydras = self.hydras.clone();
         let mut reload = false;
         widgets::card(ui, "Hydra Launcher", |ui| {
-            match &hydra {
-                Some(h) => {
-                    widgets::badge(ui, "Hydra detectado", OK);
-                    ui.add_space(4.0);
-                    widgets::kv(ui, "Versão:", &h.version);
+            if hydras.is_empty() {
+                widgets::badge(ui, "Hydra não encontrado", WARN);
+                ui.add_space(4.0);
+                widgets::hint(
+                    ui,
+                    "O PC Sentinel não baixa nem instala o Hydra Launcher. Se os jogos estiverem em outra \
+                     pasta, informe as pastas extras em Configurações > Jogos e Hydra.",
+                );
+            } else {
+                widgets::badge(ui, &format!("{} instalação(ões)", hydras.len()), OK);
+                ui.add_space(4.0);
+                for h in hydras.iter() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(h.flavor.label()).strong().size(13.0));
+                        widgets::badge(ui, &format!("v{}", h.version), MUTED);
+                    });
                     widgets::kv(ui, "Instalação:", &h.root.display().to_string());
                     widgets::kv(ui, "Executável:", &h.exe.display().to_string());
-                    widgets::kv(ui, "Dados do usuário:", &h.user_data.display().to_string());
                     widgets::kv(ui, "Banco interno:", &h.db_dir.display().to_string());
-                    widgets::kv(
-                        ui,
-                        "Pasta de jogos:",
-                        &h.default_games_dir.display().to_string(),
-                    );
                     widgets::kv(ui, "Assets:", &h.assets_dir.display().to_string());
                 }
-                None => {
-                    widgets::badge(ui, "Hydra não encontrado", WARN);
-                    ui.add_space(4.0);
-                    widgets::hint(
-                        ui,
-                        "O PC Sentinel não baixa nem instala o Hydra Launcher. Se os jogos estiverem em outra \
-                         pasta, informe as pastas extras em Configurações > Jogos e Hydra.",
-                    );
-                }
+                widgets::kv(
+                    ui,
+                    "Pasta de jogos:",
+                    &hydras[0].default_games_dir.display().to_string(),
+                );
             }
             ui.add_space(6.0);
             if ui
                 .add_enabled(!busy, egui::Button::new("Atualizar biblioteca"))
+                .on_hover_text(
+                    "Relê o banco de todos os Hydra instalados (Neo, Electron e portátil) e \
+                     mescla a biblioteca sem duplicatas.",
+                )
                 .clicked()
             {
                 reload = true;
@@ -364,17 +625,60 @@ impl GamesView {
     }
 
     fn card_library(&mut self, ui: &mut egui::Ui, busy: bool, toasts: &mut Toasts, cfg: &Config) {
-        let mut select_action: Option<String> = None;
-        let mut open_dir: Option<PathBuf> = None;
-        let mut want_uninstall: Option<HydraGame> = None;
-        let mut want_delete: Option<(Vec<PathBuf>, String, u64)> = None;
+        // Acoes pedidas nas linhas (aplicadas depois do card, para nao prender o
+        // `&mut self` dentro do closure).
+        let mut act_select: Option<String> = None;
+        let mut act_open: Option<PathBuf> = None;
+        let mut act_uninstall: Option<HydraGame> = None;
+        let mut act_quarantine: Option<(Vec<DangerousFile>, Vec<PathBuf>, String)> = None;
+        let mut act_uninstall_dangerous: Option<(HydraGame, Vec<DangerousFile>, Vec<PathBuf>)> =
+            None;
+        let mut act_view_report: Option<String> = None;
+        let mut act_scan: Option<(String, PathBuf)> = None;
+        let mut act_delete_restos: Option<(Vec<PathBuf>, String, u64)> = None;
         let mut rescan = false;
+
+        // Carrega o ultimo relatorio dos jogos abertos (para listar os arquivos
+        // perigosos) — o cache evita releitura a cada frame.
+        self.ensure_reports_for_open_rows(ui);
+
+        // Dados calculados antes do card (imutaveis dentro do closure).
+        let dangerous_map = self.dangerous_map();
+        let roots_map = self.danger_roots_map();
+        let verdict_map = self.last_verdict_map();
+        let com_relatorio: HashSet<String> = self
+            .reports_cache
+            .iter()
+            .filter(|(_, v)| v.is_some())
+            .map(|(k, _)| k.clone())
+            .collect();
+
         {
             let library = &self.library;
-            let selected = self.selected_key.clone();
             let cleanup = self.cleanup.clone();
             let mut sel: HashSet<String> = self.cleanup_sel.clone();
             let hydra_running = cleanup.as_ref().map(|c| c.hydra_running).unwrap_or(false);
+            let scanning_titles: HashSet<String> =
+                self.scans.iter().map(|s| s.title.clone()).collect();
+            // Separa a biblioteca: instalados (linha expansivel) e nao instalados
+            // (um unico grupo expansivel, para a lista nao ficar gigante).
+            let mut jogos_instalados: Vec<HydraGame> = Vec::new();
+            let mut jogos_nao_instalados: Vec<HydraGame> = Vec::new();
+            for g in library.iter() {
+                let entry = cleanup
+                    .as_ref()
+                    .and_then(|c| c.entries.iter().find(|e| e.key == g.key));
+                let is_installed = match entry.map(|e| e.state) {
+                    Some(EntryState::Installed) => true,
+                    Some(_) => false,
+                    None => g.installed,
+                };
+                if is_installed {
+                    jogos_instalados.push(g.clone());
+                } else {
+                    jogos_nao_instalados.push(g.clone());
+                }
+            }
             widgets::card(ui, "Biblioteca e restos", |ui| {
                 let total = library.len();
                 let installed = cleanup
@@ -438,10 +742,7 @@ impl GamesView {
                 }
                 ui.add_space(4.0);
                 if ui
-                    .add_enabled(
-                        !busy,
-                        egui::Button::new("Reanalisar restos"),
-                    )
+                    .add_enabled(!busy, egui::Button::new("Reanalisar restos"))
                     .on_hover_text(
                         "Relê a pasta de jogos, o AppData e os caches do Hydra para classificar \
                          novamente cada entrada (instalado / incompleto / pasta órfã / só no registro). \
@@ -460,224 +761,443 @@ impl GamesView {
                     );
                     return;
                 }
-                for g in library.iter() {
-                    let entry = cleanup
-                        .as_ref()
-                        .and_then(|c| c.entries.iter().find(|e| e.key == g.key));
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(&g.title).strong().size(13.5));
-                        ui.label(RichText::new(&g.shop).color(MUTED).size(11.5));
-                        match entry.map(|e| e.state) {
-                            Some(EntryState::Installed) => widgets::badge(ui, "instalado", OK),
-                            Some(EntryState::Incomplete) => widgets::badge(ui, "incompleto", WARN),
-                            Some(EntryState::LeftoverDir) => widgets::badge(ui, "pasta órfã", WARN),
-                            Some(EntryState::Ghost) => {
-                                widgets::badge(ui, "só no registro do Hydra", MUTED)
-                            }
-                            None => widgets::badge(ui, "não analisado", MUTED),
-                        }
-                    });
-                    let size = entry.map(|e| e.size_bytes).unwrap_or(g.size_bytes);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(format!("Tamanho: {}", scanners::fmt_bytes(size)))
-                                .color(MUTED)
-                                .size(11.5),
-                        );
-                        if !g.folder_name.is_empty() {
-                            ui.label(
-                                RichText::new(format!("Pasta: {}", g.folder_name))
-                                    .color(MUTED)
-                                    .size(11.5),
-                            );
-                        }
-                        if ui
-                            .add_enabled(!busy, egui::Button::new("Selecionar"))
-                            .clicked()
-                        {
-                            select_action = Some(g.key.clone());
-                        }
-                    });
-                    if let Some(e) = entry {
-                        if let Some(dir) = &e.install_dir {
-                            widgets::mono(ui, &hydra_cleanup::pretty_path(dir));
-                        }
-                        if let Some(note) = &e.note {
-                            widgets::hint(ui, note);
-                        }
-                        if e.state == EntryState::Installed {
-                            let can_uninstall =
-                                !busy && !hydra_running && !e.shared_install && e.items.is_empty();
-                            let btn = widgets::danger_button("Desinstalar jogo");
-                            let resp = ui.add_enabled(can_uninstall, btn);
-                            let clicked = resp.clicked();
-                            resp.on_hover_text(
-                                "Apaga a pasta do jogo do disco (definitivo, sem lixeira). \
-                                 Exige digitar APAGAR. Saves e configurações em AppData/Documents NÃO são \
-                                 apagados: continuam no PC. A entrada continua no Hydra (v1 não escreve no \
-                                 banco do Hydra).",
-                            );
-                            if clicked {
-                                let mut game = g.clone();
-                                game.installed = true;
-                                if let Some(d) = &e.install_dir {
-                                    game.install_dir = Some(d.clone());
-                                }
-                                if e.size_bytes > 0 {
-                                    game.size_bytes = e.size_bytes;
-                                }
-                                want_uninstall = Some(game);
-                            }
-                            if e.shared_install {
-                                widgets::hint(
-                                    ui,
-                                    "Esta pasta é compartilhada com outra entrada da biblioteca: \
-                                     desinstalar aqui pode apagar o jogo de outra entrada.",
-                                );
-                            }
-                        } else if !e.items.is_empty() {
-                            let bytes: u64 = e.items.iter().map(|i| i.bytes).sum();
-                            let paths: Vec<PathBuf> =
-                                e.items.iter().map(|i| i.path.clone()).collect();
-                            let label = format!("Apagar restos de \"{}\"", e.title);
-                            let btn = egui::Button::new(RichText::new(label).strong());
-                            let resp = ui.add_enabled(!busy && !hydra_running, btn);
-                            let clicked = resp.clicked();
-                            resp.on_hover_text(
-                                "Apaga os restos deste jogo (definitivo, sem lixeira). Exige digitar APAGAR. \
-                                 Saves de jogos instalados não são tocados.",
-                            );
-                            if clicked {
-                                want_delete = Some((paths, e.title.clone(), bytes));
-                            }
-                            for item in e.items.iter() {
-                                let key = hydra_cleanup::pretty_path(&item.path);
-                                let mut marcado = sel.contains(&key);
-                                ui.horizontal(|ui| {
-                                    let resp = ui.checkbox(&mut marcado, "");
-                                    resp.on_hover_text(format!(
-                                        "Selecionar {} ({}). {}",
-                                        key,
-                                        scanners::fmt_bytes(item.bytes),
-                                        item.reason
-                                    ));
-                                    widgets::badge(ui, item.kind.label(), MUTED);
-                                    ui.label(
-                                        RichText::new(scanners::fmt_bytes(item.bytes))
-                                            .color(MUTED)
-                                            .size(11.5),
-                                    );
-                                });
-                                widgets::mono(ui, &key);
-                                widgets::hint(ui, &item.reason);
-                                if marcado {
-                                    sel.insert(key);
-                                } else {
-                                    sel.remove(&key);
-                                }
-                            }
-                        } else if e.state == EntryState::Ghost {
-                            widgets::hint(
-                                ui,
-                                "Só existe o registro no banco do Hydra; não há arquivos no disco. \
-                                 A entrada continua no Hydra e pode ser removida por lá.",
-                            );
-                        }
-                    }
-                    ui.separator();
-                }
 
-                // Ações em bloco sobre a seleção de restos.
-                let marcados: Vec<CleanupItem> = cleanup
-                    .as_ref()
-                    .map(|c| {
-                        c.items
-                            .iter()
-                            .filter(|i| {
-                                (i.kind == ItemKind::GameDir || i.kind == ItemKind::PartialDir)
-                                    && sel.contains(&hydra_cleanup::pretty_path(&i.path))
-                            })
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                if !marcados.is_empty() {
-                    ui.add_space(4.0);
-                    let bytes: u64 = marcados.iter().map(|i| i.bytes).sum();
-                    ui.label(
-                        RichText::new(format!(
-                            "{} item(ns) selecionado(s) — {}",
-                            marcados.len(),
-                            scanners::fmt_bytes(bytes)
-                        ))
+                // ------------- Jogos instalados (caixa de lista) -------------
+                ui.label(
+                    RichText::new("Jogos instalados")
                         .strong()
-                        .size(12.5),
+                        .size(13.5)
+                        .color(TEXT),
+                );
+                ui.add_space(4.0);
+                if jogos_instalados.is_empty() {
+                    widgets::hint(
+                        ui,
+                        "Nenhum jogo instalado encontrado nas pastas de jogos do Hydra.",
                     );
-                    let btn = widgets::danger_button("Apagar restos selecionados");
-                    let resp = ui.add_enabled(!busy && !hydra_running, btn);
-                    let clicked = resp.clicked();
-                    resp.on_hover_text(
-                        "Apaga definitivamente (sem lixeira) os restos marcados. Exige digitar APAGAR. \
-                         Saves de jogos instalados nunca são tocados.",
-                    );
-                    if clicked {
-                        let paths: Vec<PathBuf> = marcados.iter().map(|i| i.path.clone()).collect();
-                        want_delete = Some((paths, "restos selecionados".to_string(), bytes));
-                    }
-                    if ui.button("Limpar seleção").clicked() {
-                        sel.clear();
-                    }
-                }
+                } else {
+                    widgets::list_box(ui, "", None, |ui| {
+                        // ---------------- Linha por jogo (acordeao) ----------------
+                        // A linha inteira (titulo + selos) e clicavel: abre/fecha.
+                        for (i, g) in jogos_instalados.iter().enumerate() {
+                            if i > 0 {
+                                widgets::list_separator(ui);
+                            }
+                            let entry = cleanup
+                                .as_ref()
+                                .and_then(|c| c.entries.iter().find(|e| e.key == g.key));
+                            let em_analise = scanning_titles.contains(&g.title);
+                            let gid = egui::Id::new(("games-game-row", g.key.clone()));
 
-                // Detalhes do jogo selecionado.
-                if let Some(g) = library.iter().find(|g| Some(&g.key) == selected.as_ref()) {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(format!("Selecionado: {}", g.title))
-                            .strong()
-                            .size(13.0),
-                    );
-                    match &g.install_dir {
-                        Some(d) => widgets::kv(ui, "Pasta do jogo:", &d.display().to_string()),
-                        None => widgets::hint(
-                            ui,
-                            "Este jogo não tem pasta local identificada (não está instalado).",
-                        ),
-                    }
-                    if !g.download_path.is_empty() {
-                        widgets::kv(ui, "Origem do download:", &g.download_path);
-                    }
-                    if !g.exe_candidates.is_empty() {
-                        ui.label(
-                            RichText::new("Executáveis candidatos:")
-                                .color(MUTED)
-                                .size(12.0),
-                        );
-                        for e in g.exe_candidates.iter().take(8) {
-                            widgets::mono(ui, &e.display().to_string());
-                        }
-                        if g.exe_candidates.len() > 8 {
-                            widgets::hint(
+                            widgets::collapsible_row(
                                 ui,
-                                &format!("(+{} executáveis)", g.exe_candidates.len() - 8),
+                                gid,
+                                false,
+                                |ui| {
+                                    ui.label(RichText::new(&g.title).strong().size(13.5));
+                                    match entry.map(|e| e.state) {
+                                        Some(EntryState::Installed) => {
+                                            widgets::badge(ui, "instalado", OK)
+                                        }
+                                        Some(EntryState::Incomplete) => {
+                                            widgets::badge(ui, "incompleto", WARN)
+                                        }
+                                        Some(EntryState::LeftoverDir) => {
+                                            widgets::badge(ui, "pasta órfã", WARN)
+                                        }
+                                        Some(EntryState::Ghost) => {
+                                            widgets::badge(ui, "só no registro", MUTED)
+                                        }
+                                        None => widgets::badge(ui, "não analisado", MUTED),
+                                    }
+                                    let size = entry.map(|e| e.size_bytes).unwrap_or(g.size_bytes);
+                                    if size > 0 {
+                                        widgets::badge(ui, &scanners::fmt_bytes(size), MUTED);
+                                    }
+                                    if em_analise {
+                                        widgets::badge(ui, "verificando…", ACCENT);
+                                    }
+                                    if let Some(v) = verdict_map.get(&g.key) {
+                                        let (label, color) = verdict_text_color(v);
+                                        widgets::badge(ui, label, color);
+                                    }
+                                },
+                                |ui| {
+                                    if let Some(e) = entry {
+                                        if let Some(dir) = &e.install_dir {
+                                            widgets::mono(ui, &hydra_cleanup::pretty_path(dir));
+                                        }
+                                        if let Some(note) = &e.note {
+                                            widgets::hint(ui, note);
+                                        }
+                                        if e.state == EntryState::Ghost {
+                                            widgets::hint(
+                                        ui,
+                                        "Só existe o registro no banco do Hydra; não há arquivos no disco. \
+                                         A entrada continua no Hydra e pode ser removida por lá.",
+                                    );
+                                        }
+                                        if e.shared_install {
+                                            widgets::hint(
+                                        ui,
+                                        "Esta pasta é compartilhada com outra entrada da biblioteca: \
+                                         desinstalar aqui pode apagar o jogo de outra entrada.",
+                                    );
+                                        }
+                                    }
+                                    if !g.folder_name.is_empty() {
+                                        widgets::kv(ui, "Pasta:", &g.folder_name);
+                                    }
+                                    if let Some(v) = verdict_map.get(&g.key) {
+                                        widgets::kv(ui, "Último scan:", v);
+                                    }
+
+                                    // Acoes do jogo (linha expandida).
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                if ui
+                                    .add_enabled(!busy, egui::Button::new("Selecionar"))
+                                    .on_hover_text("Seleciona este jogo para as acoes de scan da aba.")
+                                    .clicked()
+                                {
+                                    act_select = Some(g.key.clone());
+                                }
+                                if let Some(d) = &g.install_dir {
+                                    if ui
+                                        .add_enabled(d.is_dir(), egui::Button::new("Abrir pasta"))
+                                        .on_hover_text("Abre a pasta do jogo no Explorador.")
+                                        .clicked()
+                                    {
+                                        act_open = Some(d.clone());
+                                    }
+                                }
+                                if ui
+                                    .add_enabled(
+                                        g.install_dir.as_ref().map(|d| d.is_dir()).unwrap_or(false),
+                                        egui::Button::new("Escanear de novo"),
+                                    )
+                                    .on_hover_text(
+                                        "Roda um novo scan deste jogo (varios podem rodar ao mesmo tempo).",
+                                    )
+                                    .clicked()
+                                {
+                                    if let Some(d) = g.install_dir.clone() {
+                                        act_scan = Some((g.title.clone(), d));
+                                    }
+                                }
+                                if com_relatorio.contains(&g.key)
+                                    && ui
+                                        .add_enabled(!busy, egui::Button::new("Ver último relatório"))
+                                        .on_hover_text("Abre o relatorio do ultimo scan deste jogo.")
+                                        .clicked()
+                                {
+                                    act_view_report = Some(g.key.clone());
+                                }
+                            });
+
+                                    // Restos deste jogo (somente leitura + remocao via confirmacao).
+                                    if let Some(e) = entry {
+                                        if !e.items.is_empty() {
+                                            let bytes: u64 = e.items.iter().map(|i| i.bytes).sum();
+                                            let paths: Vec<PathBuf> =
+                                                e.items.iter().map(|i| i.path.clone()).collect();
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Restos encontrados: {} item(ns) — {}",
+                                                    e.items.len(),
+                                                    scanners::fmt_bytes(bytes)
+                                                ))
+                                                .size(12.0)
+                                                .color(MUTED),
+                                            );
+                                            for item in e.items.iter().take(8) {
+                                                let key = hydra_cleanup::pretty_path(&item.path);
+                                                let mut marcado = sel.contains(&key);
+                                                ui.horizontal(|ui| {
+                                                    let r = ui.checkbox(&mut marcado, "");
+                                                    r.on_hover_text(format!(
+                                                        "Selecionar {} ({}). {}",
+                                                        key,
+                                                        scanners::fmt_bytes(item.bytes),
+                                                        item.reason
+                                                    ));
+                                                    ui.label(
+                                                        RichText::new(ellipsis_txt(&key, 90))
+                                                            .monospace()
+                                                            .size(10.5)
+                                                            .color(MUTED),
+                                                    )
+                                                    .on_hover_text(format!(
+                                                        "{} — {}",
+                                                        key, item.reason
+                                                    ));
+                                                    widgets::badge(ui, item.kind.label(), MUTED);
+                                                });
+                                                if marcado {
+                                                    sel.insert(key);
+                                                } else {
+                                                    sel.remove(&key);
+                                                }
+                                            }
+                                            let resp = ui.add_enabled(
+                                                !busy && !hydra_running,
+                                                widgets::danger_button("Apagar restos deste jogo"),
+                                            );
+                                            let resp = resp.on_hover_text(
+                                        "Apaga os restos listados acima (definitivo, sem lixeira). \
+                                         Exige digitar APAGAR. Saves de jogos instalados não são tocados.",
+                                    );
+                                            if resp.clicked() {
+                                                act_delete_restos = Some((
+                                                    paths,
+                                                    format!("restos de \"{}\"", g.title),
+                                                    bytes,
+                                                ));
+                                            }
+                                            // Itens marcados neste jogo.
+                                            let marcados: Vec<PathBuf> = e
+                                                .items
+                                                .iter()
+                                                .filter(|i| {
+                                                    sel.contains(&hydra_cleanup::pretty_path(
+                                                        &i.path,
+                                                    ))
+                                                })
+                                                .map(|i| i.path.clone())
+                                                .collect();
+                                            if !marcados.is_empty() {
+                                                let resp2 = ui.add_enabled(
+                                                    !busy && !hydra_running,
+                                                    widgets::danger_button("Apagar selecionados"),
+                                                );
+                                                let resp2 = resp2.on_hover_text(
+                                            "Apaga apenas os restos marcados deste jogo. Exige digitar APAGAR.",
+                                        );
+                                                if resp2.clicked() {
+                                                    let b: u64 = e
+                                                        .items
+                                                        .iter()
+                                                        .filter(|i| {
+                                                            sel.contains(
+                                                                &hydra_cleanup::pretty_path(
+                                                                    &i.path,
+                                                                ),
+                                                            )
+                                                        })
+                                                        .map(|i| i.bytes)
+                                                        .sum();
+                                                    act_delete_restos = Some((
+                                                        marcados,
+                                                        format!(
+                                                            "restos selecionados de \"{}\"",
+                                                            g.title
+                                                        ),
+                                                        b,
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Mais opcoes (dentro da area expandida).
+                                    let (dentro, fora) =
+                                        dangerous_map.get(&g.key).cloned().unwrap_or_default();
+                                    let roots = roots_map.get(&g.key).cloned().unwrap_or_default();
+                                    let gid2 =
+                                        ui.make_persistent_id(("games-game-more", g.key.clone()));
+                                    let more =
+                                egui::collapsing_header::CollapsingState::load_with_default_open(
+                                    ui.ctx(),
+                                    gid2,
+                                    false,
+                                );
+                                    let _ = more
+                                .show_header(ui, |ui| {
+                                    ui.label(
+                                        RichText::new("Mais opções").size(12.5).color(ACCENT),
+                                    );
+                                })
+                                .body(|ui| {
+                                    if dentro.is_empty() && fora.is_empty() {
+                                        widgets::hint(
+                                            ui,
+                                            "Nenhum arquivo perigoso encontrado no último scan.",
+                                        );
+                                    } else {
+                                        widgets::hint(
+                                            ui,
+                                            &format!(
+                                                "{} arquivo(s) perigoso(s) apontado(s) pelo scan ({} dentro da pasta do jogo, {} fora).",
+                                                dentro.len() + fora.len(),
+                                                dentro.len(),
+                                                fora.len()
+                                            ),
+                                        );
+                                    }
+                                    let pode_quarentena =
+                                        !dentro.is_empty() && !busy && !hydra_running;
+                                    let pode_remover_tudo =
+                                        !fora.is_empty() && !busy && !hydra_running;
+                                    if ui
+                                        .add_enabled(
+                                            pode_quarentena,
+                                            widgets::danger_button("Remover arquivos perigosos"),
+                                        )
+                                        .on_hover_text(
+                                            "Move os arquivos perigosos apontados pelo scan (High/Critical, \
+                                             nao aceitos) para a quarentena do app. O jogo continua instalado \
+                                             e a remocao e reversivel pelo manifesto. Exige digitar APAGAR.",
+                                        )
+                                        .clicked()
+                                    {
+                                        act_quarantine =
+                                            Some((dentro.clone(), roots.clone(), g.title.clone()));
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            pode_remover_tudo,
+                                            widgets::danger_button(
+                                                "Remover jogo + arquivos perigosos",
+                                            ),
+                                        )
+                                        .on_hover_text(
+                                            "Desinstala o jogo (apaga a pasta) E move para a quarentena os \
+                                             arquivos perigosos que estavam fora da pasta do jogo. \
+                                             Exige digitar APAGAR.",
+                                        )
+                                        .clicked()
+                                    {
+                                        act_uninstall_dangerous =
+                                            Some((g.clone(), fora.clone(), roots.clone()));
+                                    }
+                                    if let Some(e) = entry {
+                                        if e.state == EntryState::Installed {
+                                            let can_uninstall = !busy
+                                                && !hydra_running
+                                                && !e.shared_install
+                                                && e.items.is_empty();
+                                            let resp = ui.add_enabled(
+                                                can_uninstall,
+                                                widgets::danger_button("Desinstalar jogo"),
+                                            );
+                                            let resp = resp.on_hover_text(
+                                                "Apaga a pasta do jogo do disco (definitivo, sem lixeira). \
+                                                 Exige digitar APAGAR. Saves e configuracoes em \
+                                                 AppData/Documents NAO sao apagados.",
+                                            );
+                                            if resp.clicked() {
+                                                let mut game = g.clone();
+                                                game.installed = true;
+                                                if let Some(d) = &e.install_dir {
+                                                    game.install_dir = Some(d.clone());
+                                                }
+                                                if e.size_bytes > 0 {
+                                                    game.size_bytes = e.size_bytes;
+                                                }
+                                                act_uninstall = Some(game);
+                                            }
+                                        }
+                                    }
+                                });
+                                },
                             );
                         }
-                    } else {
-                        widgets::hint(ui, "Nenhum executável encontrado na pasta do jogo.");
-                    }
-                    if let Some(d) = &g.install_dir {
-                        if ui.button("Abrir pasta do jogo").clicked() {
-                            open_dir = Some(d.clone());
-                        }
-                    }
+                    });
+                }
+                ui.add_space(8.0);
+
+                // ------- Jogos da biblioteca NAO instalados (grupo) -------
+                if !jogos_nao_instalados.is_empty() {
+                    widgets::collapsible_row(
+                        ui,
+                        egui::Id::new("games-nao-instalados"),
+                        false,
+                        |ui| {
+                            ui.label(
+                                RichText::new("Jogos da biblioteca não instalados")
+                                    .strong()
+                                    .size(13.5),
+                            );
+                            widgets::badge(ui, &jogos_nao_instalados.len().to_string(), MUTED);
+                        },
+                        |ui| {
+                            widgets::list_box_scrolled(ui, "", None, 260.0, |ui| {
+                                for (i, g) in jogos_nao_instalados.iter().enumerate() {
+                                    if i > 0 {
+                                        widgets::list_separator(ui);
+                                    }
+                                    let entry = cleanup
+                                        .as_ref()
+                                        .and_then(|c| c.entries.iter().find(|e| e.key == g.key));
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&g.title).strong().size(12.5));
+                                        match entry.map(|e| e.state) {
+                                            Some(EntryState::Ghost) => {
+                                                widgets::badge(ui, "só no registro", MUTED)
+                                            }
+                                            Some(EntryState::Incomplete) => {
+                                                widgets::badge(ui, "incompleto", WARN)
+                                            }
+                                            Some(EntryState::LeftoverDir) => {
+                                                widgets::badge(ui, "pasta órfã", WARN)
+                                            }
+                                            Some(EntryState::Installed) => {
+                                                widgets::badge(ui, "instalado", OK)
+                                            }
+                                            None => widgets::badge(ui, "não analisado", MUTED),
+                                        }
+                                        let size =
+                                            entry.map(|e| e.size_bytes).unwrap_or(g.size_bytes);
+                                        if size > 0 {
+                                            widgets::badge(ui, &scanners::fmt_bytes(size), MUTED);
+                                        }
+                                        if let Some(v) = verdict_map.get(&g.key) {
+                                            let (label, color) = verdict_text_color(v);
+                                            widgets::badge(ui, label, color);
+                                        }
+                                    });
+                                    // Acoes uteis para quem NAO esta instalado.
+                                    ui.horizontal(|ui| {
+                                        if let Some(d) = &g.install_dir {
+                                            if d.is_dir()
+                                                && ui
+                                                    .small_button("Abrir pasta")
+                                                    .on_hover_text(
+                                                        "Abre a pasta do jogo no Explorador.",
+                                                    )
+                                                    .clicked()
+                                            {
+                                                act_open = Some(d.clone());
+                                            }
+                                        }
+                                        if com_relatorio.contains(&g.key)
+                                            && ui
+                                                .small_button("Ver último relatório")
+                                                .on_hover_text(
+                                                    "Abre o relatório do ultimo scan deste jogo.",
+                                                )
+                                                .clicked()
+                                        {
+                                            act_view_report = Some(g.key.clone());
+                                        }
+                                    });
+                                }
+                            });
+                            widgets::hint(
+                                ui,
+                                "Itens que o Hydra ainda tem no banco, mas que não estão \
+                                 instalados nesta máquina (ficam em cache/carnes do launcher).",
+                            );
+                        },
+                    );
                 }
             });
             self.cleanup_sel = sel;
         }
-        if let Some(k) = select_action {
+        if let Some(k) = act_select {
             self.selected_key = Some(k);
         }
-        if let Some(d) = open_dir {
+        if let Some(d) = act_open {
             if let Err(e) = hydra::open_folder(&d) {
                 toasts.err(format!("Não foi possível abrir {}: {e}", d.display()));
             }
@@ -685,11 +1205,41 @@ impl GamesView {
         if rescan {
             self.start_rescan(cfg);
         }
-        if let Some((paths, title, bytes)) = want_delete {
+        if let Some(game) = act_uninstall {
+            self.confirm_uninstall(game);
+        }
+        if let Some((files, roots, label)) = act_quarantine {
+            self.confirm_quarantine(files, roots, label);
+        }
+        if let Some((game, extras, roots)) = act_uninstall_dangerous {
+            self.confirm_uninstall_dangerous(game, extras, roots);
+        }
+        if let Some(key) = act_view_report {
+            if let Some(Some((id, _))) = self.reports_cache.get(&key) {
+                self.start_report_load(id.clone());
+            }
+        }
+        if let Some((paths, title, bytes)) = act_delete_restos {
             self.confirm_delete_restos(paths, title, bytes);
         }
-        if let Some(game) = want_uninstall {
-            self.confirm_uninstall(game);
+        if let Some((title, dir)) = act_scan {
+            let opts = self.opts.clone();
+            let may_remediate = opts.run_defender && !opts.defender_detect_only;
+            let mut c = ConfirmState::new(
+                "Escanear jogo",
+                scan_confirm_body(&title, &dir, &opts),
+                "Escanear",
+                may_remediate,
+            );
+            if may_remediate {
+                c = c.typed("CONFIRMAR");
+            }
+            self.confirm = Some(c);
+            self.pending = Some(GameAction::Scan {
+                title,
+                root: dir,
+                opts,
+            });
         }
     }
 
@@ -827,6 +1377,206 @@ impl GamesView {
         }
     }
 
+    // -------------------------------------------------- relatorios e perigos
+
+    /// Carrega (uma vez) o ultimo relatorio de scan dos jogos abertos.
+    ///
+    /// So le o banco quando a linha do jogo esta expandida — assim a lista
+    /// grande nao fica lenta.
+    fn ensure_reports_for_open_rows(&mut self, ui: &egui::Ui) {
+        let abertas: Vec<String> = self
+            .library
+            .iter()
+            .filter(|g| {
+                egui::collapsing_header::CollapsingState::load(
+                    ui.ctx(),
+                    egui::Id::new(("games-game-row", g.key.clone())),
+                )
+                .map(|s| s.openness(ui.ctx()) > 0.5)
+                .unwrap_or(false)
+            })
+            .map(|g| g.key.clone())
+            .collect();
+        for key in abertas {
+            if self.reports_cache.contains_key(&key) {
+                continue;
+            }
+            let Some(game) = self.library.iter().find(|g| g.key == key) else {
+                continue;
+            };
+            let Some(dir) = game.install_dir.clone() else {
+                self.reports_cache.insert(key, None);
+                continue;
+            };
+            let db = paths::state_db_path();
+            let alvo = dir.to_string_lossy().into_owned();
+            let row = scanners::latest_scan_for(&db, &alvo);
+            let carregado = match row {
+                Some(r) => scanners::get_scan_report(&db, &r.id)
+                    .and_then(|j| serde_json::from_str::<ScanReport>(&j).ok())
+                    .map(|rep| (r.id, rep)),
+                None => None,
+            };
+            self.reports_cache.insert(key, carregado);
+        }
+    }
+
+    /// Arquivos perigosos de cada jogo: `(dentro da pasta, fora da pasta)`.
+    fn dangerous_map(&self) -> HashMap<String, (Vec<DangerousFile>, Vec<DangerousFile>)> {
+        let mut out: HashMap<String, (Vec<DangerousFile>, Vec<DangerousFile>)> = HashMap::new();
+        for g in &self.library {
+            let Some(Some((_, rep))) = self.reports_cache.get(&g.key) else {
+                continue;
+            };
+            let roots = self.danger_roots_of(g);
+            let todos = dangerous::dangerous_from_findings(&rep.findings, &roots);
+            let dentro_pasta = g
+                .install_dir
+                .as_ref()
+                .map(|d| {
+                    todos
+                        .iter()
+                        .filter(|f| f.path.starts_with(d))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            let fora: Vec<DangerousFile> = todos
+                .iter()
+                .filter(|f| {
+                    g.install_dir
+                        .as_ref()
+                        .map(|d| !f.path.starts_with(d))
+                        .unwrap_or(true)
+                })
+                .cloned()
+                .collect();
+            out.insert(g.key.clone(), (dentro_pasta, fora));
+        }
+        out
+    }
+
+    /// Pastas permitidas para a remocao dos arquivos perigosos de um jogo.
+    fn danger_roots_of(&self, g: &HydraGame) -> Vec<PathBuf> {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Some(d) = &g.install_dir {
+            roots.push(d.clone());
+        }
+        if let Some(h) = self.hydras.first() {
+            roots.push(h.default_games_dir.clone());
+        }
+        roots
+    }
+
+    fn danger_roots_map(&self) -> HashMap<String, Vec<PathBuf>> {
+        self.library
+            .iter()
+            .map(|g| (g.key.clone(), self.danger_roots_of(g)))
+            .collect()
+    }
+
+    /// Ultimo veredito de scan por jogo (texto curto).
+    fn last_verdict_map(&self) -> HashMap<String, String> {
+        let mut out: HashMap<String, String> = HashMap::new();
+        for g in &self.library {
+            if let Some(Some((_, rep))) = self.reports_cache.get(&g.key) {
+                out.insert(g.key.clone(), rep.verdict.label().to_string());
+            }
+        }
+        out
+    }
+
+    // ------------------------------------------------------ confirmacoes novas
+
+    /// Confirmacao para mover os arquivos perigosos do jogo (mantem o jogo).
+    fn confirm_quarantine(
+        &mut self,
+        files: Vec<DangerousFile>,
+        roots: Vec<PathBuf>,
+        label: String,
+    ) {
+        if files.is_empty() {
+            return;
+        }
+        let total: u64 = files.iter().map(|f| f.bytes).sum();
+        let mut body = format!(
+            "Vai mover {} arquivo(s) perigoso(s) de \"{}\" para a QUARENTENA do app \
+             ({}).\n\nO jogo continua instalado: nada é apagado definitivamente, e cada arquivo \
+             pode ser restaurado pelo manifesto.\n\nArquivos envolvidos:\n",
+            files.len(),
+            label,
+            scanners::fmt_bytes(total)
+        );
+        for f in files.iter().take(30) {
+            body.push_str(&format!(
+                "• {} ({} — {})\n",
+                f.path.display(),
+                scanners::fmt_bytes(f.bytes),
+                f.title
+            ));
+        }
+        if files.len() > 30 {
+            body.push_str(&format!("… e mais {} arquivo(s).\n", files.len() - 30));
+        }
+        body.push_str("\nPara liberar o botão, digite APAGAR abaixo.\n");
+        self.confirm = Some(
+            ConfirmState::new("Remover arquivos perigosos", body, "Remover", true).typed("APAGAR"),
+        );
+        self.pending = Some(GameAction::QuarantineDangerous {
+            files,
+            roots,
+            label,
+        });
+    }
+
+    /// Confirmacao para desinstalar o jogo E remover os arquivos perigoso de fora.
+    fn confirm_uninstall_dangerous(
+        &mut self,
+        game: HydraGame,
+        extras: Vec<DangerousFile>,
+        roots: Vec<PathBuf>,
+    ) {
+        let Some(dir) = game.install_dir.clone() else {
+            return;
+        };
+        let mut body = format!(
+            "Vai DESINSTALAR \"{}\", apagando DEFINITIVAMENTE (sem lixeira) a pasta:\n\n{}\n\n\
+             E mover para a QUARENTENA os {} arquivo(s) perigoso(s) que estavam FORA da pasta do jogo:\n",
+            game.title,
+            hydra_cleanup::pretty_path(&dir),
+            extras.len()
+        );
+        for f in extras.iter().take(30) {
+            body.push_str(&format!("• {} (— {})\n", f.path.display(), f.title));
+        }
+        if extras.len() > 30 {
+            body.push_str(&format!("… e mais {} arquivo(s).\n", extras.len() - 30));
+        }
+        body.push_str(
+            "\nOs arquivos dentro da pasta do jogo somem com a desinstalação (não vão para a \
+             quarentena).\n\n\
+             ATENÇÃO:\n\
+             • saves e configurações em AppData/Documents NÃO são apagados;\n\
+             • a entrada continua no banco do Hydra (esta versão não escreve no LevelDB);\n\
+             • a remoção é permanente: reinstalar significa baixar o jogo de novo.\n\n\
+             Para liberar o botão, digite APAGAR abaixo.\n",
+        );
+        self.confirm = Some(
+            ConfirmState::new(
+                "Remover jogo + arquivos perigosos",
+                body,
+                "Remover tudo",
+                true,
+            )
+            .typed("APAGAR"),
+        );
+        self.pending = Some(GameAction::UninstallWithDangerous {
+            game,
+            extras,
+            roots,
+        });
+    }
+
     /// Monta o diálogo de confirmação para apagar restos.
     fn confirm_delete_restos(&mut self, paths: Vec<PathBuf>, title: String, bytes: u64) {
         if paths.is_empty() {
@@ -881,14 +1631,14 @@ impl GamesView {
         self.pending = Some(GameAction::Uninstall { game });
     }
 
-    fn card_scan_options(
-        &mut self,
-        ui: &mut egui::Ui,
-        vt_budget: i64,
-        vt_cap: i64,
-        vt_key: bool,
-        busy: bool,
-    ) {
+    fn card_scan_options(&mut self, ui: &mut egui::Ui, opt: ScanUi) {
+        let ScanUi {
+            vt_budget,
+            vt_cap,
+            vt_key,
+            main_busy,
+            scans_running,
+        } = opt;
         let selected = self
             .selected_key
             .as_ref()
@@ -919,12 +1669,14 @@ impl GamesView {
             );
             widgets::switch_row(
                 ui,
-                "VirusTotal por hash",
-                "Consulta hashes na nuvem (precisa de chave e cota)",
+                "Verificar arquivos no VirusTotal (Sim/Não)",
+                "Sim = consulta os hashes; Não = pula o VirusTotal",
                 &mut opts.run_vt,
-                "Consulta no VirusTotal o SHA-256 de cada arquivo de risco. Só o HASH sai do \
-                 PC — o conteúdo do jogo nunca é enviado (o upload é opcional e vem desligado). \
-                 Consome cota do VirusTotal e usa internet.",
+                "SIM: consulta no VirusTotal o SHA-256 de cada arquivo de risco (só o HASH sai \
+                 do PC — o conteúdo do jogo nunca é enviado; o upload é opcional e vem \
+                 desligado). Consome cota do VirusTotal e usa internet.\n\
+                 NÃO: a etapa do VirusTotal é ignorada (nenhuma requisição, nenhuma cota) — \
+                 o scan continua com heurísticas, Defender e dependências.",
             );
             widgets::switch_row(
                 ui,
@@ -969,16 +1721,39 @@ impl GamesView {
             if let Some(d) = &install_dir {
                 widgets::kv(ui, "Alvo:", &d.display().to_string());
             }
+            // Varios scans podem rodar ao mesmo tempo (limite explicito).
+            let can_start = can_scan && !main_busy && scans_running < MAX_CONCURRENT_SCANS;
             if ui
                 .add_enabled(
-                    can_scan && !busy,
+                    can_start,
                     egui::Button::new(RichText::new("Escanear jogo").strong()),
+                )
+                .on_hover_text(
+                    "Inicia a verificação do jogo selecionado. Vários scans podem rodar ao mesmo \
+                     tempo (até 4). Operações destrutivas ficam bloqueadas enquanto houver scan.",
                 )
                 .clicked()
             {
                 if let (Some(d), Some(g)) = (install_dir.clone(), selected.as_ref()) {
                     want_scan = Some((g.title.clone(), d, opts.clone()));
                 }
+            }
+            if scans_running >= MAX_CONCURRENT_SCANS {
+                widgets::badge(
+                    ui,
+                    &format!("limite de {MAX_CONCURRENT_SCANS} scans simultâneos"),
+                    WARN,
+                );
+                widgets::hint(
+                    ui,
+                    "Já há scans em andamento. Aguarde um terminar para iniciar outro.",
+                );
+            } else if scans_running > 0 {
+                widgets::badge(
+                    ui,
+                    &format!("{scans_running} scan(s) rodando em paralelo"),
+                    ACCENT,
+                );
             }
             if !can_scan {
                 widgets::hint(ui, "Selecione um jogo instalado para habilitar o scan.");
@@ -1012,9 +1787,33 @@ impl GamesView {
         let mut fp_click: Option<(String, String)> = None;
         let mut open_reports = false;
         let mut clear_result = false;
+        let mut select_page: Option<usize> = None;
         {
             let report = self.report.as_ref();
             widgets::card(ui, "Resultado do scan", |ui| {
+                // ---- Abas: uma pagina por verificacao concluida ----
+                if !self.pages.is_empty() {
+                    ui.label(
+                        RichText::new("Resultados das verificações")
+                            .strong()
+                            .size(13.5),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, p) in self.pages.items().iter().enumerate() {
+                            let sel = i == self.pages.index();
+                            let (lbl, color) = verdict_text_color(&p.verdict);
+                            ui.colored_label(color, "●");
+                            let resp =
+                                ui.selectable_label(sel, format!("{} · {}", p.title, p.when));
+                            resp.clone()
+                                .on_hover_text(format!("{} — {}\n{}", p.title, lbl, p.id));
+                            if resp.clicked() {
+                                select_page = Some(i);
+                            }
+                        }
+                    });
+                    ui.separator();
+                }
                 let Some(rep) = report else {
                     widgets::hint(
                         ui,
@@ -1164,10 +1963,19 @@ impl GamesView {
                 toasts.err(format!("Não foi possível abrir a pasta de relatórios: {e}"));
             }
         }
+        if let Some(i) = select_page {
+            self.select_page(i);
+        }
         if clear_result {
-            self.report = None;
-            self.report_paths = None;
-            self.outcome = None;
+            // "Limpar resultado" fecha a pagina ativa (as outras continuam).
+            let at = self.pages.index();
+            if self.pages.len() > 0 {
+                self.close_page(at);
+            } else {
+                self.report = None;
+                self.report_paths = None;
+                self.outcome = None;
+            }
         }
     }
 
@@ -1374,7 +2182,82 @@ impl GamesView {
                 label,
             } => self.start_delete_restos(paths, whitelist, label),
             GameAction::Uninstall { game } => self.start_uninstall(cfg, game),
+            GameAction::QuarantineDangerous {
+                files,
+                roots,
+                label,
+            } => self.start_quarantine(files, roots, label),
+            GameAction::UninstallWithDangerous {
+                game,
+                extras,
+                roots,
+            } => self.start_uninstall_dangerous(cfg, game, extras, roots),
         }
+    }
+
+    /// Move os arquivos perigosos para a quarentena (em thread: mexe no disco).
+    fn start_quarantine(&mut self, files: Vec<DangerousFile>, roots: Vec<PathBuf>, label: String) {
+        if self.task.is_some() {
+            return;
+        }
+        self.task = Some(TaskSlot::spawn(
+            "Remover arquivos perigosos",
+            move |tctx, _p| {
+                tctx.log(format!(
+                    "Movendo arquivos perigosos de \"{label}\" para a quarentena…"
+                ));
+                let qroot = dangerous::quarantine_root();
+                let rep = dangerous::quarantine_files(&files, &roots, &qroot)?;
+                for d in rep.moved.iter() {
+                    tctx.log(format!("Removido (quarentena): {}", d.display()));
+                }
+                for (p, m) in rep.failed.iter() {
+                    tctx.log(format!("Falhou: {} — {m}", p.display()));
+                }
+                Ok(GameTask::Quarantine(rep))
+            },
+        ));
+    }
+
+    /// Desinstala o jogo E move para a quarentena os arquivos perigosos de fora.
+    fn start_uninstall_dangerous(
+        &mut self,
+        cfg: &Config,
+        game: HydraGame,
+        extras: Vec<DangerousFile>,
+        roots: Vec<PathBuf>,
+    ) {
+        if self.task.is_some() {
+            return;
+        }
+        let Some(h) = self.hydras.first().cloned() else {
+            return;
+        };
+        let extra = cfg.get_string_list("hydra_games_dirs");
+        let title = game.title.clone();
+        self.task = Some(TaskSlot::spawn(
+            "Remover jogo + arquivos perigosos",
+            move |tctx, _p| {
+                tctx.log(format!(
+                    "Movendo {} arquivo(s) perigoso(s) para a quarentena…",
+                    extras.len()
+                ));
+                let qroot = dangerous::quarantine_root();
+                let rep = dangerous::quarantine_files(&extras, &roots, &qroot)?;
+                tctx.log(format!(
+                    "Quarentena: {} movido(s), {} falha(s)",
+                    rep.moved.len(),
+                    rep.failed.len()
+                ));
+                tctx.log(format!("Desinstalando {title}…"));
+                let un = hydra_cleanup::uninstall_game(&h, &extra, &game)
+                    .map_err(|e| format!("Falha ao desinstalar: {e}"))?;
+                for n in un.notes.iter() {
+                    tctx.log(n);
+                }
+                Ok(GameTask::Uninstall(un))
+            },
+        ));
     }
 
     fn start_load(&mut self, cfg: &Config) {
@@ -1386,20 +2269,25 @@ impl GamesView {
             "Carregar biblioteca do Hydra",
             move |tctx, _p| {
                 tctx.log("Procurando o Hydra Launcher…");
-                let hydra = hydra::detect();
-                let library = match &hydra {
-                    Some(h) => {
-                        tctx.log(format!("Hydra encontrado em {}", h.root.display()));
-                        let lib = hydra::read_library(h, &cfg2);
-                        tctx.log(format!("{} jogo(s) na biblioteca", lib.len()));
-                        lib
+                // Detecta **todos** os flavors (Neo, Electron e portatil).
+                let hydras = hydra::detect_all(Some(&cfg2));
+                let library = if hydras.is_empty() {
+                    tctx.log("Hydra Launcher não encontrado neste PC.");
+                    Vec::new()
+                } else {
+                    for h in hydras.iter() {
+                        tctx.log(format!(
+                            "Hydra {} {} em {}",
+                            h.flavor.label(),
+                            h.version,
+                            h.root.display()
+                        ));
                     }
-                    None => {
-                        tctx.log("Hydra Launcher não encontrado neste PC.");
-                        Vec::new()
-                    }
+                    let lib = hydra::read_library_all(&hydras, &cfg2);
+                    tctx.log(format!("{} jogo(s) na biblioteca", lib.len()));
+                    lib
                 };
-                let cleanup = match &hydra {
+                let cleanup = match hydras.first() {
                     Some(h) => {
                         tctx.log("Analisando restos do Hydra (somente leitura)…");
                         let extra = cfg2.get_string_list("hydra_games_dirs");
@@ -1418,7 +2306,7 @@ impl GamesView {
                 let history = scanners::list_scans(&db, 30);
                 let accepted = scanners::list_accepted_fps(&db);
                 Ok(GameTask::Load {
-                    hydra,
+                    hydras,
                     library,
                     history,
                     accepted,
@@ -1433,7 +2321,7 @@ impl GamesView {
         if self.task.is_some() {
             return;
         }
-        let Some(h) = self.hydra.clone() else {
+        let Some(h) = self.hydras.first().cloned() else {
             return;
         };
         let library = self.library.clone();
@@ -1476,7 +2364,7 @@ impl GamesView {
         if self.task.is_some() {
             return;
         }
-        let Some(h) = self.hydra.clone() else {
+        let Some(h) = self.hydras.first().cloned() else {
             return;
         };
         let extra = cfg.get_string_list("hydra_games_dirs");
@@ -1495,29 +2383,100 @@ impl GamesView {
     }
 
     fn start_scan(&mut self, cfg: &Config, title: String, root: PathBuf, opts: GameScanOptions) {
-        if self.task.is_some() {
+        // Varios scans podem rodar ao mesmo tempo (limite explicito).
+        if self.scans.len() >= MAX_CONCURRENT_SCANS {
             return;
         }
+        // O resultado anterior NAO fica na tela como se fosse deste scan:
+        // as paginas antigas continuam acessaveis nas abas de resultado.
+        self.outcome = None;
+        self.report = None;
+        self.report_paths = None;
         let cfg2 = cfg.clone();
+        self.next_scan_id += 1;
+        let id = self.next_scan_id;
         // Rotulo descritivo: o painel mostra o jogo que esta sendo verificado.
         let label = format!("Verificando {title}");
-        self.task = Some(TaskSlot::spawn(label, move |tctx, p| {
-            tctx.log(format!("Iniciando scan de {title}…"));
+        let title_task = title.clone();
+        let root_task = root.clone();
+        let slot = TaskSlot::spawn(label, move |tctx, p| {
+            tctx.log(format!("Iniciando scan de {title_task}…"));
             let mut log = |l: &str| tctx.log(l);
             // O texto dinamico do painel vem daqui (etapa atual + contadores reais).
             let mut prog =
                 |d: usize, t: usize, txt: &str| widgets::set_progress(&p, d, t, txt.to_string());
             let out = scanners::run_game_scan(
                 &cfg2,
-                &title,
-                &root,
+                &title_task,
+                &root_task,
                 &opts,
                 Some(&tctx),
                 &mut prog,
                 &mut log,
             )?;
             Ok(GameTask::Scan(out))
-        }));
+        });
+        self.scans.push(ScanSlot {
+            id,
+            title: title.clone(),
+            root,
+            slot,
+            logs: LogView::default(),
+        });
+    }
+
+    /// Coleta o resultado de cada scan em andamento (e aplica o que terminou).
+    fn poll_scans(&mut self, toasts: &mut Toasts) {
+        let mut finished: Vec<(u64, Result<GameTask, String>, bool)> = Vec::new();
+        for s in self.scans.iter_mut() {
+            s.logs.extend(s.slot.drain_logs());
+            if let Some(r) = s.slot.poll() {
+                let cancelled = s.slot.ctx.cancelled();
+                finished.push((s.id, r, cancelled));
+            }
+        }
+        for (id, res, cancelled) in finished {
+            // Remove o scan da lista (o log dele vai para o registro geral).
+            let Some(pos) = self.scans.iter().position(|s| s.id == id) else {
+                continue;
+            };
+            let scan = self.scans.remove(pos);
+            self.logs.extend(scan.logs.lines.iter().cloned());
+            crate::core::sound::play_completion(res.is_err());
+            match res {
+                Ok(GameTask::Scan(outcome)) => {
+                    let verdict = outcome.report.verdict;
+                    let findings = outcome.report.findings.len();
+                    let persist_error = outcome.persist_error.clone();
+                    // Nova pagina de resultado (uma por verificacao concluida).
+                    self.push_page(outcome);
+                    let db = paths::state_db_path();
+                    self.history = scanners::list_scans(&db, 30);
+                    self.accepted = scanners::list_accepted_fps(&db);
+                    if let Some(e) = persist_error {
+                        toasts.err(format!("Relatório não persistido em disco: {e}"));
+                    }
+                    toasts.ok(format!(
+                        "Scan de \"{}\" concluído: {} ({findings} achado(s))",
+                        scan.title,
+                        verdict.label()
+                    ));
+                }
+                Err(e) => {
+                    if cancelled || is_cancel_message(&e) {
+                        toasts.ok(format!(
+                            "Scan de \"{}\" cancelado — nada foi salvo nem alterado.",
+                            scan.title
+                        ));
+                    } else {
+                        toasts.err(format!("Falha no scan de \"{}\": {e}", scan.title));
+                    }
+                }
+                Ok(_) => {
+                    toasts.err("O scan devolveu um resultado inesperado.");
+                }
+            }
+        }
     }
 
     fn start_network(&mut self, dir: PathBuf, launch: Option<PathBuf>, seconds: u64) {
@@ -1578,13 +2537,13 @@ impl GamesView {
     ) {
         match res {
             Ok(GameTask::Load {
-                hydra,
+                hydras,
                 library,
                 history,
                 accepted,
                 cleanup,
             }) => {
-                self.hydra = hydra;
+                self.hydras = hydras;
                 self.library = library;
                 self.history = history;
                 self.accepted = accepted;
@@ -1650,8 +2609,13 @@ impl GamesView {
             }
             Ok(GameTask::Report(Some(rep))) => {
                 let verdict = rep.verdict;
-                self.report = Some(rep);
-                self.report_paths = None;
+                // Abre (ou seleciona) a pagina correspondente — sem duplicar.
+                self.push_page(GameScanOutcome {
+                    report: rep,
+                    json_path: None,
+                    md_path: None,
+                    persist_error: None,
+                });
                 toasts.ok(format!(
                     "Relatório aberto do histórico: {}",
                     verdict.label()
@@ -1703,6 +2667,21 @@ impl GamesView {
                 }
                 self.reload_after_cleanup(cfg);
             }
+            Ok(GameTask::Quarantine(rep)) => {
+                if rep.failed.is_empty() {
+                    toasts.ok(format!(
+                        "Arquivos perigosos removidos (quarentena): {}",
+                        rep.summary()
+                    ));
+                } else {
+                    toasts.err(format!("Arquivos perigosos: {}", rep.summary()));
+                }
+                toasts.ok(format!(
+                    "Quarentena: {} (os arquivos podem ser restaurados pelo manifesto)",
+                    rep.quarantine_dir.display()
+                ));
+                self.reload_after_cleanup(cfg);
+            }
             Err(e) => {
                 // Cancelamento nao e falha: mostra aviso amigavel, sem alarme.
                 if was_cancelled || is_cancel_message(&e) {
@@ -1735,6 +2714,13 @@ impl GamesView {
         r.verdict = v;
         r.verdict_reason = reason;
         self.report = Some(r);
+        // A pagina exibida tambem passa a refletir o novo veredito.
+        if let Some(atual) = self.report.clone() {
+            if let Some(page) = self.pages.current_mut() {
+                page.verdict = atual.verdict.label().to_string();
+                page.payload.report = atual;
+            }
+        }
     }
 }
 
@@ -2110,6 +3096,16 @@ fn render_network(ui: &mut egui::Ui, rep: &NetworkReport, grid_id: &'static str)
 
 // ------------------------------------------------------------------- helpers
 
+/// Corta um texto longo (mantem o original no tooltip).
+fn ellipsis_txt(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
 fn truncate(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
@@ -2188,8 +3184,10 @@ fn scan_confirm_body(title: &str, root: &std::path::Path, opts: &GameScanOptions
     );
     if opts.run_vt {
         b.push_str("• Consultar o VirusTotal por hash — o app não envia o conteúdo do jogo; apenas o hash é consultado (se houver chave e cota).\n");
+        b.push_str("  VirusTotal: SIM (consulta hashes, consome cota)\n");
     } else {
         b.push_str("• O VirusTotal ficará desativado neste scan.\n");
+        b.push_str("  VirusTotal: NÃO (etapa desativada — nenhuma requisição, nenhuma cota)\n");
     }
     if opts.run_deps {
         b.push_str("• Analisar dependências PE, imports de DLLs, scripts, ativadores e indicadores (URLs/IPs).\n");

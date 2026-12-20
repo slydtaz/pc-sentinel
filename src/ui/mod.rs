@@ -8,12 +8,25 @@ pub mod widgets;
 pub mod windows_view;
 
 use crate::core::config::Config;
-use crate::core::{paths, proc};
-use eframe::egui::{self, RichText};
-use std::time::Duration;
+use crate::core::protection::Status;
+use crate::core::{paths, proc, protection as prot, protection};
+use eframe::egui::{self, Color32, RichText};
+use std::time::{Duration, Instant};
 use widgets::{
-    ConfirmAnswer, ConfirmState, Icon, Toasts, ACCENT, BG, MUTED, OK, PANEL, TEXT, TEXT_SEC, WARN,
+    ConfirmAnswer, ConfirmState, Icon, Toasts, ACCENT, BG, ERR, MUTED, OK, PANEL, TEXT, TEXT_SEC,
+    WARN,
 };
+
+/// Estado do pop-up flutuante de tarefas (global, entre abas).
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct TasksPopup {
+    /// O pop-up esta aberto?
+    open: bool,
+    /// Fixado: continua visivel mesmo sem tarefas.
+    pinned: bool,
+    /// Recolhido (so o cabecalho).
+    minimized: bool,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -40,6 +53,20 @@ pub struct App {
     games: games_view::GamesView,
     updates: updates_view::UpdatesView,
     settings: settings_view::SettingsView,
+    /// Estado do pop-up flutuante de tarefas.
+    tasks_popup: TasksPopup,
+    /// Ultima leitura do painel de protecao (cooldown de 60 s).
+    protection: Vec<protection::ProtectionItem>,
+    /// Ultimo estado pesado coletado (Defender/Tron/scans) em background.
+    protection_heavy: Option<protection::ProtectionSnapshot>,
+    /// Ultima vez que o painel foi atualizado (cooldown de 60 s).
+    protection_at: Option<Instant>,
+    /// Coleta do painel em background (nunca roda no thread da UI).
+    protection_task: Option<widgets::TaskSlot<protection::ProtectionSnapshot>>,
+    /// Ha uma coleta em andamento?
+    protection_loading: bool,
+    /// Quantidade de tarefas vista no ultimo frame (para abrir o pop-up sozinho).
+    last_task_count: usize,
 }
 
 impl App {
@@ -71,8 +98,10 @@ impl App {
         booster.preload(&cfg);
         games.preload(&cfg);
         updates.preload(&cfg);
-        let settings = settings_view::SettingsView::new(&cfg);
-        let app = Self {
+        let mut settings = settings_view::SettingsView::new(&cfg);
+        // Deteccao de caminhos (Tron/Hydra/pastas) ja na abertura, em background.
+        settings.preload(&cfg);
+        let mut app = Self {
             tab: Tab::Tron,
             last_tab: Tab::Tron,
             cfg,
@@ -87,7 +116,17 @@ impl App {
             games,
             updates,
             settings,
+            tasks_popup: TasksPopup::default(),
+            protection: Vec::new(),
+            protection_heavy: None,
+            protection_at: None,
+            protection_task: None,
+            protection_loading: false,
+            last_task_count: 0,
         };
+        // As tarefas de preload ja contam como "tarefas em andamento": o pop-up
+        // nao abre sozinho na abertura do app (evita cobrir a tela).
+        app.last_task_count = app.task_summaries().len();
         // Auto-elevacao (UAC) opcional; PCSENTINEL_NO_ELEVATE=1 desliga (util em testes manuais).
         if !app.admin
             && app.cfg.get_bool("auto_elevate")
@@ -97,7 +136,33 @@ impl App {
                 std::process::exit(0);
             }
         }
+        // A janela abre maximizada e em primeiro plano (thread curta; nao
+        // trava a UI nem impede o fechamento seguro).
+        crate::core::focus::bring_to_front();
         app
+    }
+
+    /// Todas as tarefas ativas de todas as abas (resumo barato).
+    fn task_summaries(&self) -> Vec<widgets::TaskSummary> {
+        let mut out = Vec::new();
+        out.extend(self.tron.task_summaries());
+        out.extend(self.windows.task_summaries());
+        out.extend(self.booster.task_summaries());
+        out.extend(self.games.task_summaries());
+        out.extend(self.updates.task_summaries());
+        out.extend(self.settings.task_summaries());
+        out
+    }
+
+    /// Cancela a tarefa pelo id (usado pelo pop-up global).
+    fn cancel_task(&mut self, id: &str) -> bool {
+        let _ = self.tron.cancel_task(id);
+        let _ = self.windows.cancel_task(id);
+        let _ = self.booster.cancel_task(id);
+        let _ = self.games.cancel_task(id);
+        let _ = self.updates.cancel_task(id);
+        let _ = self.settings.cancel_task(id);
+        true
     }
 
     fn any_busy(&self) -> bool {
@@ -147,6 +212,22 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Tarefas ativas: se uma tarefa nova comecou, o pop-up abre sozinho
+        // (as tarefas de preload ja estavam contando, entao a abertura do app
+        // nao cobre a tela).
+        let n_tasks = self.task_summaries().len();
+        if n_tasks > self.last_task_count && n_tasks > 0 {
+            self.tasks_popup.open = true;
+            self.tasks_popup.minimized = false;
+        }
+        self.last_task_count = n_tasks;
+
+        // Auto-atualizacao: o helper ja foi disparado — fecha o app sem perguntar
+        // (o app foi substituido pelo executavel novo).
+        if self.updates.take_close_request() {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         // Fechamento seguro: intercepta o X da janela, confirma e so entao encerra os processos filhos.
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -206,6 +287,20 @@ impl eframe::App for App {
                     );
                     ui.label(RichText::new("· cockpit local pt-BR").size(12.0).color(TEXT_SEC));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let n = n_tasks;
+                        let label = format!("Tarefas ({n})");
+                        if ui
+                            .add_enabled(n > 0 || self.tasks_popup.pinned, widgets::primary_button(&label))
+                            .on_hover_text(
+                                "Mostra as tarefas em andamento de todas as abas (o pop-up fica                                  visivel mesmo ao trocar de aba).",
+                            )
+                            .clicked()
+                        {
+                            self.tasks_popup.open = !self.tasks_popup.open;
+                            if !self.tasks_popup.open {
+                                self.tasks_popup.minimized = false;
+                            }
+                        }
                         if self.admin {
                             widgets::badge(ui, "Administrador", OK);
                         } else {
@@ -333,6 +428,65 @@ impl eframe::App for App {
                 });
             });
 
+        // ------------------ painel de protecao (compacto) ------------------
+        // A coleta (Defender/PowerShell) roda em background: o frame NUNCA bloqueia.
+        self.refresh_protection();
+        // A Central de Atualizacoes terminou de verificar: o painel de protecao
+        // nao pode ficar "não verificado" ate o cooldown de 60 s.
+        if self.updates.take_report_fresh() {
+            self.invalidate_protection();
+        }
+        match prot::panel_state(&self.protection, self.protection_loading) {
+            prot::PanelState::Verificando => {
+                egui::TopBottomPanel::top("pcs-protecao")
+                    .frame(
+                        egui::Frame::new()
+                            .fill(PANEL)
+                            .inner_margin(egui::Margin::symmetric(16, 5)),
+                    )
+                    .show(ctx, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("Proteção:").strong().size(12.0).color(MUTED));
+                            ui.spinner();
+                            widgets::badge(ui, "verificando…", MUTED);
+                        });
+                    });
+            }
+            prot::PanelState::Pronto(itens) => {
+                if !itens.is_empty() {
+                    egui::TopBottomPanel::top("pcs-protecao")
+                        .frame(
+                            egui::Frame::new()
+                                .fill(PANEL)
+                                .inner_margin(egui::Margin::symmetric(16, 5)),
+                        )
+                        .show(ctx, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new("Proteção:").strong().size(12.0).color(MUTED),
+                                );
+                                for it in &itens {
+                                    let color = match it.status {
+                                        Status::Ok => OK,
+                                        Status::Warn => WARN,
+                                        Status::Err => ERR,
+                                        Status::Unknown => MUTED,
+                                    };
+                                    widgets::badge(
+                                        ui,
+                                        &format!("{}: {}", it.label, it.valor),
+                                        color,
+                                    );
+                                }
+                            });
+                        });
+                }
+            }
+        }
+
+        // ------------------- pop-up flutuante de tarefas -------------------
+        self.draw_tasks_popup(ctx);
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -349,8 +503,218 @@ impl eframe::App for App {
             });
 
         self.toasts.ui(ctx);
-        if self.any_busy() {
+        if self.any_busy() || self.protection_task.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
+        }
+    }
+}
+
+impl App {
+    /// Recalcula o painel de protecao (cooldown de 60 s — nunca trava o frame).
+    ///
+    /// A parte pesada (Defender/Tron via PowerShell) roda numa thread de
+    /// background; aqui so se consome o resultado e se decide quando dispara
+    /// a proxima coleta.
+    fn refresh_protection(&mut self) {
+        // 1) Consome o resultado da coleta em background (se houver).
+        let mut finished = None;
+        if let Some(slot) = &mut self.protection_task {
+            finished = slot.poll();
+        }
+        if let Some(res) = finished {
+            self.protection_task = None;
+            self.protection_loading = false;
+            match res {
+                Ok(snap) => {
+                    self.protection_heavy = Some(snap);
+                    self.protection_at = Some(Instant::now());
+                    self.build_protection_panel();
+                }
+                Err(e) => {
+                    // Falhou: mantem o ultimo estado conhecido e tenta de novo
+                    // no proximo ciclo (sem travar a UI).
+                    crate::core::log::log_info(&format!("painel de protecao: {e}"));
+                    self.protection_at = None;
+                }
+            }
+        }
+
+        // 2) Dispara uma nova coleta quando o cooldown de 60 s expirou.
+        if self.protection_task.is_none() {
+            let cooldown_ok = self
+                .protection_at
+                .map(|t| t.elapsed() >= Duration::from_secs(60))
+                .unwrap_or(true);
+            if cooldown_ok {
+                self.protection_task = Some(widgets::TaskSlot::spawn(
+                    "Verificando proteção",
+                    |_ctx, _p| Ok(prot::collect_snapshot()),
+                ));
+                self.protection_loading = true;
+            }
+        }
+    }
+
+    /// Monta o painel juntando o estado pesado (cache) com a parte barata
+    /// (arquivo local das atualizacoes). Leitura de arquivo: nao bloqueia.
+    fn build_protection_panel(&mut self) {
+        let (verificadas, disponiveis) =
+            match crate::core::updates::load_last(&paths::updates_last_path()) {
+                Some(rep) => (true, rep.available_count()),
+                None => (false, 0),
+            };
+        let mut snap = self.protection_heavy.clone().unwrap_or_default();
+        snap.atualizacoes_verificadas = verificadas;
+        snap.atualizacoes_disponiveis = Some(disponiveis);
+        self.protection = prot::aggregate(&snap.inputs());
+    }
+
+    /// Invalida o painel de protecao (ex.: a Central de Atualizacoes terminou).
+    fn invalidate_protection(&mut self) {
+        self.protection_at = None;
+        self.build_protection_panel();
+    }
+
+    /// Pop-up flutuante com as tarefas de todas as abas.
+    ///
+    /// Nao e modal e nao bloqueia os cliques no app: e uma `egui::Window`
+    /// arrastavel, que continua visivel ao trocar de aba.
+    fn draw_tasks_popup(&mut self, ctx: &egui::Context) {
+        let tarefas = self.task_summaries();
+        let n = tarefas.len();
+        // Sem tarefas e sem fixar: o pop-up some sozinho.
+        if n == 0 && !self.tasks_popup.pinned {
+            self.tasks_popup.open = false;
+            self.tasks_popup.minimized = false;
+            return;
+        }
+        if !self.tasks_popup.open {
+            return;
+        }
+        let mut fechar = false;
+        let mut cancelar: Option<String> = None;
+        let mut fixado = self.tasks_popup.pinned;
+        let mut minimizado = self.tasks_popup.minimized;
+        // Altura calculada pelo numero de tarefas: a lista cabe sem corte.
+        let conteudo_h = (n as f32 * 92.0).clamp(120.0, 420.0);
+        let altura = conteudo_h + 78.0;
+
+        egui::Window::new("Tarefas")
+            .id(egui::Id::new("pc-sentinel-tarefas"))
+            .title_bar(true)
+            .resizable(true)
+            .collapsible(false)
+            .default_width(340.0)
+            .default_height(altura)
+            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-24.0, -44.0))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("{n} tarefa(s) em andamento"))
+                            .strong()
+                            .size(12.5),
+                    );
+                    // Minimizar/expandir: sempre possivel (antes so funcionava
+                    // quando nao havia tarefas, o que era o inverso do esperado).
+                    let botao = if minimizado { "Expandir" } else { "Minimizar" };
+                    if ui
+                        .button(botao)
+                        .on_hover_text(
+                            "Recolhe o pop-up (o botão Tarefas continua no topo). \
+                             Clicar de novo expande a lista.",
+                        )
+                        .clicked()
+                    {
+                        minimizado = !minimizado;
+                    }
+                    let resp = ui.checkbox(&mut fixado, "manter na tela");
+                    resp.on_hover_text(
+                        "Mantém o pop-up visível mesmo quando não há tarefas em andamento.",
+                    );
+                    if ui
+                        .button("Fechar")
+                        .on_hover_text("Esconde o pop-up.")
+                        .clicked()
+                    {
+                        fechar = true;
+                    }
+                });
+                ui.add_space(4.0);
+                if minimizado {
+                    ui.label(
+                        RichText::new("Tarefas em andamento (recolhido)")
+                            .color(MUTED)
+                            .size(11.5),
+                    );
+                    return;
+                }
+                if tarefas.is_empty() {
+                    widgets::hint(ui, "Nenhuma análise em andamento.");
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(conteudo_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for t in tarefas.iter() {
+                            egui::Frame::new()
+                                .fill(Color32::from_rgb(23, 29, 37))
+                                .stroke(egui::Stroke::new(1.0_f32, widgets::BORDER))
+                                .corner_radius(egui::CornerRadius::same(8))
+                                .inner_margin(egui::Margin::same(8))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&t.label).strong().size(12.5));
+                                        ui.label(
+                                            RichText::new(t.elapsed_text()).color(MUTED).size(11.5),
+                                        );
+                                        ui.label(
+                                            RichText::new(format!("· {}", t.view))
+                                                .color(MUTED)
+                                                .size(11.0),
+                                        );
+                                        if t.cancellable
+                                            && ui
+                                                .small_button("Cancelar")
+                                                .on_hover_text("Cancela apenas esta tarefa.")
+                                                .clicked()
+                                        {
+                                            cancelar = Some(t.id.clone());
+                                        }
+                                    });
+                                    if t.progress.total > 0 {
+                                        let frac = (t.progress.done as f32
+                                            / t.progress.total as f32)
+                                            .clamp(0.0, 1.0);
+                                        ui.add(
+                                            egui::ProgressBar::new(frac)
+                                                .desired_width(ui.available_width())
+                                                .text(format!(
+                                                    "{} — {}/{}",
+                                                    t.progress.text,
+                                                    t.progress.done,
+                                                    t.progress.total
+                                                )),
+                                        );
+                                    } else if !t.progress.text.is_empty() {
+                                        ui.label(
+                                            RichText::new(&t.progress.text).color(MUTED).size(11.0),
+                                        );
+                                    }
+                                });
+                            ui.add_space(4.0);
+                        }
+                    });
+            });
+
+        if let Some(id) = cancelar {
+            self.cancel_task(&id);
+        }
+        self.tasks_popup.pinned = fixado;
+        self.tasks_popup.minimized = minimizado;
+        if fechar {
+            self.tasks_popup.open = false;
+            self.tasks_popup.minimized = false;
         }
     }
 }

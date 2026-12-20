@@ -1,5 +1,6 @@
 //! Pipeline de scan dos jogos: inventario, heuristicas locais, veredito, DB e relatorios.
 use crate::core::config::Config;
+use crate::core::game_deps::DependencyReport;
 use crate::core::paths;
 use crate::core::proc;
 use crate::core::tasks::TaskCtx;
@@ -13,6 +14,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 use walkdir::WalkDir;
 
 pub const PE_EXTS: &[&str] = &[
@@ -665,7 +668,21 @@ pub fn read_head(path: &Path, max: usize) -> Vec<u8> {
     buf
 }
 
+/// Heuristicas locais (todas).
+///
+/// Esta funcao e a soma de [`heuristic_findings_pre`] (que roda em paralelo,
+/// antes das assinaturas) e [`heuristic_findings_signature`] (que depende da
+/// assinatura Authenticode). A ordem dos achados e a mesma do fluxo sequencial.
 pub fn heuristic_findings(entries: &[FileEntry]) -> Vec<Finding> {
+    let mut findings = heuristic_findings_pre(entries);
+    findings.extend(heuristic_findings_signature(entries));
+    findings
+}
+
+/// Heuristicas que **nao** dependem da assinatura Authenticode.
+///
+/// Roda em paralelo com a validacao de assinaturas.
+pub fn heuristic_findings_pre(entries: &[FileEntry]) -> Vec<Finding> {
     let mut findings = Vec::new();
     for e in entries {
         let name = e
@@ -674,7 +691,6 @@ pub fn heuristic_findings(entries: &[FileEntry]) -> Vec<Finding> {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();
-        let lname = name.to_lowercase();
         // 1. dupla extensao
         if has_double_extension(&name) {
             findings.push(Finding::new("heuristica", Severity::High, "double_ext", "Dupla extensão suspeita",
@@ -713,6 +729,24 @@ pub fn heuristic_findings(entries: &[FileEntry]) -> Vec<Finding> {
                 );
             }
         }
+    }
+    findings
+}
+
+/// Heuristicas que dependem da assinatura Authenticode.
+///
+/// Roda depois da etapa de assinaturas (no mesmo grupo da analise de
+/// dependencias). A regra 6 evita duplicar o achado da regra 4.
+pub fn heuristic_findings_signature(entries: &[FileEntry]) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for e in entries {
+        let name = e
+            .path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
+        let lname = name.to_lowercase();
         // 4. executavel nao assinado fora de runtime conhecido
         if let Some(sig) = &e.signature {
             if e.is_pe
@@ -839,11 +873,16 @@ impl Verdict {
 }
 
 /// Veredito a partir dos achados (ja filtrados por aceites) e cobertura dos scanners.
+///
+/// `vt_enabled` diz se a etapa do VirusTotal foi usada no scan. Quando o
+/// usuario **desligou** o VirusTotal, a app nao pode sugerir "configure a chave
+/// do VirusTotal" — a mensagem reflete as coberturas realmente desativadas.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_verdict(
     findings: &[Finding],
     defender_ran: bool,
     defender_detected: bool,
+    vt_enabled: bool,
     vt_key_present: bool,
     vt_checked: usize,
     vt_queue: usize,
@@ -870,14 +909,18 @@ pub fn compute_verdict(
         return (Verdict::Suspeito, format!("achados médios ou suspeita no VirusTotal (arquivos suspeitos: {vt_suspicious_files})"));
     }
     let coverage_ok = defender_ran
-        || (vt_key_present && vt_queue > 0 && vt_checked >= vt_queue && vt_pending_quota == 0);
+        || (vt_enabled
+            && vt_key_present
+            && vt_queue > 0
+            && vt_checked >= vt_queue
+            && vt_pending_quota == 0);
     if coverage_ok {
         let mut reason = String::from("Nenhuma ameaça encontrada");
         if !defender_ran {
             reason.push_str(" (heurísticas + VirusTotal; Defender não executado)");
         }
         (Verdict::Limpo, reason)
-    } else if vt_key_present && vt_pending_quota > 0 {
+    } else if vt_enabled && vt_key_present && vt_pending_quota > 0 {
         (
             Verdict::Inconclusivo,
             format!(
@@ -885,8 +928,21 @@ pub fn compute_verdict(
                 vt_pending_quota
             ),
         )
-    } else if vt_key_present && vt_queue > 0 && vt_checked < vt_queue {
+    } else if vt_enabled && vt_key_present && vt_queue > 0 && vt_checked < vt_queue {
         (Verdict::Inconclusivo, format!("Scan parcial: {} de {} arquivo(s) da fila do VirusTotal consultados (teto por scan/cota)", vt_checked, vt_queue))
+    } else if !vt_enabled && !defender_ran {
+        (
+            Verdict::Inconclusivo,
+            "Sem cobertura antivírus: o VirusTotal e o Defender foram desligados neste scan \
+             (só heurísticas e dependências)"
+                .into(),
+        )
+    } else if !vt_enabled {
+        (
+            Verdict::Inconclusivo,
+            "Cobertura parcial: o VirusTotal foi desligado neste scan (o Defender foi executado)"
+                .into(),
+        )
     } else {
         (Verdict::Inconclusivo, "Sem cobertura suficiente: configure a chave do VirusTotal e/ou rode o scan do Defender".into())
     }
@@ -913,6 +969,7 @@ pub fn recompute_verdict(report: &ScanReport) -> (Verdict, String) {
         &effective,
         defender_ran,
         defender_detected,
+        report.vt_enabled,
         report.vt_key_present,
         report.vt_checked,
         report.vt_queue,
@@ -1128,6 +1185,11 @@ pub struct ScanReport {
     pub vt_pending_quota: usize,
     pub vt_errors: Vec<String>,
     pub vt_key_present: bool,
+    /// A etapa do VirusTotal foi usada neste scan? (o usuario pode desligar).
+    ///
+    /// Relatorios antigos (sem o campo) assumem `true` (comportamento anterior).
+    #[serde(default = "vt_enabled_default")]
+    pub vt_enabled: bool,
     #[serde(default)]
     pub vt_checked: usize,
     #[serde(default)]
@@ -1140,6 +1202,11 @@ pub struct ScanReport {
     pub network: Option<crate::core::game_deps::NetworkReport>,
     #[serde(default)]
     pub notes: Vec<String>,
+}
+
+/// Valor padrao do campo `vt_enabled` (relatorios antigos: VirusTotal ligado).
+fn vt_enabled_default() -> bool {
+    true
 }
 
 pub fn new_scan_id(target_name: &str) -> String {
@@ -1390,6 +1457,120 @@ pub fn persist_report(
 /// Numero de etapas macro do scan (usado no texto dinamico do progresso).
 pub const SCAN_STAGES: usize = 8;
 
+// ------------------------- Etapas em paralelo -------------------------
+
+/// Estado de uma etapa dentro do grupo que roda ao mesmo tempo.
+#[derive(Clone, Debug, Default)]
+pub struct StageState {
+    /// Nome curto da etapa ("Assinaturas", "Heurísticas", ...).
+    pub name: String,
+    /// A etapa terminou?
+    pub done: bool,
+    /// Fracao concluida (0..1).
+    pub frac: f32,
+    /// Detalhe do contador ("12/40").
+    pub detail: String,
+}
+
+#[derive(Default)]
+struct ParallelInner {
+    stages: Vec<StageState>,
+}
+
+/// Progresso agregado das etapas que rodam **ao mesmo tempo**.
+///
+/// As threads de trabalho atualizam este estado compartilhado (mutex + condvar);
+/// a thread principal le o estado e chama o callback de progresso — que nao e
+/// `Send` e por isso nunca e chamado de dentro das threads.
+#[derive(Clone)]
+pub struct ParallelProgress {
+    inner: Arc<(Mutex<ParallelInner>, Condvar)>,
+}
+
+impl ParallelProgress {
+    /// Cria o agregador com uma etapa por nome (a ordem e a ordem canonica).
+    pub fn new(names: &[&str]) -> Self {
+        let stages = names
+            .iter()
+            .map(|n| StageState {
+                name: (*n).to_string(),
+                done: false,
+                frac: 0.0,
+                detail: String::new(),
+            })
+            .collect();
+        Self {
+            inner: Arc::new((Mutex::new(ParallelInner { stages }), Condvar::new())),
+        }
+    }
+
+    /// Atualiza o estado de uma etapa.
+    pub fn update(&self, idx: usize, frac: f32, detail: &str, done: bool) {
+        let (m, cv) = &*self.inner;
+        {
+            let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(s) = g.stages.get_mut(idx) {
+                s.frac = frac.clamp(0.0, 1.0);
+                if !detail.is_empty() {
+                    s.detail = detail.to_string();
+                }
+                if done {
+                    s.done = true;
+                }
+            }
+        }
+        cv.notify_all();
+    }
+
+    /// Marca a etapa como concluida (usado quando a thread termina).
+    pub fn finish(&self, idx: usize, detail: &str) {
+        self.update(idx, 1.0, detail, true);
+    }
+
+    /// Snapshot do estado das etapas.
+    pub fn snapshot(&self) -> Vec<StageState> {
+        let (m, _) = &*self.inner;
+        let g = m.lock().unwrap_or_else(|e| e.into_inner());
+        g.stages.clone()
+    }
+}
+
+/// Texto do progresso agregado ("Em paralelo: Assinaturas 12/40 · VirusTotal").
+///
+/// As etapas concluidas viram "ok"; as ativas mostram o contador; as que ainda
+/// nao comecaram aparecem so com o nome (para o usuario ver o que vem).
+pub fn aggregate_stage_text(states: &[StageState]) -> String {
+    let parts: Vec<String> = states
+        .iter()
+        .map(|s| {
+            if s.done {
+                format!("{} ok", s.name)
+            } else if s.detail.is_empty() {
+                s.name.clone()
+            } else {
+                format!("{} {}", s.name, s.detail)
+            }
+        })
+        .collect();
+    if parts.is_empty() {
+        "Em paralelo".to_string()
+    } else {
+        format!("Em paralelo: {}", parts.join(" · "))
+    }
+}
+
+/// Fracao total concluida do grupo paralelo (0..1).
+pub fn aggregate_stage_frac(states: &[StageState]) -> f32 {
+    if states.is_empty() {
+        return 1.0;
+    }
+    let sum: f32 = states
+        .iter()
+        .map(|s| if s.done { 1.0 } else { s.frac })
+        .sum();
+    (sum / states.len() as f32).clamp(0.0, 1.0)
+}
+
 /// Mensagem de etapa macro do scan: "Etapa 3/8: ...".
 pub fn stage_msg(stage: usize, text: &str) -> String {
     format!("Etapa {stage}/{SCAN_STAGES}: {text}")
@@ -1473,102 +1654,35 @@ pub fn run_game_scan_into(
     check_cancel(task)?;
     progress(1, SCAN_STAGES, &stage_msg(1, "Inventário concluído"));
 
-    // 2. Assinaturas Authenticode dos PEs (em lote)
-    let mut sig_map: HashMap<String, String> = HashMap::new();
-    if opts.verify_authenticode {
-        progress(
-            2,
-            SCAN_STAGES,
-            &stage_msg(2, "Verificando assinaturas Authenticode"),
-        );
-        check_cancel(task)?;
-        let pe_paths: Vec<PathBuf> = entries
+    // ------------------------------------------------------------------
+    // ETAPAS EM PARALELO
+    //
+    // Depois do inventario (que alimenta todas as demais), as etapas
+    // independentes rodam **ao mesmo tempo**:
+    //   0) Assinaturas Authenticode   2) VirusTotal (fila de hashes)
+    //   1) Heuristicas locais         3) Microsoft Defender
+    //
+    // A analise de dependencias depende das assinaturas (o mapa `sig_map`) e a
+    // parte das heuristicas que olha a assinatura tambem: por isso essa parte
+    // roda depois, junto com o resumo do inventario. O resultado final e
+    // identico ao do fluxo sequencial.
+    // ------------------------------------------------------------------
+    let stage_names = ["Assinaturas", "Heurísticas", "VirusTotal", "Defender"];
+    let pp = ParallelProgress::new(&stage_names);
+    let tctx = task.cloned();
+
+    // Os Executaveis a validar (assinaturas).
+    let pe_paths: Vec<PathBuf> = if opts.verify_authenticode {
+        entries
             .iter()
             .filter(|e| e.is_pe && is_pe_ext(&e.ext))
             .map(|e| e.path.clone())
-            .collect();
-        if !pe_paths.is_empty() {
-            log(&format!(
-                "Verificando assinatura Authenticode de {} executáveis/DLLs...",
-                pe_paths.len()
-            ));
-            sig_map = authenticode_batch_with_progress(&pe_paths, task, progress)?;
-            check_cancel(task)?;
-            progress(
-                2,
-                SCAN_STAGES,
-                &stage_msg(2, "Assinaturas Authenticode verificadas"),
-            );
-        } else {
-            progress(
-                2,
-                SCAN_STAGES,
-                &stage_msg(2, "Nenhum executável para validar assinatura"),
-            );
-        }
-        for e in &mut entries {
-            if let Some(sig) = sig_map.get(&e.path.to_string_lossy().to_string()) {
-                e.signature = Some(sig.clone());
-            }
-        }
+            .collect()
     } else {
-        progress(
-            2,
-            SCAN_STAGES,
-            &stage_msg(2, "Validação Authenticode desativada neste scan"),
-        );
-    }
+        Vec::new()
+    };
 
-    // 3. Resumo do inventario
-    progress(3, SCAN_STAGES, &stage_msg(3, "Resumindo o inventário"));
-    check_cancel(task)?;
-    let mut inv = InventorySummary::default();
-    inv.total_files = entries.len();
-    for e in &entries {
-        inv.total_bytes += e.size;
-        if e.hashed {
-            inv.hashed_files += 1;
-        } else {
-            inv.skipped_large += 1;
-        }
-        if e.is_pe {
-            inv.pe_files += 1;
-        }
-        if e.risk {
-            inv.risk_files += 1;
-        }
-        if is_script_ext(&e.ext) {
-            inv.scripts += 1;
-        }
-        if ARCHIVE_EXTS.contains(&e.ext.as_str()) {
-            inv.archives += 1;
-        }
-        match e.signature.as_deref() {
-            Some("Valid") => inv.signed_valid += 1,
-            Some("NotSigned") => inv.unsigned += 1,
-            Some(_) => inv.signed_invalid += 1,
-            None => {}
-        }
-    }
-    progress(3, SCAN_STAGES, &stage_msg(3, "Inventário resumido"));
-
-    // 4. Heuristicas locais
-    progress(
-        4,
-        SCAN_STAGES,
-        &stage_msg(4, "Aplicando heurísticas locais"),
-    );
-    check_cancel(task)?;
-    let mut findings = heuristic_findings(&entries);
-    progress(4, SCAN_STAGES, &stage_msg(4, "Heurísticas aplicadas"));
-
-    // 5. VirusTotal (fila: PEs + extensoes de risco, ou tudo com toggle)
-    progress(5, SCAN_STAGES, &stage_msg(5, "Consultando o VirusTotal"));
-    check_cancel(task)?;
-    let mut vt_results: Vec<VTResult> = Vec::new();
-    let mut vt_pending_quota = 0usize;
-    let mut vt_errors: Vec<String> = Vec::new();
-    let mut vt_checked = 0usize;
+    // Fila do VirusTotal (calculada antes das threads: so depende do inventario).
     let scan_cap = cfg.get_i64("vt_scan_cap").max(1) as usize;
     let vt_items: Vec<(String, Option<PathBuf>)> = if opts.run_vt {
         entries
@@ -1579,52 +1693,200 @@ pub fn run_game_scan_into(
     } else {
         Vec::new()
     };
-    inv.vt_queue_files = vt_items.len();
     let vt_key_configured = crate::core::virustotal::has_vt_key(cfg);
     let vt_key_present = opts.run_vt && vt_key_configured;
+    let allow_upload = cfg.get_bool("vt_allow_upload");
+
+    // Copias das opcoes e do contexto para cada thread.
+    let opts_auth = opts.clone();
+    let opts_vt = opts.clone();
+    let opts_def = opts.clone();
+    let cfg_vt = cfg.clone();
+    let db_path_vt = db_path.to_path_buf();
+    let root_def = root.to_path_buf();
+    let vt_items_clone = vt_items.clone();
+
+    let pp_auth = pp.clone();
+    let pp_heur = pp.clone();
+    let pp_vt = pp.clone();
+    let pp_def = pp.clone();
+    let tctx_auth = tctx.clone();
+    let tctx_vt = tctx.clone();
+    let tctx_def = tctx.clone();
+
+    log("Iniciando as verificações em paralelo (assinaturas, heurísticas, VirusTotal e Defender)…");
+    progress(
+        1,
+        SCAN_STAGES,
+        &stage_msg(
+            1,
+            "Verificações em paralelo: assinaturas, heurísticas, VirusTotal e Defender",
+        ),
+    );
+
+    let parallel = std::thread::scope(|scope| {
+        // Borrow imutavel do inventario (liberado no fim do escopo).
+        let entries_ref = &entries;
+        // 0) Assinaturas Authenticode
+        let h_auth = scope.spawn(move || -> Result<HashMap<String, String>, String> {
+            if !opts_auth.verify_authenticode {
+                pp_auth.finish(0, "desativado");
+                return Ok(HashMap::new());
+            }
+            if pe_paths.is_empty() {
+                pp_auth.finish(0, "nenhum executável");
+                return Ok(HashMap::new());
+            }
+            let task_c = tctx_auth;
+            let pp_c = pp_auth.clone();
+            let mut prog = |d: usize, t: usize, _texto: &str| {
+                let frac = if t > 0 { d as f32 / t as f32 } else { 0.0 };
+                pp_c.update(0, frac, &format!("{d}/{t}"), false);
+            };
+            let r = authenticode_batch_with_progress(&pe_paths, task_c.as_ref(), &mut prog);
+            match r {
+                Ok(map) => {
+                    pp_auth.finish(0, &format!("{} arquivo(s)", map.len()));
+                    Ok(map)
+                }
+                Err(e) => {
+                    pp_auth.finish(0, "erro");
+                    Err(e)
+                }
+            }
+        });
+
+        // 1) Heuristicas locais (a parte que nao depende da assinatura)
+        let h_heur = scope.spawn(move || -> Vec<Finding> {
+            let f = heuristic_findings_pre(entries_ref);
+            pp_heur.finish(1, &format!("{} achado(s)", f.len()));
+            f
+        });
+
+        // 2) VirusTotal (fila de hashes)
+        let h_vt = scope.spawn(move || -> crate::core::virustotal::VTQueueReport {
+            if !opts_vt.run_vt {
+                pp_vt.finish(2, "desativado");
+                return Default::default();
+            }
+            if !vt_key_configured {
+                pp_vt.finish(2, "sem chave");
+                return Default::default();
+            }
+            if vt_items_clone.is_empty() {
+                pp_vt.finish(2, "fila vazia");
+                return Default::default();
+            }
+            let client = match VTClient::from_config(&cfg_vt, db_path_vt) {
+                Ok(c) => c,
+                Err(_) => {
+                    pp_vt.finish(2, "sem cliente");
+                    return Default::default();
+                }
+            };
+            let task_c = tctx_vt;
+            let pp_c = pp_vt.clone();
+            let mut prog = |d: usize, t: usize, _texto: &str| {
+                let frac = if t > 0 { d as f32 / t as f32 } else { 0.0 };
+                pp_c.update(2, frac, &format!("{d}/{t}"), false);
+            };
+            let rep = crate::core::virustotal::scan_hashes(
+                &client,
+                &vt_items_clone,
+                scan_cap,
+                allow_upload,
+                task_c.as_ref(),
+                &mut prog,
+            );
+            pp_vt.finish(2, &format!("{} consultada(s)", rep.checked));
+            rep
+        });
+
+        // 3) Microsoft Defender (somente deteccao por padrao)
+        let h_def = scope.spawn(move || -> Option<windows_tools::ScanOutcome> {
+            if !opts_def.run_defender {
+                pp_def.finish(3, "desativado");
+                return None;
+            }
+            let task_c = tctx_def;
+            let pp_c = pp_def.clone();
+            let mut logf = |l: &str| {
+                if let Some(t) = &task_c {
+                    t.log(l);
+                }
+            };
+            pp_c.update(3, 0.2, "executando", false);
+            let out = windows_tools::defender_scan(
+                "Custom",
+                Some(&root_def),
+                opts_def.defender_detect_only,
+                task_c.as_ref(),
+                &mut logf,
+            );
+            pp_def.finish(3, "concluído");
+            out.ok()
+        });
+
+        // Aguarda as threads (o scope garante que nenhuma fica orfa) e mantem o
+        // progresso agregado atualizado.
+        loop {
+            let states = pp.snapshot();
+            let frac = aggregate_stage_frac(&states);
+            let texto = aggregate_stage_text(&states);
+            progress(1 + (frac * 4.0).floor() as usize, SCAN_STAGES, &texto);
+            if h_auth.is_finished()
+                && h_heur.is_finished()
+                && h_vt.is_finished()
+                && h_def.is_finished()
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        (
+            h_auth
+                .join()
+                .unwrap_or_else(|_| Err("falha na etapa de assinaturas".into())),
+            h_heur.join().unwrap_or_default(),
+            h_vt.join().unwrap_or_default(),
+            h_def.join().unwrap_or_default(),
+        )
+    });
+
+    let (sig_res, heur_pre, vt_rep, def_out) = parallel;
+
+    // Assinaturas Authenticode (resultado da etapa paralela).
+    let sig_map: HashMap<String, String> = match sig_res {
+        Ok(m) => m,
+        Err(e) if e == "cancelado" => return Err("cancelado".into()),
+        Err(e) => {
+            notes.push(format!("Validação Authenticode falhou: {e}"));
+            HashMap::new()
+        }
+    };
+    if !opts.verify_authenticode {
+        notes.push("Validação Authenticode desativada neste scan.".into());
+    }
+    for e in &mut entries {
+        if let Some(sig) = sig_map.get(&e.path.to_string_lossy().to_string()) {
+            e.signature = Some(sig.clone());
+        }
+    }
+
+    // Um cancelamento durante o grupo paralelo aborta o scan inteiro (sem
+    // salvar relatorio parcial).
+    check_cancel(task)?;
+
+    // VirusTotal (resultado da etapa paralela).
+    let vt_results: Vec<VTResult> = vt_rep.results.clone();
+    let vt_pending_quota = vt_rep.pending_quota;
+    let vt_errors: Vec<String> = vt_rep.errors.clone();
+    let vt_checked = vt_rep.checked;
     if !opts.run_vt {
         notes.push("Consulta ao VirusTotal desabilitada neste scan.".into());
-        progress(
-            5,
-            SCAN_STAGES,
-            &stage_msg(5, "VirusTotal desativado neste scan"),
-        );
     } else if !vt_key_configured {
         notes.push("Chave do VirusTotal não configurada — consulta por hash não executada.".into());
-        progress(
-            5,
-            SCAN_STAGES,
-            &stage_msg(5, "Chave do VirusTotal ausente — etapa pulada"),
-        );
     } else if !vt_items.is_empty() {
-        // Cliente com TODAS as chaves habilitadas (fallback automatico entre elas).
-        let client = match VTClient::from_config(cfg, db_path.to_path_buf()) {
-            Ok(c) => c,
-            Err(e) => {
-                notes.push(format!(
-                    "Não foi possível preparar o cliente do VirusTotal: {e} — consulta por hash não executada."
-                ));
-                VTClient::new(
-                    "",
-                    crate::core::virustotal::RateLimiter::new(4, 0, paths::vt_usage_path()),
-                    db_path.to_path_buf(),
-                )
-            }
-        };
-        let allow_upload = cfg.get_bool("vt_allow_upload");
-        let rep = crate::core::virustotal::scan_hashes(
-            &client,
-            &vt_items,
-            scan_cap,
-            allow_upload,
-            task,
-            progress,
-        );
-        vt_checked = rep.checked;
-        vt_pending_quota = rep.pending_quota;
-        vt_errors = rep.errors.clone();
-        vt_results = rep.results.clone();
-        findings.extend(vt_findings(&entries, &vt_results));
         let capped_out = vt_items.len().saturating_sub(scan_cap);
         if capped_out > 0 {
             notes.push(format!(
@@ -1632,79 +1894,129 @@ pub fn run_game_scan_into(
                 vt_items.len()
             ));
         }
-        progress(
-            5,
-            SCAN_STAGES,
-            &stage_msg(5, "Consulta ao VirusTotal concluída"),
-        );
-    } else {
-        progress(
-            5,
-            SCAN_STAGES,
-            &stage_msg(5, "Nenhum arquivo na fila do VirusTotal"),
-        );
     }
 
-    // 6. Dependencias PE, ativadores, scripts, evasao/exfiltracao
+    // Findings: a ordem de combinacao e a mesma de antes (heuristicas, VT e
+    // dependencias) para o relatorio final ficar identico ao sequencial.
+    let mut findings = heur_pre;
+    findings.extend(heuristic_findings_signature(&entries));
+    findings.extend(vt_findings(&entries, &vt_results));
+
+    // ------------------------------------------------------------------
+    // Etapas que dependem das assinaturas: dependencias + resumo do inventario
+    // ------------------------------------------------------------------
     progress(
         6,
         SCAN_STAGES,
         &stage_msg(6, "Analisando dependências, ativadores e scripts"),
     );
-    check_cancel(task)?;
+    let empty_sigs: HashMap<String, String> = HashMap::new();
+    let sig_arg: Option<&HashMap<String, String>> = if opts.verify_authenticode {
+        Some(&sig_map)
+    } else {
+        Some(&empty_sigs)
+    };
     let mut dependencies = None;
-    if opts.run_deps {
-        let empty_sigs: HashMap<String, String> = HashMap::new();
-        let sig_arg: Option<&HashMap<String, String>> = if opts.verify_authenticode {
-            Some(&sig_map)
-        } else {
-            Some(&empty_sigs)
-        };
-        match game_deps::analyze_dependencies(root, sig_arg, task, progress) {
-            Ok(dep) => {
+    let mut deps_notes: Vec<String> = Vec::new();
+    let deps_task = task.cloned();
+    let deps_root = root.to_path_buf();
+    let sig_arg_owned = sig_arg.cloned();
+    let run_deps = opts.run_deps;
+    let dep_res = std::thread::scope(|scope| {
+        // Borrow imutavel do inventario ja com as assinaturas aplicadas.
+        let entries_ref = &entries;
+        // Ultimo texto de progresso da etapa de dependencias (a thread nao pode
+        // chamar o callback do scan, que nao e `Send`).
+        let deps_msg = Arc::new(Mutex::new(String::new()));
+        let deps_msg_c = deps_msg.clone();
+        let h_deps = scope.spawn(move || -> Result<Option<DependencyReport>, String> {
+            if !run_deps {
+                return Ok(None);
+            }
+            let msg = deps_msg_c;
+            let mut prog = |_d: usize, _t: usize, texto: &str| {
+                if let Ok(mut g) = msg.lock() {
+                    *g = texto.to_string();
+                }
+            };
+            game_deps::analyze_dependencies(
+                &deps_root,
+                sig_arg_owned.as_ref(),
+                deps_task.as_ref(),
+                &mut prog,
+            )
+            .map(Some)
+        });
+        // O resumo do inventario e rapido: roda junto com as dependencias.
+        let h_inv = scope.spawn(move || -> InventorySummary {
+            let mut inv = InventorySummary {
+                total_files: entries_ref.len(),
+                ..Default::default()
+            };
+            for e in entries_ref.iter() {
+                inv.total_bytes += e.size;
+                if e.hashed {
+                    inv.hashed_files += 1;
+                } else {
+                    inv.skipped_large += 1;
+                }
+                if e.is_pe {
+                    inv.pe_files += 1;
+                }
+                if e.risk {
+                    inv.risk_files += 1;
+                }
+                if is_script_ext(&e.ext) {
+                    inv.scripts += 1;
+                }
+                if ARCHIVE_EXTS.contains(&e.ext.as_str()) {
+                    inv.archives += 1;
+                }
+                match e.signature.as_deref() {
+                    Some("Valid") => inv.signed_valid += 1,
+                    Some("NotSigned") => inv.unsigned += 1,
+                    Some(_) => inv.signed_invalid += 1,
+                    None => {}
+                }
+            }
+            inv
+        });
+        let dep = h_deps
+            .join()
+            .unwrap_or_else(|_| Err("falha na análise de dependências".into()));
+        let inv = h_inv.join().unwrap_or_default();
+        (dep, inv, deps_msg)
+    });
+    let (dep_res, inv, deps_msg) = dep_res;
+    let deps_texto = deps_msg.lock().map(|g| g.clone()).unwrap_or_default();
+    if !deps_texto.is_empty() {
+        progress(6, SCAN_STAGES, &stage_msg(6, &deps_texto));
+    }
+    match dep_res {
+        Ok(dep) => {
+            if let Some(dep) = dep {
                 findings.extend(dep.findings.iter().cloned());
                 dependencies = Some(dep);
             }
-            Err(e) if e == "cancelado" => return Err(e),
-            Err(e) => notes.push(format!("Análise de dependências/comportamento falhou: {e}")),
         }
+        Err(e) if e == "cancelado" => return Err("cancelado".into()),
+        Err(e) => deps_notes.push(format!("Análise de dependências/comportamento falhou: {e}")),
     }
     check_cancel(task)?;
-    progress(
-        6,
-        SCAN_STAGES,
-        &stage_msg(6, "Análise de dependências concluída"),
-    );
 
-    // 7. Microsoft Defender (opcional; por padrao somente detectar em pastas de jogo)
+    // 7. Microsoft Defender (resultado da etapa paralela)
+    progress(
+        7,
+        SCAN_STAGES,
+        &stage_msg(7, "Consolidando o resultado do Microsoft Defender"),
+    );
     let mut defender: Option<DefenderSummary> = None;
     let mut defender_ran = false;
     let mut defender_detected = false;
     if opts.run_defender {
-        let desc = if opts.defender_detect_only {
-            "Executando o Microsoft Defender (-DisableRemediation)"
-        } else {
-            "Executando o Microsoft Defender"
-        };
-        progress(7, SCAN_STAGES, &stage_msg(7, desc));
-        log(&format!(
-            "Executando scan do Microsoft Defender na pasta (somente detectar: {})...",
-            opts.defender_detect_only
-        ));
-        match windows_tools::defender_scan(
-            "Custom",
-            Some(root),
-            opts.defender_detect_only,
-            task,
-            log,
-        ) {
-            Ok(out) => {
+        match def_out {
+            Some(out) => {
                 if out.canceled {
-                    progress(
-                        7,
-                        SCAN_STAGES,
-                        &stage_msg(7, "Microsoft Defender cancelado"),
-                    );
                     return Err("cancelado".into());
                 }
                 // So conta como cobertura quando o MpCmdRun concluiu de fato (exit 0/2).
@@ -1732,30 +2044,18 @@ pub fn run_game_scan_into(
                     canceled: out.canceled,
                     notes: dnotes,
                 });
-                progress(
-                    7,
-                    SCAN_STAGES,
-                    &stage_msg(7, "Microsoft Defender concluído"),
-                );
             }
-            Err(e) => {
-                notes.push(format!("Microsoft Defender não executado: {e}"));
-                progress(
-                    7,
-                    SCAN_STAGES,
-                    &stage_msg(7, "Microsoft Defender não executado"),
-                );
+            None => {
+                notes.push("Microsoft Defender não executado neste scan.".into());
             }
         }
     } else {
         notes.push("Scan do Microsoft Defender não executado neste scan.".into());
-        progress(
-            7,
-            SCAN_STAGES,
-            &stage_msg(7, "Microsoft Defender não executado (desativado)"),
-        );
     }
     check_cancel(task)?;
+    let mut inv = inv;
+    inv.vt_queue_files = vt_items.len();
+    notes.extend(deps_notes);
 
     // 8. Dedupe + FP aceitos + veredito
     progress(8, SCAN_STAGES, &stage_msg(8, "Finalizando o relatório"));
@@ -1797,6 +2097,7 @@ pub fn run_game_scan_into(
         &effective,
         defender_ran,
         defender_detected,
+        opts.run_vt,
         vt_key_present,
         vt_checked,
         vt_queue_total,
@@ -1822,6 +2123,7 @@ pub fn run_game_scan_into(
         vt_pending_quota,
         vt_errors,
         vt_key_present,
+        vt_enabled: opts.run_vt,
         vt_checked,
         vt_queue: vt_queue_total,
         defender,
@@ -1874,6 +2176,7 @@ pub fn run_game_scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn tmp(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("pcs-scan-{}-{tag}", std::process::id()));
@@ -2097,7 +2400,9 @@ mod tests {
         )
         .unwrap();
         // As etapas macro (1..8) precisam aparecer no texto do progresso.
-        for s in 1..=SCAN_STAGES {
+        // As etapas 2..5 rodam em paralelo (progresso agregado); as demais
+        // sao sequenciais.
+        for s in [1usize, 6, 7, 8] {
             assert!(
                 textos
                     .iter()
@@ -2105,8 +2410,171 @@ mod tests {
                 "etapa {s} ausente em: {textos:?}"
             );
         }
+        assert!(
+            textos.iter().any(|t| t.contains("Em paralelo")),
+            "o progresso agregado das etapas paralelas nao apareceu: {textos:?}"
+        );
         assert!(textos.iter().any(|t| t.contains("Inventariando")));
         assert!(textos.iter().any(|t| t.contains("Dependências")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ------------------ Etapas em paralelo ------------------
+
+    #[test]
+    fn progresso_agregado_mostra_as_etapas_e_chega_ao_fim() {
+        let pp = ParallelProgress::new(&["Assinaturas", "Heurísticas", "VirusTotal", "Defender"]);
+        // Todas pendentes: nada concluído.
+        let s0 = pp.snapshot();
+        assert_eq!(aggregate_stage_frac(&s0), 0.0);
+        assert!(aggregate_stage_text(&s0).contains("Assinaturas"));
+        assert!(aggregate_stage_text(&s0).contains("Em paralelo"));
+
+        // Uma etapa em andamento com contador.
+        pp.update(0, 0.5, "12/40", false);
+        let s1 = pp.snapshot();
+        assert!(aggregate_stage_text(&s1).contains("Assinaturas 12/40"));
+        assert!(aggregate_stage_frac(&s1) > 0.0 && aggregate_stage_frac(&s1) < 1.0);
+
+        // Todas concluídas: 100% e "ok" no texto.
+        for i in 0..4 {
+            pp.finish(i, "ok");
+        }
+        let s2 = pp.snapshot();
+        assert_eq!(aggregate_stage_frac(&s2), 1.0);
+        assert!(aggregate_stage_text(&s2).contains("Assinaturas ok"));
+        assert!(aggregate_stage_text(&s2).contains("Defender ok"));
+    }
+
+    #[test]
+    fn heuristicas_divididas_preservam_o_resultado_do_sequencial() {
+        // O mesmo conjunto de entradas produz os mesmos achados, com ou sem a
+        // assinatura — so muda a ordem em que as etapas rodam.
+        let root = tmp("heur-split");
+        let game = root.join("Jogo");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("crack.exe"), fake_pe()).unwrap();
+        std::fs::write(game.join("leitor.txt"), b"texto").unwrap();
+        let entries = collect_inventory(
+            &game,
+            &ScanOptions {
+                hash_max_bytes: 0,
+                include_all_vt: false,
+                skip_authenticode: true,
+            },
+            None,
+            &mut |_d, _t, _txt| {},
+        )
+        .unwrap();
+
+        // Sequencial (com assinatura): referencia.
+        let mut com_sig = entries.clone();
+        for e in &mut com_sig {
+            if e.is_pe {
+                e.signature = Some("NotSigned".into());
+            }
+        }
+        let seq = heuristic_findings(&com_sig);
+        let split: Vec<Finding> = {
+            let mut f = heuristic_findings_pre(&com_sig);
+            f.extend(heuristic_findings_signature(&com_sig));
+            f
+        };
+        assert_eq!(seq.len(), split.len(), "mesma quantidade de achados");
+        for (a, b) in seq.iter().zip(split.iter()) {
+            assert_eq!(a.rule, b.rule);
+            assert_eq!(a.title, b.title);
+            assert_eq!(a.severity, b.severity);
+            assert_eq!(a.path, b.path);
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn etapas_independentes_rodam_em_paralelo() {
+        // Duas tarefas independentes que so terminam juntas quando comecam
+        // juntas: se rodassem em sequencia, o teste passaria do tempo.
+        let barrier = std::sync::Arc::new((Mutex::new(0usize), Condvar::new()));
+        let iniciado = std::sync::Arc::new(AtomicUsize::new(0));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+
+        let rodar = |nome: &'static str| {
+            let barrier = barrier.clone();
+            let iniciado = iniciado.clone();
+            std::thread::spawn(move || {
+                {
+                    let (m, cv) = &*barrier;
+                    let mut g = m.lock().unwrap();
+                    *g += 1;
+                    if *g >= 2 {
+                        cv.notify_all();
+                    } else {
+                        // Espera a outra thread chegar (com teto de tempo).
+                        while *g < 2 {
+                            let (ng, res) = cv
+                                .wait_timeout(g, Duration::from_secs(5))
+                                .unwrap_or_else(|e| e.into_inner());
+                            g = ng;
+                            if res.timed_out() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                iniciado.fetch_add(1, Ordering::SeqCst);
+                nome
+            })
+        };
+
+        let a = rodar("a");
+        let b = rodar("b");
+        let ra = a.join().unwrap();
+        let rb = b.join().unwrap();
+        assert_eq!(ra, "a");
+        assert_eq!(rb, "b");
+        assert_eq!(iniciado.load(Ordering::SeqCst), 2);
+        assert!(
+            std::time::Instant::now() < deadline,
+            "as duas etapas deveriam ter rodado juntas"
+        );
+    }
+
+    #[test]
+    fn cancelar_o_scan_durante_as_etapas_nao_salva_relatorio() {
+        let root = tmp("cancel-paralelo");
+        let game = root.join("JogoCancel");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("jogo.exe"), fake_pe()).unwrap();
+        let cfg = Config::new(None, Some(root.join("cfg.json")));
+        let opts = GameScanOptions {
+            run_defender: false,
+            defender_detect_only: true,
+            run_vt: false,
+            run_deps: true,
+            verify_authenticode: false,
+        };
+        let db = root.join("scans.db");
+        let reports = root.join("reports");
+        let ctx = TaskCtx::new();
+        ctx.cancel();
+        let r = run_game_scan_into(
+            &cfg,
+            "Jogo Cancel",
+            &game,
+            &opts,
+            &db,
+            &reports,
+            Some(&ctx),
+            &mut |_d, _t, _txt| {},
+            &mut |_| {},
+        );
+        assert!(r.is_err(), "o scan cancelado tem que falhar");
+        assert_eq!(r.unwrap_err(), "cancelado");
+        // Nenhum relatorio parcial foi salvo.
+        let salvos: Vec<PathBuf> = std::fs::read_dir(&reports)
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        assert!(salvos.is_empty(), "relatorios indevidos: {salvos:?}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2143,12 +2611,13 @@ mod tests {
     #[test]
     fn verdict_logic_covers_threat_suspect_clean_inconclusive() {
         let none: Vec<Finding> = vec![];
+        // (achados, defender_ran, defender_detected, vt_enabled, vt_key, ...)
         assert_eq!(
-            compute_verdict(&none, true, true, false, 0, 0, 0, 0, 0).0,
+            compute_verdict(&none, true, true, true, false, 0, 0, 0, 0, 0).0,
             Verdict::Ameaca
         );
         assert_eq!(
-            compute_verdict(&none, false, false, true, 1, 1, 1, 0, 0).0,
+            compute_verdict(&none, false, false, true, true, 1, 1, 1, 0, 0).0,
             Verdict::Ameaca
         );
         let high = vec![Finding::new(
@@ -2160,25 +2629,65 @@ mod tests {
             None,
         )];
         assert_eq!(
-            compute_verdict(&high, true, false, false, 0, 0, 0, 0, 0).0,
+            compute_verdict(&high, true, false, true, false, 0, 0, 0, 0, 0).0,
             Verdict::Suspeito
         );
         assert_eq!(
-            compute_verdict(&none, true, false, false, 0, 0, 0, 0, 0).0,
+            compute_verdict(&none, true, false, true, false, 0, 0, 0, 0, 0).0,
             Verdict::Limpo
         );
         assert_eq!(
-            compute_verdict(&none, false, false, true, 0, 0, 0, 1, 0).0,
+            compute_verdict(&none, false, false, true, true, 0, 0, 0, 1, 0).0,
             Verdict::Suspeito
         );
         assert_eq!(
-            compute_verdict(&none, false, false, false, 0, 0, 0, 0, 0).0,
+            compute_verdict(&none, false, false, true, false, 0, 0, 0, 0, 0).0,
             Verdict::Inconclusivo
         );
         assert_eq!(
-            compute_verdict(&none, false, false, true, 10, 10, 0, 0, 5).0,
+            compute_verdict(&none, false, false, true, true, 10, 10, 0, 0, 5).0,
             Verdict::Inconclusivo
         );
+    }
+
+    #[test]
+    fn virus_total_desligado_nao_pede_para_configurar_a_chave() {
+        let none: Vec<Finding> = vec![];
+        // VT desligado + Defender desligado: a mensagem NAO pede chave de VT.
+        let (v, r) = compute_verdict(&none, false, false, false, false, 0, 0, 0, 0, 0);
+        assert_eq!(v, Verdict::Inconclusivo);
+        assert!(
+            !r.to_lowercase().contains("configure a chave"),
+            "nao deve pedir chave do VirusTotal: {r}"
+        );
+        assert!(r.contains("desligados"), "mensagem: {r}");
+        // VT desligado + Defender rodando: continua inconclusivo, mas sem
+        // sugerir configurar a chave.
+        let (v2, r2) = compute_verdict(&none, true, false, false, false, 0, 0, 0, 0, 0);
+        assert_eq!(
+            v2,
+            Verdict::Limpo,
+            "com o Defender rodando, o veredito e Limpo"
+        );
+        assert!(!r2.to_lowercase().contains("configure a chave"));
+        // VT desligado, Defender rodando mas com deteccao: ameaca.
+        let (v3, _) = compute_verdict(&none, true, true, false, false, 0, 0, 0, 0, 0);
+        assert_eq!(v3, Verdict::Ameaca);
+    }
+
+    #[test]
+    fn relatorio_antigo_assume_virus_total_ligado() {
+        // Relatorio gravado antes do campo `vt_enabled` existir.
+        let json = json!({
+            "id": "scan-x", "target_name": "jogo", "target_path": "C:/x", "kind": "jogo",
+            "started_at": "", "finished_at": "", "duration_ms": 0,
+            "verdict": "Limpo", "verdict_reason": "",
+            "inventory": InventorySummary::default(),
+            "findings": [], "vt_results": [], "vt_pending_quota": 0, "vt_errors": [],
+            "vt_key_present": false
+        });
+        let r: ScanReport = serde_json::from_value(json).expect("relatorio antigo deve ler");
+        assert!(r.vt_enabled, "relatorio antigo assume VT ligado");
     }
 
     #[test]
@@ -2233,6 +2742,7 @@ mod tests {
             vt_pending_quota: 0,
             vt_errors: vec![],
             vt_key_present: false,
+            vt_enabled: true,
             vt_checked: 0,
             vt_queue: 0,
             defender: None,

@@ -94,6 +94,17 @@ pub struct WindowsView {
     custom_detect_only: bool,
     custom_path: String,
 
+    // diagnostico (SMART + eventos criticos)
+    disk_health: Vec<crate::core::windows_tools::DiskHealth>,
+    critical_events: Vec<crate::core::windows_tools::SystemEvent>,
+    diag_loading: bool,
+    diag_rx: Option<
+        std::sync::mpsc::Receiver<(
+            Vec<crate::core::windows_tools::DiskHealth>,
+            Vec<crate::core::windows_tools::SystemEvent>,
+        )>,
+    >,
+
     // reparo / sistema
     drive: String,
     last_proc: Option<(&'static str, ProcResult)>,
@@ -114,6 +125,10 @@ impl WindowsView {
             confirm: None,
             pending: None,
             pending_refresh: None,
+            disk_health: Vec::new(),
+            critical_events: Vec::new(),
+            diag_loading: false,
+            diag_rx: None,
             loaded: false,
             admin: proc::is_admin(),
             cfg_loaded: false,
@@ -142,10 +157,58 @@ impl WindowsView {
         self.task.is_some()
     }
 
+    /// Tarefas desta view para o pop-up global (resumo barato, sem I/O).
+    pub fn task_summaries(&self) -> Vec<widgets::TaskSummary> {
+        let Some(slot) = &self.task else {
+            return Vec::new();
+        };
+        vec![widgets::TaskSummary {
+            id: "windows-main".into(),
+            view: "Windows",
+            label: slot.label.clone(),
+            elapsed_secs: slot.elapsed_secs(),
+            progress: slot.progress(),
+            cancellable: true,
+        }]
+    }
+
+    /// Cancela a tarefa com o id informado (pop-up global).
+    pub fn cancel_task(&mut self, id: &str) -> bool {
+        if id == "windows-main" {
+            if let Some(slot) = &self.task {
+                slot.cancel();
+            }
+            return true;
+        }
+        false
+    }
+
     /// Auto-load na abertura do app: reinício pendente (rápido) + Defender/ameaças em background.
+    /// Carrega SMART + eventos criticos em background (nunca no frame).
+    fn start_diag(&mut self) {
+        if self.diag_loading {
+            return;
+        }
+        self.diag_loading = true;
+        let (tx, rx) = std::sync::mpsc::channel::<(
+            Vec<crate::core::windows_tools::DiskHealth>,
+            Vec<crate::core::windows_tools::SystemEvent>,
+        )>();
+        self.diag_rx = Some(rx);
+        let _ = std::thread::Builder::new()
+            .name("task-win-diag".into())
+            .spawn(move || {
+                let discos = crate::core::windows_tools::disk_health().unwrap_or_default();
+                let eventos =
+                    crate::core::windows_tools::recent_critical_events(14, 60).unwrap_or_default();
+                let _ = tx.send((discos, eventos));
+            });
+    }
+
     pub fn preload(&mut self, _cfg: &Config) {
         self.pending_reboot = windows_tools::pending_reboot_reasons();
         self.loaded = true;
+        self.start_diag();
         self.spawn_defender_refresh();
     }
 
@@ -189,6 +252,16 @@ impl WindowsView {
         cfg: &mut Config,
         toasts: &mut Toasts,
     ) {
+        let mut reload_diag = false;
+        // Resultado do diagnostico em background (SMART + eventos).
+        if let Some(rx) = &self.diag_rx {
+            if let Ok((discos, eventos)) = rx.try_recv() {
+                self.disk_health = discos;
+                self.critical_events = eventos;
+                self.diag_loading = false;
+                self.diag_rx = None;
+            }
+        }
         // Preferencias persistidas (lidas uma vez).
         if !self.cfg_loaded {
             self.cfg_loaded = true;
@@ -232,6 +305,7 @@ impl WindowsView {
             if let Some(slot) = self.task.take() {
                 self.logs.extend(slot.drain_logs());
             }
+            crate::core::sound::play_completion(res.is_err());
             self.handle_result(res, toasts);
         }
 
@@ -425,8 +499,22 @@ impl WindowsView {
                             widgets::kv(ui, "Versão do motor:", if engine.is_empty() { "-" } else { engine.as_str() });
                             widgets::kv(ui, "Modo de execução:", &mode);
                             if age >= 0 {
-                                let txt = format!("{age} dia(s)");
+                                let txt = if age == 1 {
+                                    "1 dia".to_string()
+                                } else {
+                                    format!("{age} dias")
+                                };
                                 widgets::kv(ui, "Dias desde a atualização:", &txt);
+                                // Mesmo limiar da Central de Atualizacoes (3 dias).
+                                if age > 3 {
+                                    widgets::badge(
+                                        ui,
+                                        &format!("assinaturas desatualizadas há {txt}"),
+                                        WARN,
+                                    );
+                                } else {
+                                    widgets::badge(ui, "assinaturas em dia", OK);
+                                }
                             }
                         }
                     }
@@ -454,6 +542,132 @@ impl WindowsView {
                 });
             });
             ui.add_space(10.0);
+
+            // --------------------------- discos (SMART) -------------------------
+            {
+                let discos = self.disk_health.clone();
+                let carregando = self.diag_loading;
+                widgets::card(ui, "Discos físicos (SMART)", |ui| {
+                    if carregando && discos.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            widgets::hint(ui, "Consultando a saúde dos discos…");
+                        });
+                    }
+                    if discos.is_empty() {
+                        widgets::hint(
+                            ui,
+                            "Nenhuma informação SMART disponível (discos virtuais, RAID ou o                              PowerShell não expôs os contadores).",
+                        );
+                    } else {
+                        for d in discos.iter() {
+                            ui.horizontal(|ui| {
+                                let color = match d.status_label() {
+                                    "OK" => OK,
+                                    "Atenção" => WARN,
+                                    "Erro" => ERR,
+                                    _ => MUTED,
+                                };
+                                widgets::badge(ui, d.status_label(), color);
+                                ui.label(RichText::new(&d.nome).strong().size(13.0));
+                                if !d.tipo.is_empty() {
+                                    widgets::badge(ui, &d.tipo, MUTED);
+                                }
+                                if !d.barramento.is_empty() {
+                                    widgets::badge(ui, &d.barramento, MUTED);
+                                }
+                            });
+                            let mut info: Vec<String> = Vec::new();
+                            if d.tamanho_bytes > 0 {
+                                info.push(format!(
+                                    "Tamanho: {}",
+                                    crate::core::scanners::fmt_bytes(d.tamanho_bytes)
+                                ));
+                            }
+                            if let Some(t) = d.temperatura {
+                                info.push(format!("Temperatura: {t} °C"));
+                            }
+                            if let Some(w) = d.desgaste {
+                                info.push(format!("Desgaste: {w}%"));
+                            }
+                            if !d.operacao.is_empty() {
+                                info.push(format!("Operação: {}", d.operacao));
+                            }
+                            if !info.is_empty() {
+                                widgets::hint(ui, &info.join(" · "));
+                            }
+                        }
+                    }
+                    ui.add_space(4.0);
+                    if ui
+                        .add_enabled(!carregando, egui::Button::new("Atualizar discos e eventos"))
+                        .on_hover_text(
+                            "Relê a saúde dos discos (Get-PhysicalDisk) e os eventos críticos                              recentes do log de sistema. Somente leitura, em segundo plano.",
+                        )
+                        .clicked()
+                    {
+                        reload_diag = true;
+                    }
+                });
+                ui.add_space(10.0);
+            }
+
+            // ------------------------ eventos criticos --------------------------
+            {
+                let eventos = self.critical_events.clone();
+                let carregando = self.diag_loading;
+                widgets::card(ui, "Eventos críticos recentes (14 dias)", |ui| {
+                    if carregando && eventos.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            widgets::hint(ui, "Lendo o log de eventos do Windows…");
+                        });
+                    }
+                    if eventos.is_empty() {
+                        widgets::hint(
+                            ui,
+                            "Nenhum evento crítico ou de erro no log de sistema nos últimos 14 dias.",
+                        );
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .max_height(220.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                egui::Grid::new("win-eventos-grid")
+                                    .num_columns(4)
+                                    .spacing([10.0, 3.0])
+                                    .striped(true)
+                                    .show(ui, |ui| {
+                                        ui.strong("Quando");
+                                        ui.strong("ID");
+                                        ui.strong("Origem");
+                                        ui.strong("Mensagem");
+                                        ui.end_row();
+                                        for e in eventos.iter() {
+                                            ui.label(RichText::new(&e.quando).size(11.5));
+                                            ui.label(RichText::new(e.id.to_string()).size(11.5));
+                                            ui.label(RichText::new(&e.origem).size(11.5));
+                                            let msg = truncate(&e.mensagem, 80);
+                                            let color = if e.nivel_label() == "Crítico" {
+                                                ERR
+                                            } else {
+                                                WARN
+                                            };
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(msg).size(11.5).color(color),
+                                                )
+                                                .wrap(),
+                                            )
+                                            .on_hover_text(&e.mensagem);
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                    }
+                });
+                ui.add_space(10.0);
+            }
 
             // ------------------------- Defender: scans -------------------------
             widgets::card(ui, "Scans do Defender", |ui| {

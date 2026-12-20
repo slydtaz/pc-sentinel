@@ -100,9 +100,235 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
 }
 
+// ------------------------------ Caixas de lista ------------------------------
+
+/// Caixa de lista: fundo distinto, borda, cabecalho (titulo + contagem),
+/// divisor e separadores entre as linhas.
+///
+/// Deixa obvio onde a lista comeca e termina (o "quadro" da lista).
+pub fn list_box<R>(
+    ui: &mut Ui,
+    title: &str,
+    count: Option<usize>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    list_box_inner(ui, title, count, None, add)
+}
+
+/// Igual a [`list_box`], mas com rolagem (para listas longas).
+pub fn list_box_scrolled<R>(
+    ui: &mut Ui,
+    title: &str,
+    count: Option<usize>,
+    max_height: f32,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    list_box_inner(ui, title, count, Some(max_height), add)
+}
+
+fn list_box_inner<R>(
+    ui: &mut Ui,
+    title: &str,
+    count: Option<usize>,
+    max_height: Option<f32>,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(22, 28, 36))
+        .stroke(Stroke::new(1.0_f32, BORDER))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            if !title.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).strong().size(12.5).color(TEXT_SEC));
+                    if let Some(n) = count {
+                        badge(ui, &n.to_string(), MUTED);
+                    }
+                });
+                let (line, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 1.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter()
+                    .rect_filled(line, egui::CornerRadius::ZERO, BORDER);
+                ui.add_space(4.0);
+            }
+            match max_height {
+                Some(h) => {
+                    egui::ScrollArea::vertical()
+                        .max_height(h)
+                        .auto_shrink([false, false])
+                        .show(ui, add)
+                        .inner
+                }
+                None => add(ui),
+            }
+        })
+        .inner
+}
+
+/// Separador fino entre duas linhas de uma [`list_box`].
+pub fn list_separator(ui: &mut Ui) {
+    let (line, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter()
+        .rect_filled(line, egui::CornerRadius::ZERO, BORDER);
+    ui.add_space(4.0);
+}
+
+// ------------------------- Linha recolhida clicavel -------------------------
+
+/// Desenha o triangulo de expansao (aberto/fechado).
+fn draw_expand_arrow(ui: &mut Ui, rect: egui::Rect, open: bool, color: Color32) {
+    let c = rect.center();
+    let s = (rect.width().min(rect.height()) * 0.28).max(2.0);
+    let pts = if open {
+        vec![
+            egui::pos2(c.x, c.y + s),
+            egui::pos2(c.x - s, c.y - s * 0.8),
+            egui::pos2(c.x + s, c.y - s * 0.8),
+        ]
+    } else {
+        vec![
+            egui::pos2(c.x - s, c.y),
+            egui::pos2(c.x, c.y - s),
+            egui::pos2(c.x, c.y + s),
+        ]
+    };
+    ui.painter()
+        .add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+}
+
+/// Linha recolhida cujo **cabeçalho inteiro** e clicavel (abre/fecha).
+///
+/// Diferente do `CollapsingHeader` do egui (so a setinha responde ao clique),
+/// aqui qualquer ponto da linha (titulo, selos) abre/fecha. O conteudo
+/// expandido continua igual.
+pub fn collapsible_row(
+    ui: &mut Ui,
+    id: impl Into<egui::Id>,
+    default_open: bool,
+    add_header: impl FnOnce(&mut Ui),
+    add_body: impl FnOnce(&mut Ui),
+) {
+    let id = id.into();
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+        ui.ctx(),
+        id,
+        default_open,
+    );
+
+    let header = ui.horizontal(|ui| {
+        let (rect, _resp) = ui.allocate_exact_size(
+            egui::vec2(ui.spacing().icon_width, ui.spacing().icon_width),
+            egui::Sense::hover(),
+        );
+        draw_expand_arrow(ui, rect, state.is_open(), TEXT_SEC);
+        add_header(ui);
+    });
+
+    // A linha inteira responde ao clique (a setinha tambem, via esta mesma area).
+    let header_rect = header.response.rect;
+    let row = ui.interact(header_rect, id.with("linha"), egui::Sense::click());
+    if row.clicked() {
+        state.toggle(ui);
+    }
+    if row.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        // Barra de acento a esquerda (nao cobre o texto da linha).
+        let bar = egui::Rect::from_min_size(
+            header_rect.left_top(),
+            egui::vec2(2.5, header_rect.height()),
+        );
+        ui.painter()
+            .rect_filled(bar, egui::CornerRadius::same(2), ACCENT);
+    }
+    let _ = state.show_body_indented(&row, ui, add_body);
+}
+
+/// Estado de sincronizacao dos interruptores de uma tela.
+///
+/// Enquanto uma opcao aplica/reverte algo, **o** interruptor dela mostra o
+/// progresso (`sincronizando…`) e os **outros** ficam bloqueados com o simbolo
+/// de cadeado — o usuario entende que eles estao desabilitados de proposito.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncState {
+    /// Id da opcao que esta sincronizando (vazio = nada em andamento).
+    pub syncing: Option<String>,
+}
+
+impl SyncState {
+    /// Cria o estado para uma operacao em andamento.
+    pub fn syncing(id: impl Into<String>) -> Self {
+        Self {
+            syncing: Some(id.into()),
+        }
+    }
+
+    /// Esta opcao especifica e a que esta sincronizando?
+    pub fn is_syncing(&self, id: &str) -> bool {
+        self.syncing.as_deref() == Some(id)
+    }
+
+    /// Esta opcao esta bloqueada por outra estar sincronizando?
+    pub fn is_locked(&self, id: &str) -> bool {
+        self.syncing.is_some() && !self.is_syncing(id)
+    }
+
+    /// Ha alguma operacao em andamento?
+    pub fn is_busy(&self) -> bool {
+        self.syncing.is_some()
+    }
+}
+
+/// Interruptor com estado de sincronizacao.
+///
+/// - `syncing`: esta opcao esta aplicando algo agora (spinner + "sincronizando…",
+///   clique desabilitado).
+/// - `locked`: outra opcao esta aplicando (cadeado + tooltip de bloqueio).
+pub fn switch_with_sync(
+    ui: &mut egui::Ui,
+    on: &mut bool,
+    syncing: bool,
+    locked: bool,
+) -> egui::Response {
+    let enabled = !syncing && !locked;
+    let mut row_resp: Option<egui::Response> = None;
+    ui.horizontal(|ui| {
+        if syncing {
+            ui.spinner();
+        } else if locked {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+            paint_icon(ui.painter(), r, Icon::Lock, MUTED);
+            ui.label(RichText::new("bloqueado").size(10.5).color(MUTED));
+        }
+        let resp = switch_enabled(ui, on, enabled);
+        row_resp = Some(resp);
+    });
+    let resp = row_resp.unwrap_or_else(|| {
+        ui.allocate_exact_size(egui::vec2(40.0, 22.0), egui::Sense::hover())
+            .1
+    });
+    if syncing {
+        resp.clone().on_hover_text(
+            "Sincronizando… aguarde a operação terminar (o interruptor volta sozinho).",
+        );
+    } else if locked {
+        resp.clone()
+            .on_hover_text("Bloqueado enquanto outra opção está sendo sincronizada.");
+    }
+    resp
+}
+
 /// Interruptor (switch) animado no estilo de apps de seguranca modernos.
 /// Clique alterna o valor. Texto ao redor NAO e clicavel; apenas o switch e o controle.
 pub fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    switch_enabled(ui, on, true)
+}
+
+/// Interruptor que aceita estar desabilitado (usado pelo modo de sincronizacao).
+pub fn switch_enabled(ui: &mut egui::Ui, on: &mut bool, enabled: bool) -> egui::Response {
     let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(40.0, 22.0), egui::Sense::click());
     resp.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -140,12 +366,15 @@ pub fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
             p.circle_filled(egui::pos2(knob_x, rect.center().y), 2.2, ACCENT_BTN);
         }
     }
-    if resp.clicked() {
+    if enabled && resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
-    if resp.hovered() {
+    if resp.hovered() && enabled {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if !enabled {
+        resp = resp.clone().interact(egui::Sense::hover());
     }
     resp
 }
@@ -195,6 +424,48 @@ pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
                 ui.label(RichText::new(text).color(color).size(12.0).strong());
             });
         });
+}
+
+/// Selo com tooltip (o texto bruto do log, por exemplo).
+pub fn badge_tip(ui: &mut Ui, text: &str, color: Color32, tip: &str) {
+    egui::Frame::new()
+        .fill(tint(color, 34))
+        .stroke(Stroke::new(1.0_f32, tint(color, 95)))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 14.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.0, color);
+                ui.label(RichText::new(text).color(color).size(12.0).strong())
+                    .on_hover_text(tip);
+            });
+        });
+}
+
+/// Selo (badge) com **largura fixa** — usado em tabelas que nao podem estourar
+/// a largura da janela (o texto e truncado; o valor completo vai no tooltip).
+pub fn badge_sized(ui: &mut Ui, text: &str, color: Color32, width: f32) -> egui::Response {
+    egui::Frame::new()
+        .fill(tint(color, 34))
+        .stroke(Stroke::new(1.0_f32, tint(color, 95)))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 14.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.0, color);
+                ui.add_sized(
+                    [width, 16.0],
+                    egui::Label::new(RichText::new(text).color(color).size(12.0).strong())
+                        .truncate(),
+                )
+            })
+        })
+        .inner
+        .inner
 }
 
 /// Ponto/LED circular com cor semantica (assinatura visual de estado do app).
@@ -251,6 +522,7 @@ pub enum Icon {
     Gamepad,
     Refresh,
     Gear,
+    Lock,
 }
 
 /// Icones vetoriais simples desenhados com o Painter (sem fontes/emojis/dependencias).
@@ -332,6 +604,31 @@ pub fn paint_icon(p: &egui::Painter, rect: egui::Rect, icon: Icon, color: Color3
                 color,
                 Stroke::NONE,
             ));
+        }
+        Icon::Lock => {
+            // Corrente (meia lua) + corpo.
+            let w = rect.width();
+            p.add(Shape::convex_polygon(
+                vec![pt(0.26, 0.5), pt(0.74, 0.5), pt(0.74, 0.88), pt(0.26, 0.88)],
+                tint(color, 40),
+                st,
+            ));
+            p.line_segment([pt(0.34, 0.5), pt(0.34, 0.34)], st);
+            p.line_segment([pt(0.66, 0.5), pt(0.66, 0.34)], st);
+            // Corrente: meia lua desenhada com segmentos.
+            let r = w * 0.16;
+            let cy = 0.34;
+            for i in 0..6 {
+                let a0 = std::f32::consts::PI * (i as f32 / 6.0);
+                let a1 = std::f32::consts::PI * ((i + 1) as f32 / 6.0);
+                p.line_segment(
+                    [
+                        egui::pos2(pt(0.5, cy).x + r * a0.cos(), pt(0.5, cy).y - r * a0.sin()),
+                        egui::pos2(pt(0.5, cy).x + r * a1.cos(), pt(0.5, cy).y - r * a1.sin()),
+                    ],
+                    st,
+                );
+            }
         }
         Icon::Gear => {
             let c = pt(0.5, 0.5);
@@ -428,11 +725,44 @@ pub fn nav_item(
 
 // ------------------------------- Tarefas -----------------------------------
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Debug)]
 pub struct Progress {
     pub done: usize,
     pub total: usize,
     pub text: String,
+}
+
+/// Resumo barato de uma tarefa em andamento (usado pelo pop-up global).
+///
+/// As views expõem `task_summaries()` para que o shell mostre o que esta
+/// rodando em **todas** as abas, sem travar o frame: e so um clone de
+/// label/tempo/progresso.
+#[derive(Clone, Debug, Default)]
+pub struct TaskSummary {
+    /// Identificador unico da tarefa (usado para cancelar).
+    pub id: String,
+    /// Nome da aba de origem ("Tron", "Jogos", ...).
+    pub view: &'static str,
+    /// Rotulo curto ("Verificando Fulano").
+    pub label: String,
+    /// Tempo decorrido em segundos.
+    pub elapsed_secs: f32,
+    /// Progresso (barra/etapa).
+    pub progress: Progress,
+    /// A tarefa pode ser cancelada?
+    pub cancellable: bool,
+}
+
+impl TaskSummary {
+    /// Duracao formatada ("1m 20s" / "12 s").
+    pub fn elapsed_text(&self) -> String {
+        let s = self.elapsed_secs.max(0.0) as u32;
+        if s >= 60 {
+            format!("{}m {:02}s", s / 60, s % 60)
+        } else {
+            format!("{s} s")
+        }
+    }
 }
 
 /// Tarefa em background ligada a uma view. O resultado tipado volta pelo canal.
@@ -537,6 +867,29 @@ pub fn task_panel<T: Send + 'static>(ui: &mut Ui, slot: &TaskSlot<T>) {
                 ui.label(RichText::new(&p.text).color(MUTED).size(12.0));
             }
         });
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    #[test]
+    fn estado_de_sync_bloqueia_os_demais() {
+        let vazio = SyncState::default();
+        assert!(!vazio.is_busy());
+        assert!(!vazio.is_syncing("a"));
+        assert!(!vazio.is_locked("a"));
+
+        let s = SyncState::syncing("a");
+        assert!(s.is_busy());
+        assert!(
+            s.is_syncing("a"),
+            "a opcao que sincroniza nao esta bloqueada"
+        );
+        assert!(!s.is_locked("a"));
+        assert!(s.is_locked("b"), "as demais opcoes ficam bloqueadas");
+        assert!(s.is_locked("c"));
+    }
 }
 
 // -------------------------------- Logs -------------------------------------

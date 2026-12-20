@@ -1,11 +1,14 @@
 //! View da central de atualizacoes (checkers Rust + relatorio markdown).
-use super::widgets::{self, LogView, TaskSlot, Toasts, ACCENT, ERR, MUTED, OK, WARN};
+use super::widgets::{
+    self, ConfirmAnswer, ConfirmState, LogView, TaskSlot, Toasts, ACCENT, ERR, MUTED, OK, WARN,
+};
 use crate::core::{
     config::Config,
-    hydra, paths,
+    hydra, paths, selfupdate,
     updates::{self, UpdatesReport},
 };
 use eframe::egui::{self, RichText};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 pub struct UpdatesView {
@@ -14,6 +17,23 @@ pub struct UpdatesView {
     logs: LogView,
     last_attempt: Option<Instant>,
     file_stamp: Option<(u64, u64, u64)>,
+    /// Tarefa de download/verificacao da atualizacao do proprio app.
+    update_task: Option<TaskSlot<UpdateOutcome>>,
+    /// Confirmacao do download (pendente).
+    update_confirm: Option<ConfirmState>,
+    /// Release escolhido para atualizar (tag + assets).
+    update_release: Option<selfupdate::SelfRelease>,
+    /// O app deve fechar (o helper da atualizacao ja foi disparado).
+    close_requested: bool,
+    /// Um novo relatório foi carregado (o painel de protecao deve se atualizar).
+    report_fresh: bool,
+}
+
+/// Resultado da tarefa de auto-atualizacao.
+enum UpdateOutcome {
+    /// Aplicacao concluida: o helper foi disparado e o app deve fechar.
+    /// Carrega o caminho do executador novo (informativo no log).
+    Aplicado(#[allow(dead_code)] PathBuf),
 }
 
 impl UpdatesView {
@@ -25,11 +45,117 @@ impl UpdatesView {
             logs: LogView::default(),
             last_attempt: None,
             file_stamp: Self::stamp(&path),
+            update_task: None,
+            update_confirm: None,
+            update_release: None,
+            close_requested: false,
+            report_fresh: false,
         }
     }
 
+    /// O app deve fechar (chamado pelo shell).
+    pub fn take_close_request(&mut self) -> bool {
+        std::mem::take(&mut self.close_requested)
+    }
+
+    /// Verdadeiro uma vez depois que um novo relatório de atualizacoes carregou.
+    ///
+    /// O shell usa isso para invalidar o painel de protecao (que senao ficaria
+    /// "não verificado" ate o cooldown de 60 s).
+    pub fn take_report_fresh(&mut self) -> bool {
+        std::mem::take(&mut self.report_fresh)
+    }
+
+    /// Busca o release mais recente do proprio app (canal do config).
+    fn fetch_self_release(&self) -> Result<selfupdate::SelfRelease, String> {
+        let cfg = Config::load(None);
+        let beta = cfg.get_bool("update_beta_channel");
+        let url = "https://api.github.com/repos/slydtaz/pc-sentinel/releases?per_page=30";
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(6))
+            .timeout(Duration::from_secs(15))
+            .build();
+        let mut req = agent.get(url).set("User-Agent", "pc-sentinel/1.1");
+        req = req.set("Accept", "application/vnd.github+json");
+        let resp = req.call().map_err(|e| format!("falha de rede: {e}"))?;
+        let body: serde_json::Value = resp
+            .into_json()
+            .map_err(|e| format!("resposta inválida: {e}"))?;
+        let releases = selfupdate::parse_releases(&body);
+        let rel = selfupdate::pick_release(&releases, beta)
+            .ok_or("nenhum release disponível")?
+            .clone();
+        Ok(rel)
+    }
+
+    /// Baixa, verifica e prepara a aplicacao da atualizacao (em thread).
+    fn start_update(&mut self, rel: selfupdate::SelfRelease) {
+        if self.update_task.is_some() {
+            return;
+        }
+        self.update_task = Some(TaskSlot::spawn(
+            format!("Atualizando para {}", rel.tag),
+            move |ctx, _p| {
+                let exe = selfupdate::find_exe_asset(&rel)
+                    .ok_or("o release não traz o arquivo pc-sentinel.exe")?
+                    .clone();
+                let sum = selfupdate::find_checksum_asset(&rel)
+                    .ok_or("o release não traz o arquivo SHA256SUMS.txt")?
+                    .clone();
+                ctx.log(format!("Baixando {}…", exe.name));
+                let dir = selfupdate::updates_dir();
+                let out = selfupdate::download_verified(&exe, &sum, &dir)?;
+                ctx.log(format!("SHA-256 conferido: {}", out.sha256));
+                let atual =
+                    std::env::current_exe().map_err(|e| format!("executável atual: {e}"))?;
+                let script =
+                    selfupdate::stage_apply_script(&out.path, &atual, std::process::id(), &dir)?;
+                ctx.log("Aplicando a atualização (o app vai fechar)…");
+                selfupdate::launch_apply_script(&script)?;
+                Ok(UpdateOutcome::Aplicado(out.path))
+            },
+        ));
+    }
+
     pub fn busy(&self) -> bool {
-        self.task.is_some()
+        self.task.is_some() || self.update_task.is_some()
+    }
+
+    /// Tarefas desta view para o pop-up global.
+    pub fn task_summaries(&self) -> Vec<widgets::TaskSummary> {
+        let mut out: Vec<widgets::TaskSummary> = Vec::new();
+        if let Some(slot) = &self.task {
+            out.push(widgets::TaskSummary {
+                id: "updates-main".into(),
+                view: "Atualizações",
+                label: slot.label.clone(),
+                elapsed_secs: slot.elapsed_secs(),
+                progress: slot.progress(),
+                cancellable: false,
+            });
+        }
+        if let Some(slot) = &self.update_task {
+            out.push(widgets::TaskSummary {
+                id: "updates-self".into(),
+                view: "Atualizações",
+                label: slot.label.clone(),
+                elapsed_secs: slot.elapsed_secs(),
+                progress: slot.progress(),
+                cancellable: false,
+            });
+        }
+        out
+    }
+
+    /// Cancela a tarefa com o id informado (pop-up global).
+    pub fn cancel_task(&mut self, id: &str) -> bool {
+        if id == "updates-main" {
+            if let Some(slot) = &self.task {
+                slot.cancel();
+            }
+            return true;
+        }
+        false
     }
 
     fn stamp(path: &std::path::Path) -> Option<(u64, u64, u64)> {
@@ -99,6 +225,7 @@ impl UpdatesView {
         if stamp != self.file_stamp {
             if let Some(rep) = updates::load_last(&path) {
                 self.report = Some(rep);
+                self.report_fresh = true;
             }
             self.file_stamp = stamp;
         }
@@ -132,12 +259,14 @@ impl UpdatesView {
             if let Some(slot) = self.task.take() {
                 self.logs.extend(slot.drain_logs());
             }
+            crate::core::sound::play_completion(res.is_err());
             match res {
                 Ok(rep) => {
                     let n = rep.changed.len();
                     let items = rep.items.len();
                     self.report = Some(rep);
                     self.file_stamp = Self::stamp(&paths::updates_last_path());
+                    self.report_fresh = true;
                     if n > 0 {
                         toasts.ok(format!("Verificação concluída: {items} itens, {n} mudança(s) desde a última vez"));
                     } else {
@@ -151,6 +280,41 @@ impl UpdatesView {
         }
 
         if let Some(slot) = &self.task {
+            widgets::task_panel(ui, slot);
+            ui.add_space(8.0);
+        }
+
+        // Confirmacao da auto-atualizacao (modal).
+        match widgets::confirm(ctx, &mut self.update_confirm) {
+            ConfirmAnswer::Confirmed => {
+                if let Some(rel) = self.update_release.take() {
+                    self.start_update(rel);
+                }
+            }
+            ConfirmAnswer::Cancelled => {
+                self.update_release = None;
+            }
+            ConfirmAnswer::Pending => {}
+        }
+        // Tarefa de download/verificacao da atualizacao.
+        let mut update_finished: Option<Result<UpdateOutcome, String>> = None;
+        if let Some(slot) = &mut self.update_task {
+            self.logs.extend(slot.drain_logs());
+            if let Some(r) = slot.poll() {
+                update_finished = Some(r);
+            }
+        }
+        if let Some(res) = update_finished {
+            self.update_task = None;
+            match res {
+                Ok(UpdateOutcome::Aplicado(_)) => {
+                    toasts.ok("Atualização pronta — o app vai fechar e abrir de novo");
+                    self.close_requested = true;
+                }
+                Err(e) => toasts.err(format!("Falha na atualização: {e}")),
+            }
+        }
+        if let Some(slot) = &self.update_task {
             widgets::task_panel(ui, slot);
             ui.add_space(8.0);
         }
@@ -218,6 +382,68 @@ impl UpdatesView {
             }
 
             ui.add_space(10.0);
+            // Auto-atualizacao do proprio app (so quando ha versao nova).
+            {
+                let versao = self
+                    .report
+                    .as_ref()
+                    .and_then(|r| {
+                        r.items
+                            .iter()
+                            .find(|i| i.id == "pc_sentinel")
+                            .filter(|i| i.status == "atualizacao_disponivel")
+                            .map(|i| i.disponivel.clone())
+                    });
+                if let Some(versao) = versao {
+                    widgets::card(ui, "Atualização do PC Sentinel", |ui| {
+                        widgets::badge(ui, "versão nova disponível", ACCENT);
+                        widgets::hint(
+                            ui,
+                            &format!(
+                                "Instalada: {} — disponível: {}. O download vem do repositório \
+                                 oficial e é conferido por SHA-256 antes de ser aplicado.",
+                                crate::core::paths::app_version(),
+                                versao
+                            ),
+                        );
+                        ui.add_space(4.0);
+                        let resp = ui.add_enabled(
+                            self.update_task.is_none() && self.task.is_none(),
+                            widgets::primary_button(&format!("Baixar e atualizar para {versao}")),
+                        );
+                        let resp = resp.on_hover_text(
+                            "Baixa o release do GitHub, confere o SHA-256, faz backup do \
+                             executável atual e reinicia o app. As tarefas em andamento serão \
+                             interrompidas.",
+                        );
+                        if resp.clicked() {
+                            match self.fetch_self_release() {
+                                Ok(rel) => {
+                                    self.update_confirm = Some(ConfirmState::new(
+                                        format!("Atualizar para {versao}"),
+                                        format!(
+                                            "Vai BAIXAR a versão {versao} do PC Sentinel do \
+                                             repositório oficial (slydtaz/pc-sentinel), \
+                                             conferir o SHA-256, fazer backup do executável \
+                                             atual em data/updates, fechar este app e abrir \
+                                             o novo.\n\nTarefas em andamento serão \
+                                             interrompidas.\n\nConfirmar?"
+                                        ),
+                                        "Atualizar",
+                                        true,
+                                    ));
+                                    self.update_release = Some(rel);
+                                }
+                                Err(e) => toasts.err(format!(
+                                    "Não foi possível preparar a atualização: {e}"
+                                )),
+                            }
+                        }
+                    });
+                    ui.add_space(10.0);
+                }
+            }
+
             let Some(rep) = &self.report else {
                 widgets::card(ui, "Nenhuma verificação ainda", |ui| {
                     widgets::hint(ui, "Clique em \"Verificar agora\" para consultar as ferramentas e integrações. O resultado fica salvo em data/updates_last.json.");
@@ -254,47 +480,116 @@ impl UpdatesView {
                     ui,
                     &format!(
                         "Verificado em: {}",
-                        if rep.checked_at.is_empty() { "—" } else { &rep.checked_at }
+                        updates::format_stamp(&rep.checked_at)
                     ),
+                );
+                widgets::hint(
+                    ui,
+                    "Cada linha do Hydra é conferida na sua própria linhagem: o Neo (5.x) e o \
+                     Electron (4.x) são comparados com a maior versão estável da mesma série.",
                 );
             });
             ui.add_space(10.0);
 
             widgets::card(ui, "Ferramentas e integrações", |ui| {
+                // Larguras controladas: a tabela cabe na janela (sem scroll
+                // horizontal) e cada celula truncada mostra o valor completo
+                // no tooltip.
+                let avail = ui.available_width() - 5.0 * 10.0;
+                let w_link = 52.0;
+                let w_status = 104.0;
+                let w_disp = 76.0;
+                let w_inst = 124.0;
+                let w_ferramenta = (avail * 0.19).clamp(120.0, 190.0);
+                let w_detalhe = (avail
+                    - w_ferramenta
+                    - w_status
+                    - w_disp
+                    - w_inst
+                    - w_link)
+                    .max(150.0);
+
                 egui::Grid::new("updates-grid")
                     .num_columns(6)
-                    .spacing([12.0, 6.0])
+                    .spacing([10.0, 6.0])
                     .striped(true)
                     .show(ui, |ui| {
-                        ui.strong("Ferramenta");
-                        ui.strong("Instalado");
-                        ui.strong("Disponível");
-                        ui.strong("Status");
-                        ui.strong("Detalhe");
-                        ui.strong("Link");
+                        ui.add_sized(
+                            [w_ferramenta, 18.0],
+                            egui::Label::new(RichText::new("Ferramenta").strong().size(12.0)),
+                        );
+                        ui.add_sized(
+                            [w_inst, 18.0],
+                            egui::Label::new(RichText::new("Instalado").strong().size(12.0)),
+                        );
+                        ui.add_sized(
+                            [w_disp, 18.0],
+                            egui::Label::new(RichText::new("Disponível").strong().size(12.0)),
+                        );
+                        ui.add_sized(
+                            [w_status, 18.0],
+                            egui::Label::new(RichText::new("Status").strong().size(12.0)),
+                        );
+                        ui.add_sized(
+                            [w_detalhe, 18.0],
+                            egui::Label::new(RichText::new("Detalhe").strong().size(12.0)),
+                        );
+                        ui.add_sized(
+                            [w_link, 18.0],
+                            egui::Label::new(RichText::new("Link").strong().size(12.0)),
+                        );
                         ui.end_row();
                         for it in &rep.items {
-                            ui.label(RichText::new(&it.nome).strong().size(12.5));
-                            ui.label(
-                                RichText::new(if it.instalado.is_empty() { "—" } else { &it.instalado })
-                                    .size(12.0),
-                            );
-                            ui.label(
-                                RichText::new(if it.disponivel.is_empty() { "—" } else { &it.disponivel })
-                                    .size(12.0),
-                            );
-                            let (label, color) = status_badge(&it.status);
-                            widgets::badge(ui, label, color);
-                            ui.add(egui::Label::new(RichText::new(truncate(&it.detalhe, 58)).size(11.5)))
-                                .on_hover_text(&it.detalhe);
+                            let nome = if it.nome.is_empty() { "—" } else { &it.nome };
+                            ui.add_sized(
+                                [w_ferramenta, 18.0],
+                                egui::Label::new(RichText::new(nome).strong().size(12.0))
+                                    .truncate(),
+                            )
+                            .on_hover_text(nome);
+                            let inst = if it.instalado.is_empty() {
+                                "—"
+                            } else {
+                                &it.instalado
+                            };
+                            ui.add_sized(
+                                [w_inst, 18.0],
+                                egui::Label::new(RichText::new(inst).size(12.0)).truncate(),
+                            )
+                            .on_hover_text(inst);
+                            let disp = if it.disponivel.is_empty() {
+                                "—"
+                            } else {
+                                &it.disponivel
+                            };
+                            ui.add_sized(
+                                [w_disp, 18.0],
+                                egui::Label::new(RichText::new(disp).size(12.0)).truncate(),
+                            )
+                            .on_hover_text(disp);
+                            let (label, color, dica) = status_badge(&it.status);
+                            let badge = widgets::badge_sized(ui, label, color, w_status);
+                            badge.on_hover_text(dica);
+                            ui.add_sized(
+                                [w_detalhe, 18.0],
+                                egui::Label::new(RichText::new(&it.detalhe).size(11.5)).truncate(),
+                            )
+                            .on_hover_text(&it.detalhe);
                             if it.url.is_empty() {
-                                ui.label("—");
+                                ui.add_sized(
+                                    [w_link, 18.0],
+                                    egui::Label::new(RichText::new("—").size(12.0)),
+                                );
                             } else {
                                 ui.hyperlink_to("abrir", &it.url);
                             }
                             ui.end_row();
                         }
                     });
+                widgets::hint(
+                    ui,
+                    "Passe o mouse sobre uma linha truncada para ver o valor completo.",
+                );
             });
 
             if !rep.changed.is_empty() {
@@ -310,22 +605,36 @@ impl UpdatesView {
     }
 }
 
-fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    let head: String = s.chars().take(max).collect();
-    format!("{head}…")
-}
-
-fn status_badge(s: &str) -> (&'static str, egui::Color32) {
+/// Selo de status: rotulo curto (cabe na coluna) + explicacao no tooltip.
+fn status_badge(s: &str) -> (&'static str, egui::Color32, &'static str) {
     match s {
-        "ok" => ("Em dia", OK),
-        "atualizacao_disponivel" => ("Atualização disponível", ACCENT),
-        "desatualizado" => ("Desatualizado", WARN),
-        "nao_configurado" => ("Não configurado", MUTED),
-        "erro" => ("Erro", ERR),
-        "sem_conexao" => ("Sem conexão", ERR),
-        _ => ("Informativo", MUTED),
+        "ok" => ("Em dia", OK, "A versão instalada é a mais recente."),
+        "atualizacao_disponivel" => (
+            "Nova versão",
+            ACCENT,
+            "Há uma versão mais nova disponível para baixar.",
+        ),
+        "desatualizado" => (
+            "Desatualizado",
+            WARN,
+            "A versão instalada está antiga (o app não atualiza esse item sozinho).",
+        ),
+        "nao_configurado" => (
+            "Não detectado",
+            MUTED,
+            "O item não foi encontrado nesta máquina.",
+        ),
+        "erro" => ("Erro", ERR, "A verificação falhou."),
+        "sem_conexao" => (
+            "Sem conexão",
+            ERR,
+            "Não foi possível consultar a fonte (sem rede ou indisponível).",
+        ),
+        "informativo" => (
+            "Informativo",
+            MUTED,
+            "Sem ação automática:Atualize pelo próprio programa.",
+        ),
+        _ => ("Informativo", MUTED, "Sem ação automática para este item."),
     }
 }

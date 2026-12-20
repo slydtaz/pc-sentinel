@@ -801,6 +801,44 @@ impl RateLimiter {
             std::thread::sleep(Duration::from_millis(500));
         }
     }
+
+    /// Segundos ate o proximo slot livre desta chave.
+    ///
+    /// `Some(0)` = pode consumir agora. `Some(n)` = a janela de 4/min libera em
+    /// `n` segundos. `None` = **nao vale esperar** (orcamento do dia esgotado,
+    /// chave marcada como invalida, cooldown de 429 longo ou arquivo bloqueado).
+    pub fn next_slot_secs(&mut self) -> Option<u64> {
+        let rpm = self.rpm;
+        let budget = self.daily_budget;
+        let now = self.now();
+        let state = Arc::clone(&self.state);
+        let key_id = self.key_id.clone();
+        let inner = state.lock();
+        if inner.blocked {
+            return None;
+        }
+        let entry = inner.keys.get(&key_id)?;
+        if entry.used >= budget {
+            return None;
+        }
+        if entry.auth_invalid_until > now {
+            return None;
+        }
+        let cd = entry.cooldown_until.saturating_sub(now);
+        if cd > MAX_COOLDOWN_WAIT_SECS {
+            return None;
+        }
+        let mut recent: Vec<u64> = entry.recent.iter().copied().collect();
+        recent.sort_unstable();
+        if (recent.len() as u32) < rpm {
+            // Ja cabe na janela (o cooldown, se houver, e curto e cabe na espera).
+            return Some(cd);
+        }
+        // A janela libera quando o request mais antigo sai dela.
+        let oldest = recent.first().copied().unwrap_or(now);
+        let frees = oldest.saturating_add(RPM_WINDOW_SECS).saturating_sub(now);
+        Some(frees.max(cd))
+    }
 }
 
 fn open_db(db_path: &Path) -> Result<Connection, VTError> {
@@ -1017,9 +1055,31 @@ impl KeyPool {
         (0..n).map(|i| (start + i) % n).collect()
     }
 
+    /// Chave que libera o proximo slot (e em quantos segundos).
+    ///
+    /// `None` = nenhuma chave tem cota para esperar (orcamento esgotado, chave
+    /// invalida, cooldown longo): nesse caso o scan nao pode continuar.
+    pub fn earliest_slot(&self) -> Option<(usize, u64)> {
+        let mut best: Option<(usize, u64)> = None;
+        for (i, s) in self.slots.iter().enumerate() {
+            let mut lim = s.limiter.clone();
+            let Some(secs) = lim.next_slot_secs() else {
+                continue;
+            };
+            if best.map(|(_, b)| secs < b).unwrap_or(true) {
+                best = Some((i, secs));
+            }
+        }
+        best
+    }
+
     fn mark_good(&self, idx: usize) {
         let mut g = self.last_good.lock().unwrap_or_else(|e| e.into_inner());
-        *g = idx;
+        // Rodizio: a proxima chamada comeca pela chave seguinte, para que as
+        // janelas de 4/min de cada chave sejam usadas por igual (o throughput
+        // multiplica pelo numero de chaves).
+        let n = self.slots.len();
+        *g = if n == 0 { 0 } else { (idx + 1) % n };
     }
 
     /// Testa cada chave uma vez em `/users/current`.
@@ -1230,7 +1290,7 @@ impl VTClient {
 
     /// Garante cota local da chave (orcamento do dia, janela de 4/min, cooldown) e
     /// consome 1 requisicao do orcamento **dela**.
-    fn acquire(&self, slot: &KeySlot) -> Result<(), AcquireFail> {
+    fn acquire(&self, slot: &KeySlot, task: Option<&TaskCtx>) -> Result<(), AcquireFail> {
         let mut lim = slot.limiter.clone();
         let auth = lim.auth_invalid_remaining();
         if auth > 0 {
@@ -1243,7 +1303,7 @@ impl VTClient {
         if cd > 0 {
             // Cooldown do servidor: so espera se for a unica chave e o prazo for curto.
             if self.pool.len() == 1 && cd <= MAX_COOLDOWN_WAIT_SECS {
-                if !lim.wait_slot(None) {
+                if !lim.wait_slot(task) {
                     return Err(AcquireFail::Cooldown(lim.cooldown_remaining().max(1)));
                 }
             } else {
@@ -1252,7 +1312,7 @@ impl VTClient {
         } else if !lim.can_consume() {
             // Janela de 4/min cheia (o orcamento do dia ja foi conferido acima).
             if self.pool.len() == 1 {
-                if !lim.wait_slot(None) {
+                if !lim.wait_slot(task) {
                     return Err(AcquireFail::Quota);
                 }
             } else {
@@ -1265,14 +1325,93 @@ impl VTClient {
 
     /// Executa a operacao com uma chave do pool: em caso de falha recuperavel
     /// (401/403, 429, cota local, rede/5xx) tenta a **proxima** chave, uma vez cada.
+    ///
     /// Se todas falharem, devolve o erro tipado com a mensagem "todas as N chaves...".
+    ///
+    /// Quando a unica falha de todas as chaves foi a janela de 4/min cheia
+    /// (`AcquireFail::Busy`) — isto e, ainda existe cota — o metodo **espera**
+    /// de forma cancelavel pelo proximo slot livre e tenta de novo. Sem isso,
+    /// varias chaves nao multiplicariam a taxa: o scan pararia depois de
+    /// 4 x N consultas.
     fn with_key<T>(
         &self,
         op: &mut dyn FnMut(&KeySlot) -> Result<T, KeyFailure>,
+        task: Option<&TaskCtx>,
+        on_wait: &mut dyn FnMut(&str),
     ) -> Result<T, VTError> {
+        let mut waits = 0;
+        loop {
+            let (res, only_busy) = self.with_key_once(op, task);
+            match res {
+                Ok(v) => return Ok(v),
+                Err(err) => {
+                    if !only_busy || waits >= 3 {
+                        return Err(err);
+                    }
+                    waits += 1;
+                    // Espera cancelavel pelo proximo slot livre.
+                    if !self.wait_for_any_slot(task, on_wait) {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Espera (em fatias de 1 s, checando o cancelamento) ate alguma chave do
+    /// pool liberar um slot. Retorna false se foi cancelado ou se ninguem tem
+    /// cota para esperar.
+    fn wait_for_any_slot(&self, task: Option<&TaskCtx>, on_wait: &mut dyn FnMut(&str)) -> bool {
+        // Teto de espera: a janela de 4/min libera em 60 s; 5 min cobrem folga.
+        let deadline = std::time::Instant::now() + Duration::from_secs(300);
+        let total = self.pool.len();
+        loop {
+            if let Some(t) = task {
+                if t.cancelled() {
+                    return false;
+                }
+            }
+            let Some((_idx, secs)) = self.pool.earliest_slot() else {
+                // Nenhuma chave tem cota para esperar (orcamento/cooldown/auth).
+                return false;
+            };
+            if secs == 0 {
+                // Ja ha slot livre: tenta agora.
+                return true;
+            }
+            on_wait(&format!(
+                "aguardando cota das chaves ({total} chave(s) × {VT_RPM}/min)…"
+            ));
+            let mut restante = secs.max(1);
+            while restante > 0 {
+                if let Some(t) = task {
+                    if t.cancelled() {
+                        return false;
+                    }
+                }
+                std::thread::sleep(Duration::from_secs(1));
+                restante -= 1;
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+            }
+            // Volta ao inicio: recalcula quanto falta (a janela pode ter
+            // recebido outra requisicao no meio da espera).
+        }
+    }
+
+    /// Uma passada pelas chaves do pool.
+    ///
+    /// Devolve `(resultado, so_busy)`: `so_busy` = true quando a unica falha de
+    /// todas as chaves foi a janela local de 4/min cheia (existe cota para esperar).
+    fn with_key_once<T>(
+        &self,
+        op: &mut dyn FnMut(&KeySlot) -> Result<T, KeyFailure>,
+        task: Option<&TaskCtx>,
+    ) -> (Result<T, VTError>, bool) {
         let order = self.pool.candidate_order();
         if order.is_empty() {
-            return Err(VTError::Auth("sem chave configurada".into()));
+            return (Err(VTError::Auth("sem chave configurada".into())), false);
         }
         let total = order.len();
         let mut notes: Vec<String> = Vec::new();
@@ -1290,7 +1429,7 @@ impl VTClient {
                 notes.push(format!("{}: sem valor configurado", slot.label));
                 continue;
             }
-            if let Err(reason) = self.acquire(slot) {
+            if let Err(reason) = self.acquire(slot, task) {
                 match reason {
                     AcquireFail::Quota => {
                         saw_quota = true;
@@ -1320,7 +1459,7 @@ impl VTClient {
             match op(slot) {
                 Ok(v) => {
                     self.pool.mark_good(idx);
-                    return Ok(v);
+                    return (Ok(v), false);
                 }
                 Err(KeyFailure::Auth(code)) => {
                     let mut lim = slot.limiter.clone();
@@ -1356,26 +1495,45 @@ impl VTClient {
             notes.join("; ")
         };
         let prefix = format!("todas as {total} chaves falharam");
-        if saw_rl {
-            Err(VTError::RateLimited(format!("{prefix}: {resumo}")))
+        let only_busy = saw_busy
+            && !saw_quota
+            && !saw_rl
+            && !saw_auth
+            && net_err.is_none()
+            && parse_err.is_none();
+        let err = if saw_rl {
+            VTError::RateLimited(format!("{prefix}: {resumo}"))
         } else if saw_quota {
-            Err(VTError::Quota(format!("{prefix}: {resumo}")))
+            VTError::Quota(format!("{prefix}: {resumo}"))
         } else if saw_auth {
-            Err(VTError::Auth(format!("{prefix}: {resumo}")))
+            VTError::Auth(format!("{prefix}: {resumo}"))
         } else if saw_busy {
-            Err(VTError::RateLimited(format!("{prefix}: {resumo}")))
+            VTError::RateLimited(format!("{prefix}: {resumo}"))
         } else if let Some(m) = net_err {
-            Err(VTError::Network(format!("{prefix}: {m}")))
+            VTError::Network(format!("{prefix}: {m}"))
         } else if let Some(m) = parse_err {
-            Err(VTError::Parse(format!("{prefix}: {m}")))
+            VTError::Parse(format!("{prefix}: {m}"))
         } else {
-            Err(VTError::Network(format!("{prefix}: {resumo}")))
-        }
+            VTError::Network(format!("{prefix}: {resumo}"))
+        };
+        (Err(err), only_busy)
     }
 
     /// Consulta hash com cache (7 dias; nao_encontrado 24h) e orcamento.
     /// O cache vem **antes** de qualquer chave/cota.
     pub fn lookup_hash(&self, sha256: &str) -> Result<Option<VTResult>, VTError> {
+        self.lookup_hash_with(sha256, None, &mut |_| {})
+    }
+
+    /// Igual a [`VTClient::lookup_hash`], mas cancelavel: quando todas as chaves
+    /// estao com a janela de 4/min cheia, o scan **espera** o proximo slot livre
+    /// em vez de parar. `on_wait` recebe o texto de progresso da espera.
+    pub fn lookup_hash_with(
+        &self,
+        sha256: &str,
+        task: Option<&TaskCtx>,
+        on_wait: &mut dyn FnMut(&str),
+    ) -> Result<Option<VTResult>, VTError> {
         let conn = open_db(&self.db_path)?;
         if let Some(hit) = cache_get(&conn, "vt_cache", "sha256", sha256) {
             return Ok(Some(hit));
@@ -1414,7 +1572,7 @@ impl VTClient {
                 Err(e) => Err(KeyFailure::Network(e.to_string())),
             }
         };
-        let res = self.with_key(&mut op)?;
+        let res = self.with_key(&mut op, task, on_wait)?;
         if let Some(r) = &res {
             cache_put(&conn, "vt_cache", sha256, r, None);
         }
@@ -1485,7 +1643,7 @@ impl VTClient {
                 Err(e) => Err(KeyFailure::Network(e.to_string())),
             }
         };
-        let res = self.with_key(&mut op)?;
+        let res = self.with_key(&mut op, None, &mut |_| {})?;
         if let Some(r) = &res {
             let conn = open_db(&self.db_path)?;
             // Chave do cache = sha256: o proximo lookup acha o registro "enviado"
@@ -1546,7 +1704,7 @@ impl VTClient {
                 Err(e) => Err(KeyFailure::Network(e.to_string())),
             }
         };
-        let res = self.with_key(&mut op)?;
+        let res = self.with_key(&mut op, None, &mut |_| {})?;
         if let Some(r) = &res {
             cache_put(&conn, "vt_url_cache", &id, r, Some(target_url));
         }
@@ -1566,6 +1724,10 @@ pub struct VTQueueReport {
 }
 
 /// Consulta uma fila de hashes respeitando teto do scan e orcamento (para com `pending_quota`).
+///
+/// Quando todas as chaves estao com a janela de 4/min cheia mas ainda existe cota,
+/// o scan **espera** o proximo slot livre (de forma cancelavel) e continua — assim
+/// varias chaves multiplicam de verdade a taxa de consultas.
 pub fn scan_hashes(
     client: &VTClient,
     items: &[(String, Option<PathBuf>)],
@@ -1582,7 +1744,16 @@ pub fn scan_hashes(
             break;
         }
         progress(idx + 1, total, &format!("VirusTotal {}/{}", idx + 1, total));
-        match client.lookup_hash(sha) {
+        // Texto de progresso durante a espera por cota (chaves com a janela cheia).
+        let mut aguardando: Option<String> = None;
+        let mut on_wait = |msg: &str| {
+            aguardando = Some(msg.to_string());
+        };
+        let lookup = client.lookup_hash_with(sha, task, &mut on_wait);
+        if let Some(msg) = aguardando {
+            progress(idx + 1, total, &msg);
+        }
+        match lookup {
             Ok(Some(r)) => {
                 let desconhecido = r.status == "nao_encontrado";
                 // Envia mesmo quando o "nao_encontrado" veio do cache: senao o registro antigo
@@ -1663,7 +1834,7 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
     use std::sync::Arc;
     use std::time::Instant;
 
@@ -2245,6 +2416,254 @@ mod tests {
         let lim = RateLimiter::with_clock(4, 0, dir.join("u.json"), Box::new(|| 1_700_000_000));
         let c = VTClient::new("", lim, dir.join("s.db"));
         assert_eq!(c.verify_key().0, "sem_chave");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // -------------------- Throughput multi-chave --------------------
+
+    /// Pool de 2 chaves com relogio injetavel.
+    ///
+    /// O relogio e `base + deslocamento + tempo real`: assim o tempo avanca
+    /// durante a espera (como na vida real) e o teste pode "envelhecer" as
+    /// janelas deslocando o relogio.
+    fn pool_with_clock(
+        usage: &Path,
+        offset: &Arc<AtomicI64>,
+        base: &Instant,
+        keys: &[(&str, &str, &str, u32)],
+    ) -> KeyPool {
+        let slots = keys
+            .iter()
+            .map(|(id, label, secret, budget)| {
+                let off = offset.clone();
+                let b = *base;
+                KeySlot {
+                    id: (*id).to_string(),
+                    label: (*label).to_string(),
+                    secret: (*secret).to_string(),
+                    limiter: RateLimiter::with_clock_for_key(
+                        VT_RPM,
+                        *budget,
+                        usage.to_path_buf(),
+                        id,
+                        Box::new(move || {
+                            (FAKE_NOW as i64
+                                + off.load(Ordering::SeqCst)
+                                + b.elapsed().as_secs() as i64)
+                                .max(0) as u64
+                        }),
+                    ),
+                }
+            })
+            .collect();
+        KeyPool::new(slots)
+    }
+
+    /// Instante "falso" usado pelos relogios de teste (2023-11-14).
+    const FAKE_NOW: u64 = 1_700_000_000;
+
+    #[test]
+    fn duas_chaves_usam_chaves_diferentes_na_mesma_janela() {
+        let dir = tmp("multi-uso");
+        let usage = dir.join("usage.json");
+        let offset = Arc::new(AtomicI64::new(0));
+        let base = Instant::now();
+        let (base_url, seen, handle) = mock_server_recording(vec![
+            MockResponse {
+                code: 200,
+                body: vt_json(0, 0),
+                headers: Vec::new(),
+            },
+            MockResponse {
+                code: 200,
+                body: vt_json(0, 0),
+                headers: Vec::new(),
+            },
+        ]);
+        let pool = pool_with_clock(
+            &usage,
+            &offset,
+            &base,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 10),
+                ("k2", "Chave B", "segredo-BBB", 10),
+            ],
+        );
+        let client = VTClient::from_pool(pool, dir.join("scans.db")).with_base_url(&base_url);
+        let items: Vec<(String, Option<PathBuf>)> =
+            (0..2).map(|i| (format!("{:064x}", i), None)).collect();
+        let rep = scan_hashes(&client, &items, 250, false, None, &mut |_a, _b, _c| {});
+        let _ = handle.join();
+        assert_eq!(
+            rep.checked, 2,
+            "as duas consultas deveriam ter ido: {rep:?}"
+        );
+        let usadas = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        assert_eq!(usadas.len(), 2);
+        assert_ne!(
+            usadas[0], usadas[1],
+            "as duas consultas de uma janela devem usar chaves diferentes: {usadas:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Enche a janela de 4/min de todas as chaves (com timestamps prestes a expirar).
+    fn encher_janelas(pool: &KeyPool, offset: &Arc<AtomicI64>) {
+        // 59 s no passado: as janelas liberam 1 s depois do relogio atual.
+        offset.store(-59, Ordering::SeqCst);
+        for slot in &pool.slots {
+            let mut lim = slot.limiter.clone();
+            for _ in 0..VT_RPM {
+                lim.consume();
+            }
+        }
+        offset.store(0, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn todas_ocupadas_o_scan_espera_e_continua() {
+        let dir = tmp("multi-espera");
+        let usage = dir.join("usage.json");
+        let offset = Arc::new(AtomicI64::new(0));
+        let base = Instant::now();
+        let (base_url, hits, handle) = mock_server(vec![(200, vt_json(0, 0))]);
+        let pool = pool_with_clock(
+            &usage,
+            &offset,
+            &base,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 10),
+                ("k2", "Chave B", "segredo-BBB", 10),
+            ],
+        );
+        // As duas janelas estao cheias: sem a espera o scan parava com pending_quota.
+        encher_janelas(&pool, &offset);
+        let client = VTClient::from_pool(pool, dir.join("scans.db")).with_base_url(&base_url);
+        let items: Vec<(String, Option<PathBuf>)> =
+            (0..1).map(|i| (format!("{:064x}", i), None)).collect();
+        let mut esperou = false;
+        let rep = scan_hashes(&client, &items, 250, false, None, &mut |_a, _b, texto| {
+            if texto.contains("aguardando cota") {
+                esperou = true;
+            }
+        });
+        let _ = handle.join();
+        assert!(esperou, "o progresso deve avisar que esta aguardando cota");
+        assert_eq!(
+            rep.pending_quota, 0,
+            "o scan deve continuar depois da espera: {rep:?}"
+        );
+        assert_eq!(rep.checked, 1, "a consulta deveria ter sido feita: {rep:?}");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cancelar_durante_a_espera_retorna_rapido_com_pending_quota() {
+        let dir = tmp("multi-cancel");
+        let usage = dir.join("usage.json");
+        let offset = Arc::new(AtomicI64::new(0));
+        let base = Instant::now();
+        let (base_url, _hits, handle) = mock_server(vec![(200, vt_json(0, 0))]);
+        let pool = pool_with_clock(
+            &usage,
+            &offset,
+            &base,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 10),
+                ("k2", "Chave B", "segredo-BBB", 10),
+            ],
+        );
+        encher_janelas(&pool, &offset);
+        let client = VTClient::from_pool(pool, dir.join("scans.db")).with_base_url(&base_url);
+        let items: Vec<(String, Option<PathBuf>)> =
+            (0..3).map(|i| (format!("{:064x}", i), None)).collect();
+        let ctx = TaskCtx::new();
+        ctx.cancel();
+        let inicio = Instant::now();
+        let rep = scan_hashes(
+            &client,
+            &items,
+            250,
+            false,
+            Some(&ctx),
+            &mut |_a, _b, _c| {},
+        );
+        let decorrido = inicio.elapsed();
+        let _ = handle.join();
+        assert!(
+            decorrido < Duration::from_secs(10),
+            "o cancelamento precisa ser rapido: {decorrido:?}"
+        );
+        assert_eq!(
+            rep.pending_quota, 3,
+            "tudo que nao foi consultado fica pendente: {rep:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sem_cota_o_scan_nao_espera() {
+        let dir = tmp("multi-semcota");
+        let usage = dir.join("usage.json");
+        let offset = Arc::new(AtomicI64::new(0));
+        let base = Instant::now();
+        let (base_url, _hits, handle) = mock_server(vec![(200, vt_json(0, 0))]);
+        // Orcamento diario zerado: nao ha cota para esperar.
+        let pool = pool_with_clock(
+            &usage,
+            &offset,
+            &base,
+            &[
+                ("k1", "Chave A", "segredo-AAA", 0),
+                ("k2", "Chave B", "segredo-BBB", 0),
+            ],
+        );
+        let client = VTClient::from_pool(pool, dir.join("scans.db")).with_base_url(&base_url);
+        let items: Vec<(String, Option<PathBuf>)> =
+            (0..2).map(|i| (format!("{:064x}", i), None)).collect();
+        let inicio = Instant::now();
+        let rep = scan_hashes(&client, &items, 250, false, None, &mut |_a, _b, _c| {});
+        let decorrido = inicio.elapsed();
+        let _ = handle.join();
+        assert!(
+            decorrido < Duration::from_secs(5),
+            "sem cota nao pode esperar: {decorrido:?}"
+        );
+        assert_eq!(rep.pending_quota, 2, "{rep:?}");
+        assert!(rep.results.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn proximo_slot_calcula_a_janela_e_recusa_sem_cota() {
+        let dir = tmp("proximo-slot");
+        let usage = dir.join("usage.json");
+        let offset = Arc::new(AtomicI64::new(0));
+        let base = Instant::now();
+        let pool = pool_with_clock(
+            &usage,
+            &offset,
+            &base,
+            &[("k1", "Chave A", "segredo-AAA", 10)],
+        );
+        let mut lim = pool.slots[0].limiter.clone();
+        // Com a janela vazia: pode usar agora.
+        assert_eq!(lim.next_slot_secs(), Some(0));
+        // Enche a janela: 60 s ate liberar.
+        for _ in 0..VT_RPM {
+            lim.consume();
+        }
+        assert_eq!(lim.next_slot_secs(), Some(60));
+        // Sem orcamento: nao vale esperar.
+        let pool2 = pool_with_clock(
+            &usage,
+            &offset,
+            &base,
+            &[("k2", "Chave B", "segredo-BBB", 0)],
+        );
+        let mut lim2 = pool2.slots[0].limiter.clone();
+        assert_eq!(lim2.next_slot_secs(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

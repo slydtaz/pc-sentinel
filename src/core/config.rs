@@ -46,6 +46,16 @@ pub fn defaults() -> Map<String, Value> {
     m.insert("first_run".into(), json!(true));
     m.insert("tron_profile".into(), json!("padrão"));
     m.insert("auto_elevate".into(), json!(true));
+    // Sons de conclusao de acoes (v1.1).
+    m.insert("sound_enabled".into(), json!(true));
+    m.insert("sound_success".into(), json!("Asterisk"));
+    m.insert("sound_error".into(), json!("Exclamation"));
+    // Canal de atualizacao do proprio app: "false" = estavel, "true" = inclui beta.
+    m.insert("update_beta_channel".into(), json!(false));
+    // Detecao automatica de caminhos (v1.1).
+    m.insert("tron_auto_detect".into(), json!(true));
+    m.insert("hydra_auto_detect".into(), json!(true));
+    m.insert("hydra_games_auto_dirs".into(), json!(true));
     m
 }
 

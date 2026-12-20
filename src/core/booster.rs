@@ -650,8 +650,132 @@ fn hibernate_from_powercfg() -> Option<bool> {
 
 // ------------------------- Estado ao vivo -------------------------
 
+// ------------------------- Pacotes UWP (consulta em lote) -------------------------
+
+/// Indice dos pacotes UWP instalados nesta maquina.
+///
+/// A deteccao de cada tweak UWP era uma chamada ao PowerShell (~5 s cada).
+/// Agora o ciclo de verificacao faz **uma** consulta e reaproveita o resultado
+/// (o indice e recriado a cada verificacao, entao nunca fica velho).
+#[derive(Debug, Clone, Default)]
+pub struct UwpIndex {
+    /// Nomes dos pacotes instalados (minusculos, sem espaco nas pontas).
+    nomes: Vec<String>,
+    /// Erro da consulta (quando o PowerShell falhou).
+    erro: Option<String>,
+}
+
+impl UwpIndex {
+    /// Consulta os pacotes instalados (uma unica chamada ao PowerShell).
+    pub fn load() -> Self {
+        let script = r#"
+if ($PSVersionTable.PSVersion.Major -ge 7) { Import-Module Appx -UseWindowsPowerShell -WarningAction SilentlyContinue -ErrorAction Stop } else { Import-Module Appx -ErrorAction Stop }
+$names = @(Get-AppxPackage -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.Name })
+@{ names = $names }
+"#;
+        match proc::run_ps_json(script, None, 45) {
+            Ok(v) => {
+                let nomes = v
+                    .get("names")
+                    .and_then(|n| n.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str())
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                UwpIndex { nomes, erro: None }
+            }
+            Err(e) => UwpIndex {
+                nomes: Vec::new(),
+                erro: Some(e),
+            },
+        }
+    }
+
+    /// O pacote do padrao esta instalado?
+    pub fn is_installed(&self, pattern: &str) -> bool {
+        uwp_name_matches(&self.nomes, pattern)
+    }
+
+    /// Mensagem de erro da consulta (se houve).
+    pub fn erro(&self) -> Option<&str> {
+        self.erro.as_deref()
+    }
+}
+
+/// Casa o nome do pacote com o padrao.
+///
+/// `*` funciona como curinga em qualquer posicao ("Microsoft.*",
+/// "*solitaire*"). Sem curinga, a comparacao e exata (como o `-Name` do
+/// PowerShell).
+pub fn uwp_name_matches(nomes: &[String], pattern: &str) -> bool {
+    let p = pattern.trim().to_ascii_lowercase();
+    if p.is_empty() {
+        return false;
+    }
+    if !p.contains('*') {
+        return nomes.iter().any(|n| n == &p);
+    }
+    nomes.iter().any(|n| wildcard_match(n, &p))
+}
+
+/// Casa `text` com um padrao que pode ter `*` (e `?`) em qualquer posicao.
+pub fn wildcard_match(text: &str, pattern: &str) -> bool {
+    let t: Vec<char> = text.chars().collect();
+    let p: Vec<char> = pattern.chars().collect();
+    let (mut ti, mut pi) = (0usize, 0usize);
+    let (mut star, mut mark) = (usize::MAX, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[ti]) {
+            ti += 1;
+            pi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = pi;
+            mark = ti;
+            pi += 1;
+        } else if star != usize::MAX {
+            pi = star + 1;
+            mark += 1;
+            ti = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
 /// Estado atual do tweak (ao vivo).
 pub fn detect(t: &Tweak) -> String {
+    // Tweak UWP: uma consulta em lote (o indice e recriado a cada chamada).
+    if let TweakAction::Uwp { pattern } = &t.action {
+        let idx = UwpIndex::load();
+        return detect_uwp(pattern, &idx);
+    }
+    detect_other(t)
+}
+
+/// Estado do tweak UWP usando um indice ja carregado.
+pub fn detect_uwp(pattern: &str, idx: &UwpIndex) -> String {
+    match idx.erro() {
+        Some(e) => format!("Erro: {e}"),
+        None => {
+            if idx.is_installed(pattern) {
+                "Instalado".into()
+            } else {
+                "Não instalado".into()
+            }
+        }
+    }
+}
+
+/// Estado do tweak (sem a parte UWP, que usa o indice em lote).
+fn detect_other(t: &Tweak) -> String {
     match &t.action {
         TweakAction::Reg {
             key, name, value, ..
@@ -690,17 +814,10 @@ pub fn detect(t: &Tweak) -> String {
             None => "Desconhecido".into(),
         },
         TweakAction::Uwp { pattern } => {
-            let script = format!("if ($PSVersionTable.PSVersion.Major -ge 7) {{ Import-Module Appx -UseWindowsPowerShell -WarningAction SilentlyContinue -ErrorAction Stop }} else {{ Import-Module Appx -ErrorAction Stop }}; $p = @(Get-AppxPackage -Name '{}' -ErrorAction SilentlyContinue); @{{ installed = ($p.Count -gt 0) }}", ps_quote(pattern));
-            match proc::run_ps_json(&script, None, 30) {
-                Ok(v) => {
-                    if v["installed"].as_bool().unwrap_or(false) {
-                        "Instalado".into()
-                    } else {
-                        "Não instalado".into()
-                    }
-                }
-                Err(e) => format!("Erro: {e}"),
-            }
+            // reached only via `detect_other` when the UWP branch was already
+            // handled by the batch index; kept for safety.
+            let idx = UwpIndex::load();
+            detect_uwp(pattern, &idx)
         }
     }
 }
@@ -958,6 +1075,48 @@ mod tests {
                 let _ = &t.action;
             }
         }
+    }
+
+    #[test]
+    fn uwp_nome_casa_exato_e_com_curinga() {
+        let nomes = vec![
+            "microsoft.bingweather".to_string(),
+            "microsoft.microsoftsolitairecollection".to_string(),
+            "microsoft.gethelp".to_string(),
+        ];
+        // Comparacao exata (como o `-Name` do PowerShell).
+        assert!(uwp_name_matches(&nomes, "Microsoft.BingWeather"));
+        assert!(uwp_name_matches(
+            &nomes,
+            "Microsoft.MicrosoftSolitaireCollection"
+        ));
+        assert!(!uwp_name_matches(&nomes, "Microsoft.BingWeathe"));
+        assert!(!uwp_name_matches(&nomes, ""));
+        // Curinga no fim.
+        assert!(uwp_name_matches(&nomes, "Microsoft.*"));
+        assert!(!uwp_name_matches(&nomes, "Windows.*"));
+        // Curinga no meio.
+        assert!(uwp_name_matches(&nomes, "*solitaire*"));
+    }
+
+    #[test]
+    fn uwp_index_vazio_nao_reporta_instalado() {
+        let idx = UwpIndex {
+            nomes: Vec::new(),
+            erro: None,
+        };
+        assert_eq!(detect_uwp("Microsoft.BingWeather", &idx), "Não instalado");
+        let idx2 = UwpIndex {
+            nomes: vec!["microsoft.bingweather".to_string()],
+            erro: None,
+        };
+        assert_eq!(detect_uwp("Microsoft.BingWeather", &idx2), "Instalado");
+        // Erro da consulta: mensagem curta com o erro.
+        let idx3 = UwpIndex {
+            nomes: Vec::new(),
+            erro: Some("falha".into()),
+        };
+        assert!(detect_uwp("Microsoft.BingWeather", &idx3).starts_with("Erro:"));
     }
 
     #[test]

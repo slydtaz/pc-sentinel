@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 pub const APP_NAME: &str = "PC Sentinel";
-pub const APP_VERSION: &str = "1.0.0";
+/// Versao do app: sempre a mesma do `Cargo.toml` (nunca hardcoded).
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn app_version() -> &'static str {
     APP_VERSION
@@ -90,6 +91,21 @@ pub fn ensure_dirs() {
         scripts_dir(),
     ] {
         let _ = std::fs::create_dir_all(d);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A versao mostrada na UI/auto-atualizacao tem de ser a do `Cargo.toml`.
+    #[test]
+    fn app_version_bate_com_o_cargo() {
+        assert_eq!(APP_VERSION, env!("CARGO_PKG_VERSION"));
+        assert_eq!(app_version(), env!("CARGO_PKG_VERSION"));
+        // Sem espacos e sem prefixo "v" (a UI ja coloca o "v").
+        assert!(!APP_VERSION.contains(char::is_whitespace));
+        assert!(!APP_VERSION.starts_with('v'));
     }
 }
 

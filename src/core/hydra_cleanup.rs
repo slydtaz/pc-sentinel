@@ -1520,6 +1520,7 @@ mod tests {
             db_dir: user_data.join("hydra-db"),
             default_games_dir: games_root.to_path_buf(),
             assets_dir: user_data.join("Assets"),
+            flavor: crate::core::hydra::HydraFlavor::Neo,
         }
     }
 

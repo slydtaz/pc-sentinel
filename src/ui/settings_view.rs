@@ -12,6 +12,30 @@ use std::collections::HashMap;
 /// Resultado do teste de uma chave: (id, status, detalhe).
 type KeyTest = (String, String, String);
 
+/// Resultado da deteccao de caminhos (feito em background).
+#[derive(Clone, Debug, Default)]
+pub struct DetectResult {
+    /// Caminho do Tron detectado + versao.
+    pub tron: Option<(String, String)>,
+    /// A deteccao do Tron usou a busca automatica (desligada = so o manual).
+    pub tron_auto: bool,
+    /// Hydras detectados: (flavor, versao, caminho).
+    pub hydras: Vec<(String, String, String)>,
+    /// A deteccao do Hydra usou a busca automatica (desligada = so o manual).
+    pub hydra_auto: bool,
+    /// Pastas de jogos detectadas.
+    pub games_dirs: Vec<String>,
+}
+
+/// Estado mostrado na tela de caminhos.
+#[derive(Clone, Debug, Default)]
+pub struct DetectState {
+    /// Rotulo do que esta sendo verificado ("Verificando…").
+    pub checking: Option<String>,
+    /// Ultimo resultado.
+    pub result: Option<DetectResult>,
+}
+
 pub struct SettingsView {
     /// Chave nova (a digitando; nunca e gravada em log).
     key_input: String,
@@ -25,6 +49,34 @@ pub struct SettingsView {
     cap: String,
     tron_path: String,
     hydra_dirs: String,
+    /// Caminho do Hydra portátil (exe ou pasta).
+    hydra_manual: String,
+    /// Detecção automática do Tron (ligado = ignora o caminho manual).
+    tron_auto: bool,
+    /// Detecção automática do Hydra (ligado = ignora o caminho manual).
+    hydra_auto: bool,
+    /// Pastas de jogos detectadas automaticamente (ligado = inclui a padrão).
+    hydra_games_auto: bool,
+    /// Sons: ligando, sucesso e erro.
+    sound_enabled: bool,
+    sound_success: String,
+    sound_error: String,
+    /// Caminho do WAV personalizado.
+    sound_wav: String,
+    /// Estado da deteccao de caminhos (calculado em background).
+    detect: DetectState,
+    /// Tarefa de deteccao em andamento (id -> rotulo).
+    detect_task: Option<TaskSlot<DetectResult>>,
+    /// Nova deteccao pedida enquanto ainda havia uma rodando.
+    detect_pending: bool,
+    /// Seletor nativo aberto/erro (id da operacao).
+    picker_busy: Option<String>,
+    /// Tarefa do seletor nativo.
+    picker_task: Option<TaskSlot<(String, Result<String, String>)>>,
+    /// Resultado do seletor (id -> caminho escolhido).
+    picker_result: Option<(String, String)>,
+    /// Erro do seletor (id -> mensagem).
+    picker_error: Option<(String, String)>,
     allow_upload: bool,
     include_all: bool,
     auto_remediate: bool,
@@ -44,6 +96,25 @@ impl SettingsView {
             cap: cfg.get_i64("vt_scan_cap").to_string(),
             tron_path: cfg.get_str("tron_path").unwrap_or_default(),
             hydra_dirs: cfg.get_string_list("hydra_games_dirs").join("\n"),
+            hydra_manual: cfg.get_str("hydra_manual_path").unwrap_or_default(),
+            tron_auto: cfg.get_bool("tron_auto_detect"),
+            hydra_auto: cfg.get_bool("hydra_auto_detect"),
+            hydra_games_auto: cfg.get_bool("hydra_games_auto_dirs"),
+            sound_enabled: cfg.get_bool("sound_enabled"),
+            sound_success: cfg
+                .get_str("sound_success")
+                .unwrap_or_else(|| "Asterisk".into()),
+            sound_error: cfg
+                .get_str("sound_error")
+                .unwrap_or_else(|| "Exclamation".into()),
+            sound_wav: cfg.get_str("sound_wav").unwrap_or_default(),
+            detect: DetectState::default(),
+            detect_task: None,
+            detect_pending: false,
+            picker_busy: None,
+            picker_task: None,
+            picker_result: None,
+            picker_error: None,
             allow_upload: cfg.get_bool("vt_allow_upload"),
             include_all: cfg.get_bool("vt_include_all_files"),
             auto_remediate: cfg.get_bool("auto_remediate_games"),
@@ -53,7 +124,111 @@ impl SettingsView {
     }
 
     pub fn busy(&self) -> bool {
-        self.key_task.is_some()
+        self.key_task.is_some() || self.detect_task.is_some() || self.picker_busy.is_some()
+    }
+
+    /// Tarefas desta view para o pop-up global.
+    pub fn task_summaries(&self) -> Vec<widgets::TaskSummary> {
+        let mut out: Vec<widgets::TaskSummary> = Vec::new();
+        if let Some(slot) = &self.key_task {
+            out.push(widgets::TaskSummary {
+                id: "settings-keys".into(),
+                view: "Configurações",
+                label: slot.label.clone(),
+                elapsed_secs: slot.elapsed_secs(),
+                progress: slot.progress(),
+                cancellable: false,
+            });
+        }
+        if let Some(slot) = &self.detect_task {
+            out.push(widgets::TaskSummary {
+                id: "settings-detect".into(),
+                view: "Configurações",
+                label: slot.label.clone(),
+                elapsed_secs: slot.elapsed_secs(),
+                progress: slot.progress(),
+                cancellable: false,
+            });
+        }
+        out
+    }
+
+    /// Cancela a tarefa com o id informado (pop-up global).
+    pub fn cancel_task(&mut self, id: &str) -> bool {
+        if id == "settings-keys" {
+            if let Some(slot) = &self.key_task {
+                slot.cancel();
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Inicia (ou refaz) a deteccao de caminhos em background (nunca trava a UI).
+    ///
+    /// Se ja houver uma deteccao rodando, a proxima e agendada (`detect_pending`)
+    /// para nao perder a mudanca (ex.: o usuario salvou um caminho).
+    fn start_detect(&mut self, cfg: &Config) {
+        if self.detect_task.is_some() {
+            self.detect_pending = true;
+            return;
+        }
+        self.detect.checking = Some("Verificando…".into());
+        self.detect_pending = false;
+        let cfg2 = cfg.clone();
+        self.detect_task = Some(TaskSlot::spawn(
+            "Verificando caminhos instalados",
+            move |_ctx, _p| {
+                let mut r = DetectResult::default();
+                r.tron_auto = cfg2.get_bool("tron_auto_detect");
+                r.hydra_auto = cfg2.get_bool("hydra_auto_detect");
+                if let Some(t) = crate::core::tron::discover(Some(&cfg2)) {
+                    r.tron = Some((t.root.display().to_string(), t.version.clone()));
+                }
+                for h in crate::core::hydra::detect_all(Some(&cfg2)) {
+                    r.hydras.push((
+                        h.flavor.label().to_string(),
+                        h.version.clone(),
+                        h.root.display().to_string(),
+                    ));
+                }
+                let mut dirs: Vec<String> = Vec::new();
+                for d in crate::core::hydra::default_games_dirs_with(
+                    None,
+                    &[],
+                    cfg2.get_bool("hydra_games_auto_dirs"),
+                ) {
+                    dirs.push(d.display().to_string());
+                }
+                r.games_dirs = dirs;
+                Ok(r)
+            },
+        ));
+    }
+
+    /// Deteccao inicial: chamada na abertura do app para os blocos
+    /// Tron/Hydra ja mostrarem o status ("detectado" / "não encontrado").
+    pub fn preload(&mut self, cfg: &Config) {
+        self.start_detect(cfg);
+    }
+
+    /// Abre o seletor nativo (pasta ou arquivo) em thread separada.
+    fn start_picker(&mut self, id: &str, folder: bool, filter: &str, title: &str) {
+        if self.picker_busy.is_some() {
+            return;
+        }
+        self.picker_busy = Some(id.to_string());
+        let id = id.to_string();
+        let filter = filter.to_string();
+        let title = title.to_string();
+        self.picker_task = Some(TaskSlot::spawn("Selecionar caminho", move |_ctx, _p| {
+            let r = if folder {
+                crate::core::windows_tools::pick_folder(&title)
+            } else {
+                crate::core::windows_tools::pick_file(&title, &filter)
+            };
+            Ok((id, r))
+        }));
     }
 
     /// Recarrega os campos quando o `config.json` muda por fora (mtime/tamanho).
@@ -68,6 +243,7 @@ impl SettingsView {
         self.cap = cfg.get_i64("vt_scan_cap").to_string();
         self.tron_path = cfg.get_str("tron_path").unwrap_or_default();
         self.hydra_dirs = cfg.get_string_list("hydra_games_dirs").join("\n");
+        self.hydra_manual = cfg.get_str("hydra_manual_path").unwrap_or_default();
         self.allow_upload = cfg.get_bool("vt_allow_upload");
         self.include_all = cfg.get_bool("vt_include_all_files");
         self.auto_remediate = cfg.get_bool("auto_remediate_games");
@@ -89,6 +265,7 @@ impl SettingsView {
         }
         if let Some(r) = finished {
             self.key_task = None;
+            crate::core::sound::play_completion(r.is_err());
             match r {
                 Ok(list) => {
                     let mut ok = 0;
@@ -113,6 +290,92 @@ impl SettingsView {
             }
         }
 
+        // Resultado da deteccao de caminhos (background).
+        if let Some(slot) = &mut self.detect_task {
+            if let Some(r) = slot.poll() {
+                match r {
+                    Ok(det) => {
+                        self.detect.result = Some(det);
+                        self.detect.checking = None;
+                    }
+                    Err(e) => {
+                        self.detect.checking = None;
+                        toasts.err(format!("Falha ao detectar caminhos: {e}"));
+                    }
+                }
+                self.detect_task = None;
+                // Havia uma nova deteccao pedida enquanto esta rodava: refaz.
+                if self.detect_pending {
+                    self.detect_pending = false;
+                    self.start_detect(cfg);
+                }
+            }
+        }
+        // Resultado do seletor nativo.
+        if let Some(slot) = &mut self.picker_task {
+            if let Some(r) = slot.poll() {
+                match r {
+                    Ok((id, res)) => match res {
+                        Ok(path) => self.picker_result = Some((id, path)),
+                        Err(e) => self.picker_error = Some((id, e)),
+                    },
+                    Err(e) => self.picker_error = Some(("picker".into(), e)),
+                }
+                self.picker_task = None;
+                self.picker_busy = None;
+            }
+        }
+
+        // Resultado do seletor nativo aplicado aos campos.
+        if let Some((id, caminho)) = self.picker_result.take() {
+            let mut refaz_deteccao = false;
+            match id.as_str() {
+                "tron" => {
+                    self.tron_path = caminho.clone();
+                    cfg.set("tron_path", json!(caminho.clone()));
+                    toasts.ok(format!("Pasta do Tron: {caminho}"));
+                    refaz_deteccao = true;
+                }
+                "hydra" => {
+                    self.hydra_manual = caminho.clone();
+                    cfg.set("hydra_manual_path", json!(caminho.clone()));
+                    toasts.ok(format!("Hydra portátil: {caminho}"));
+                    refaz_deteccao = true;
+                }
+                "wav" => {
+                    self.sound_wav = caminho.clone();
+                    cfg.set("sound_wav", json!(caminho.clone()));
+                    toasts.ok(format!("Som escolhido: {caminho}"));
+                }
+                "games" => {
+                    let mut dirs = self
+                        .hydra_dirs
+                        .lines()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>();
+                    if !dirs.contains(&caminho) {
+                        dirs.push(caminho.clone());
+                    }
+                    self.hydra_dirs = dirs.join("\n");
+                    cfg.set("hydra_games_dirs", json!(dirs));
+                    toasts.ok(format!("Pasta de jogos adicionada: {caminho}"));
+                }
+                _ => {}
+            }
+            if let Err(e) = cfg.save() {
+                toasts.err(format!("Falha ao salvar: {e}"));
+            }
+            // Revalida a deteccao (o caminho manual mudou).
+            if refaz_deteccao {
+                self.start_detect(cfg);
+            }
+        }
+        if let Some((id, e)) = self.picker_error.take() {
+            toasts.err(format!("Seleção de caminho: {e}"));
+            let _ = id;
+        }
+
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.heading("Configurações");
             widgets::hint(ui, "Tudo fica nesta máquina. Segredos são protegidos com DPAPI (usuário atual do Windows). Nada é enviado sem ação explícita.");
@@ -127,6 +390,29 @@ impl SettingsView {
             ui.add_space(10.0);
 
             widgets::card(ui, "Cota e privacidade do VirusTotal", |ui| {
+                // Taxa combinada: cada chave habilitada = +4 consultas/min.
+                let ativas = cfg
+                    .vt_keys()
+                    .iter()
+                    .filter(|k| k.enabled && !cfg.vt_key_secret(&k.id).trim().is_empty())
+                    .count();
+                let rpm = ativas as u32 * VT_RPM;
+                ui.horizontal(|ui| {
+                    widgets::badge(
+                        ui,
+                        &format!("{ativas} chave(s) ativas = {rpm} consultas/min"),
+                        if ativas > 0 { OK } else { MUTED },
+                    );
+                    widgets::badge(ui, "cada chave = +4 consultas/min", MUTED);
+                });
+                widgets::hint(
+                    ui,
+                    "O VirusTotal permite 4 consultas por minuto por chave. Para acelerar um scan, \
+                     basta adicionar mais chaves (até 8): o app usa todas em paralelo e, quando \
+                     todas estão no limite, espera o próximo slot livre (de forma cancelável). \
+                     O orçamento diário abaixo é por chave.",
+                );
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label("Orçamento diário:");
                     ui.add(egui::TextEdit::singleline(&mut self.budget).desired_width(64.0));
@@ -159,6 +445,152 @@ impl SettingsView {
             ui.add_space(10.0);
 
             widgets::card(ui, "Jogos e Hydra", |ui| {
+                let mut auto = self.hydra_auto;
+                let r = widgets::switch_row(
+                    ui,
+                    "Detecção automática do Hydra",
+                    "Procura o Hydra Neo, o Electron e o portátil",
+                    &mut auto,
+                    "Ligado: o app procura o Hydra nas pastas padrão e no registro de \
+                     desinstalação. Desligado: vale só o caminho manual informado abaixo.",
+                );
+                if r.changed() {
+                    self.hydra_auto = auto;
+                    cfg.set("hydra_auto_detect", json!(auto));
+                    match cfg.save() {
+                        Ok(()) => {
+                            toasts.ok("Detecção automática do Hydra salva");
+                            self.start_detect(cfg);
+                        }
+                        Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
+                    }
+                }
+                // Status: quais Hydras foram detectados.
+                let hydra_auto = self.hydra_auto;
+                match &self.detect.result {
+                    Some(d) if !d.hydras.is_empty() => {
+                        for (flavor, versao, caminho) in d.hydras.iter() {
+                            ui.horizontal(|ui| {
+                                widgets::badge(ui, flavor, widgets::OK);
+                                widgets::hint(
+                                    ui,
+                                    &format!("{versao} em {caminho}"),
+                                );
+                            });
+                        }
+                    }
+                    Some(d) => {
+                        widgets::badge(ui, "não encontrado", widgets::WARN);
+                        if hydra_auto {
+                            widgets::hint(
+                                ui,
+                                "Nenhum Hydra encontrado nas pastas padrão nem no registro.",
+                            );
+                        } else {
+                            widgets::hint(
+                                ui,
+                                "Não encontrado — informe o caminho manualmente abaixo.",
+                            );
+                        }
+                        let _ = d;
+                    }
+                    None => {
+                        if self.detect.checking.is_some() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                widgets::hint(ui, "Verificando…");
+                            });
+                        }
+                    }
+                }
+                // Pastas de jogos: deteccao automatica.
+                let mut gauto = self.hydra_games_auto;
+                let rg = widgets::switch_row(
+                    ui,
+                    "Pastas de jogos detectadas automaticamente",
+                    "Inclui a pasta padrão de jogos do Hydra",
+                    &mut gauto,
+                    "Ligado: a pasta padrão (Downloads\\hydra games) entra na varredura \
+                     **junto** das pastas extras informadas abaixo. Desligado: valem so as \
+                     pastas extras que voce informar.",
+                );
+                if rg.changed() {
+                    self.hydra_games_auto = gauto;
+                    cfg.set("hydra_games_auto_dirs", json!(gauto));
+                    match cfg.save() {
+                        Ok(()) => toasts.ok("Pastas de jogos automáticas salvas"),
+                        Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
+                    }
+                }
+                if let Some(d) = &self.detect.result {
+                    for dir in d.games_dirs.iter() {
+                        widgets::hint(ui, &format!("Pasta detectada: {dir}"));
+                    }
+                }
+                ui.add_space(6.0);
+                // O campo manual so vale com a deteccao automatica DESLIGADA.
+                ui.label(
+                    RichText::new("Pasta/exe do Hydra portátil (caminho manual):")
+                        .size(12.5),
+                );
+                let dica_manual = "Desligue a detecção automática para informar um caminho manual.";
+                ui.horizontal(|ui| {
+                    ui.add_enabled(
+                        !hydra_auto,
+                        egui::TextEdit::singleline(&mut self.hydra_manual)
+                            .desired_width(320.0)
+                            .hint_text(r"C:\Jogos\Hydra\Hydra.exe"),
+                    )
+                    .on_hover_text(dica_manual);
+                    if ui
+                        .add_enabled(!hydra_auto, egui::Button::new("Alterar…"))
+                        .on_hover_text(if hydra_auto {
+                            dica_manual.to_string()
+                        } else {
+                            "Abre o seletor nativo (pasta ou .exe) do Hydra portátil.".to_string()
+                        })
+                        .clicked()
+                    {
+                        self.start_picker(
+                            "hydra",
+                            true,
+                            "",
+                            "Escolher a pasta do Hydra portátil",
+                        );
+                    }
+                    if ui
+                        .add_enabled(!hydra_auto, egui::Button::new("Salvar"))
+                        .on_hover_text(if hydra_auto {
+                            dica_manual.to_string()
+                        } else {
+                            "Salva o caminho do Hydra portátil. O app passa a detectar esse \
+                             Hydra mesmo fora das pastas padrão."
+                                .to_string()
+                        })
+                        .clicked()
+                    {
+                        let v = self.hydra_manual.trim().to_string();
+                        cfg.set("hydra_manual_path", json!(v.clone()));
+                        match cfg.save() {
+                            Ok(()) => {
+                                toasts.ok("Caminho do Hydra portátil salvo");
+                                self.hydra_manual = v;
+                                self.start_detect(cfg);
+                            }
+                            Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
+                        }
+                    }
+                });
+                widgets::hint(
+                    ui,
+                    if hydra_auto {
+                        "Com a detecção automática ligada o app ignora este campo — o Hydra é \
+                         procurado sozinho nas pastas padrão e no registro."
+                    } else {
+                        "Use quando o Hydra estiver instalado fora das pastas padrão do Windows."
+                    },
+                );
+                ui.add_space(6.0);
                 let r_auto = widgets::switch_row(ui, "Remediar automaticamente (NÃO recomendado)", "Padrão: desligado — nada é removido automaticamente; scans de jogo só detectam.", &mut self.auto_remediate, "Ligar permite remoção automática após detecção em scans de jogo. Só use se realmente quiser que arquivos sejam removidos sem confirmação.");
                 if r_auto.changed() {
                     cfg.set("auto_remediate_games", json!(self.auto_remediate));
@@ -182,41 +614,287 @@ impl SettingsView {
                         .hint_text("C:\\caminho\\para\\jogos"),
                 );
                 ui.add_space(4.0);
-                if ui.add(widgets::primary_button("Salvar pastas")).on_hover_text("Salva as pastas extras de jogos onde o PC Sentinel procura restos e jogos locais.").clicked() {
-                    let dirs: Vec<String> = self
-                        .hydra_dirs
-                        .lines()
-                        .map(|l| l.trim())
-                        .filter(|l| !l.is_empty())
-                        .map(|l| l.to_string())
-                        .collect();
-                    cfg.set("hydra_games_dirs", json!(dirs));
-                    match cfg.save() {
-                        Ok(()) => toasts.ok("Preferências de jogos salvas"),
-                        Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
-                    }
-                }
-            });
-            ui.add_space(10.0);
-
-            widgets::card(ui, "TronScript", |ui| {
-                ui.label("Pasta do Tron (opcional — detecção automática se vazio):");
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.tron_path)
-                            .desired_width(460.0)
-                            .hint_text("ex.: C:\\caminho\\para\\tron"),
-                    );
-                    if ui.add(widgets::primary_button("Salvar pasta")).on_hover_text("Define manualmente a pasta do TronScript (vazio = detecção automática).").clicked() {
-                        let v = self.tron_path.trim().to_string();
-                        cfg.set("tron_path", if v.is_empty() { serde_json::Value::Null } else { json!(v) });
+                    if ui
+                        .button("Alterar…")
+                        .on_hover_text(
+                            "Abre o seletor nativo de pastas e adiciona a pasta escolhida à lista.",
+                        )
+                        .clicked()
+                    {
+                        self.start_picker(
+                            "games",
+                            true,
+                            "",
+                            "Escolher uma pasta de jogos",
+                        );
+                    }
+                    if ui.add(widgets::primary_button("Salvar pastas")).on_hover_text("Salva as pastas extras de jogos onde o PC Sentinel procura restos e jogos locais.").clicked() {
+                        let dirs: Vec<String> = self
+                            .hydra_dirs
+                            .lines()
+                            .map(|l| l.trim())
+                            .filter(|l| !l.is_empty())
+                            .map(|l| l.to_string())
+                            .collect();
+                        cfg.set("hydra_games_dirs", json!(dirs));
                         match cfg.save() {
-                            Ok(()) => toasts.ok("Caminho do Tron salvo"),
+                            Ok(()) => toasts.ok("Preferências de jogos salvas"),
                             Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
                         }
                     }
                 });
-                widgets::hint(ui, "O app não baixa nem instala o Tron; só controla uma instalação local e mostra o plano antes de executar.");
+            });
+            ui.add_space(10.0);
+
+            widgets::card(ui, "TronScript", |ui| {
+                let mut auto = self.tron_auto;
+                let r = widgets::switch_row(
+                    ui,
+                    "Detecção automática",
+                    "Procura o TronScript nas pastas padrão",
+                    &mut auto,
+                    "Ligado: o app procura o TronScript sozinho (Downloads, tron cleaner, \\
+                     %LOCALAPPDATA%\\Programs…) e ignora o caminho manual. Desligado: vale só o \
+                     caminho que você informar abaixo.",
+                );
+                if r.changed() {
+                    self.tron_auto = auto;
+                    cfg.set("tron_auto_detect", json!(auto));
+                    match cfg.save() {
+                        Ok(()) => {
+                            toasts.ok("Detecção automática do Tron salva");
+                            self.start_detect(cfg);
+                        }
+                        Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
+                    }
+                }
+                let tron_auto = self.tron_auto;
+                match &self.detect.result {
+                    Some(d) => match &d.tron {
+                        Some((caminho, versao)) => {
+                            widgets::badge(ui, "detectado", widgets::OK);
+                            widgets::hint(
+                                ui,
+                                &format!("{}: {caminho} (v{versao})", if tron_auto {
+                                    "Detectado automaticamente"
+                                } else {
+                                    "Caminho informado"
+                                }),
+                            );
+                        }
+                        None => {
+                            widgets::badge(ui, "não encontrado", widgets::WARN);
+                            if tron_auto {
+                                widgets::hint(
+                                    ui,
+                                    "Nenhum TronScript encontrado nas pastas padrão — desligue a \
+                                     detecção e informe o caminho.",
+                                );
+                            } else {
+                                widgets::hint(
+                                    ui,
+                                    "Não encontrado — informe o caminho manualmente abaixo.",
+                                );
+                            }
+                        }
+                    },
+                    None => {
+                        if self.detect.checking.is_some() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                widgets::hint(ui, "Verificando…");
+                            });
+                        }
+                    }
+                }
+                if ui
+                    .small_button("Verificar agora")
+                    .on_hover_text("Refaz a busca do TronScript em segundo plano.")
+                    .clicked()
+                {
+                    self.start_detect(cfg);
+                }
+                ui.add_space(6.0);
+                // O campo manual so vale com a deteccao automatica DESLIGADA.
+                ui.label(RichText::new("Pasta do Tron (caminho manual):").size(12.5));
+                let dica_manual = "Desligue a detecção automática para informar um caminho manual.";
+                ui.horizontal(|ui| {
+                    ui.add_enabled(
+                        !tron_auto,
+                        egui::TextEdit::singleline(&mut self.tron_path)
+                            .desired_width(460.0)
+                            .hint_text("ex.: C:\\caminho\\para\\tron"),
+                    )
+                    .on_hover_text(dica_manual);
+                    if ui
+                        .add_enabled(!tron_auto, egui::Button::new("Alterar…"))
+                        .on_hover_text(if tron_auto {
+                            dica_manual.to_string()
+                        } else {
+                            "Abre o seletor nativo de pastas para escolher onde o TronScript está."
+                                .to_string()
+                        })
+                        .clicked()
+                    {
+                        self.start_picker("tron", true, "", "Escolher a pasta do TronScript");
+                    }
+                    if ui
+                        .add_enabled(!tron_auto, widgets::primary_button("Salvar pasta"))
+                        .on_hover_text(if tron_auto {
+                            dica_manual.to_string()
+                        } else {
+                            "Define manualmente a pasta do TronScript.".to_string()
+                        })
+                        .clicked()
+                    {
+                        let v = self.tron_path.trim().to_string();
+                        cfg.set("tron_path", if v.is_empty() { serde_json::Value::Null } else { json!(v) });
+                        match cfg.save() {
+                            Ok(()) => {
+                                toasts.ok("Caminho do Tron salvo");
+                                self.start_detect(cfg);
+                            }
+                            Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
+                        }
+                    }
+                });
+                widgets::hint(
+                    ui,
+                    if tron_auto {
+                        "Com a detecção automática ligada o app ignora este campo — o \
+                         TronScript é procurado sozinho (Downloads, tron cleaner, \
+                         %LOCALAPPDATA%\\Programs…)."
+                    } else {
+                        "O app não baixa nem instala o Tron; só controla uma instalação local e \
+                         mostra o plano antes de executar."
+                    },
+                );
+            });
+            ui.add_space(10.0);
+
+            widgets::card(ui, "Atualizações do app", |ui| {
+                let mut beta = cfg.get_bool("update_beta_channel");
+                let r = widgets::switch_row(
+                    ui,
+                    "Incluir versões beta (pré-lançamentos)",
+                    "Canal de atualização do próprio PC Sentinel",
+                    &mut beta,
+                    "Com o canal beta, a Central de Atualizações também considera os \
+                     pré-lançamentos do repositório (ex.: v1.2.0-beta.1). Sem isso, só a \
+                     maior versão estável é oferecida.",
+                );
+                if r.changed() {
+                    cfg.set("update_beta_channel", json!(beta));
+                    match cfg.save() {
+                        Ok(()) => toasts.ok("Canal de atualização salvo"),
+                        Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
+                    }
+                }
+                widgets::hint(
+                    ui,
+                    "A atualização do próprio app é baixada do repositório oficial \
+                     (slydtaz/pc-sentinel) e conferida por SHA-256 antes de ser aplicada.",
+                );
+            });
+            ui.add_space(10.0);
+
+            widgets::card(ui, "Sons", |ui| {
+                let mut enabled = self.sound_enabled;
+                let r = widgets::switch_row(
+                    ui,
+                    "Tocar som ao concluir ações",
+                    "Aviso sonoro no fim de tarefas e ações",
+                    &mut enabled,
+                    "Toca um som quando uma tarefa em background termina (sucesso ou erro). \
+                     Cancelamentos não tocam som. Nada sai do PC: o som é do Windows ou um \
+                     arquivo .wav escolhido por você.",
+                );
+                if r.changed() {
+                    self.sound_enabled = enabled;
+                    cfg.set("sound_enabled", json!(enabled));
+                    match cfg.save() {
+                        Ok(()) => toasts.ok("Preferência de som salva"),
+                        Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
+                    }
+                }
+                let mut success = self.sound_success.clone();
+                let mut error = self.sound_error.clone();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Sucesso:").size(12.5).color(MUTED));
+                    sound_combo(ui, &mut success, "Som de sucesso");
+                    ui.label(RichText::new("Erro:").size(12.5).color(MUTED));
+                    sound_combo(ui, &mut error, "Som de erro");
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Arquivo .wav:").size(12.5).color(MUTED));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.sound_wav)
+                            .desired_width(260.0)
+                            .hint_text(r"C:\Sons\ok.wav"),
+                    );
+                    if ui
+                        .button("Escolher arquivo…")
+                        .on_hover_text("Abre o seletor nativo de arquivos (.wav).")
+                        .clicked()
+                    {
+                        self.start_picker(
+                            "wav",
+                            false,
+                            "Arquivos .wav (*.wav)|*.wav",
+                            "Escolher um som (.wav)",
+                        );
+                    }
+                });
+                if !self.sound_wav.trim().is_empty() {
+                    match crate::core::sound::validate_custom(&self.sound_wav) {
+                        Ok(p) => widgets::hint(ui, &format!("Arquivo válido: {}", p.display())),
+                        Err(e) => {
+                            widgets::badge(ui, "arquivo inválido", widgets::WARN);
+                            widgets::hint(ui, &e);
+                        }
+                    }
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Testar som de sucesso")
+                        .on_hover_text("Toca o som escolhido para sucesso (sem alterar nada).")
+                        .clicked()
+                    {
+                        crate::core::sound::play_async(&crate::core::sound::parse_kind(&success));
+                    }
+                    if ui
+                        .button("Testar som de erro")
+                        .on_hover_text("Toca o som escolhido para erro (sem alterar nada).")
+                        .clicked()
+                    {
+                        crate::core::sound::play_async(&crate::core::sound::parse_kind(&error));
+                    }
+                    if ui
+                        .button("Parar som")
+                        .on_hover_text("Interrompe o som que estiver tocando.")
+                        .clicked()
+                    {
+                        stop_sound();
+                    }
+                });
+                ui.add_space(4.0);
+                if ui
+                    .button("Salvar sons")
+                    .on_hover_text("Salva o som ligado/desligado, os sons de sucesso e erro e o caminho do .wav.")
+                    .clicked()
+                {
+                    cfg.set("sound_enabled", json!(self.sound_enabled));
+                    cfg.set("sound_success", json!(success.clone()));
+                    cfg.set("sound_error", json!(error.clone()));
+                    cfg.set("sound_wav", json!(self.sound_wav.clone()));
+                    match cfg.save() {
+                        Ok(()) => toasts.ok("Sons salvos"),
+                        Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
+                    }
+                }
             });
             ui.add_space(10.0);
 
@@ -487,6 +1165,45 @@ fn slot_for(cfg: &Config, id: &str) -> KeySlot {
 }
 
 /// Carimbo do arquivo (mtime em segundos, tamanho) para detectar mudancas externas.
+/// Combo de sons (Windows + WAV personalizado).
+fn sound_combo(ui: &mut egui::Ui, value: &mut String, label: &str) {
+    let atual = crate::core::sound::parse_kind(value);
+    let texto = match &atual {
+        crate::core::sound::SoundKind::None => "Nenhum".to_string(),
+        crate::core::sound::SoundKind::Windows(a) => a.clone(),
+        crate::core::sound::SoundKind::Custom(p) => {
+            format!(
+                "Personalizado ({})",
+                p.file_name().unwrap_or_default().to_string_lossy()
+            )
+        }
+    };
+    egui::ComboBox::from_id_salt(label)
+        .width(190.0)
+        .selected_text(texto)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, "none".to_string(), "Nenhum");
+            for (alias, rotulo) in crate::core::sound::WINDOWS_SOUNDS {
+                ui.selectable_value(value, (*alias).to_string(), *rotulo);
+            }
+            ui.selectable_value(
+                value,
+                "wav:__personalizado__".to_string(),
+                "Personalizado (.wav)…",
+            );
+        });
+}
+
+/// Interrompe o som que estiver tocando (Windows).
+fn stop_sound() {
+    let script = r#"
+$ErrorActionPreference='SilentlyContinue'
+Add-Type -Namespace PCSentinelStop -Name Winmm -MemberDefinition '[System.Runtime.InteropServices.DllImport("winmm.dll")] public static extern bool PlaySound(string name, System.IntPtr hmod, uint flags);'
+[PCSentinelStop.Winmm]::PlaySound($null, [System.IntPtr]::Zero, 0) | Out-Null
+"#;
+    let _ = crate::core::proc::run_ps(script, None, 10);
+}
+
 fn cfg_stamp(path: &std::path::Path) -> Option<(u64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     let mtime = meta
