@@ -32,7 +32,7 @@
 ## `src/ui/`
 - `mod.rs` — shell `App` (eframe::App): navegação/sidebar (7 abas), topo, painel de proteção (TaskSlot em background, cooldown 60 s), pop-up de tarefas global (`egui::Window` arrastável, fixar/minimizar/cancelar por id), modal de fechamento (`ConfirmState` + `kill_all_children`; Tron não é morto), auto-elevação (`PCSENTINEL_NO_ELEVATE=1` desliga), `take_close_request` para auto-update.
 - `widgets.rs` — design system: cores/tema, `card` (barra de acento + divisor), `switch`/`switch_row`, `switch_with_sync`/`SyncState` (spinner no ativo + cadeado nos demais), `badge`/`badge_sized`, `primary_button`/`danger_button`, `hint`, `kv`, `mono`, `list_box`/`list_box_scrolled`, `collapsible_row`, `TaskSlot` (`running()` = `!ctx.is_done()`), `task_panel`, `set_progress`, `TaskSummary`, `LogView`, `Toasts`, `ConfirmState`/`confirm`/`confirm_with_id`, `selectable_labels=false`.
-- Views: `tron_view.rs`, `windows_view.rs`, `booster_view.rs`, `games_view.rs`, `updates_view.rs`, `settings_view.rs`, `uninstaller_view.rs`. O Desinstalador carrega em background, filtra nome/editor/versão e mostra detalhes somente leitura.
+- Views: `tron_view.rs`, `windows_view.rs`, `booster_view.rs`, `games_view.rs`, `updates_view.rs`, `settings_view.rs`, `uninstaller_view.rs`. A aba Aplicativos carrega o inventário em background, filtra nome/editor/versão e mostra detalhes somente leitura.
 - Fluxo comum: tarefas em `TaskSlot<T>` drenam logs/poll no `ui()`; resultados aplicam toasts/som; preloads em background na abertura do app; tarefas concluídas de abas inativas não contam mais em `busy`/`task_summaries`.
 
 ## Convenções
