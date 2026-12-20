@@ -3,7 +3,7 @@
 ## Identidade visual (app real e `docs/design-preview/index.html`)
 - Tema escuro: fundo `BG` ~#0b1118, painéis/sidebar `PANEL` ~#101821, cartões `CARD`/`CARD_HI`, borda `BORDER` ~#243446, texto `TEXT`/`TEXT_SEC`, muted `MUTED`.
 - Acento azul `ACCENT` ~#2f6fed; status `OK` verde, `WARN` âmbar, `ERR` vermelho. Fontes padrão do egui; tamanhos ~11–15 (títulos 20).
-- Layout 1200×800 (min 980×640); janela abre **maximizada e em primeiro plano** (`ViewportBuilder::with_maximized` + foco Win32 em `src/core/focus.rs`/`lib.rs`).
+- Layout 1200×800 (min 980×640); janela abre maximizada com controles do Windows e foco (`ViewportBuilder::with_maximized` + foco Win32 em `src/core/focus.rs`/`lib.rs`). F11 alterna tela cheia a pedido do usuário.
 - Barra superior: logo/versão, “Tarefas (N)”, botão “Elevar agora” ou badge Administrador/Sem elevação.
 - Barra de proteção (TopBottomPanel): badges compactos Defender/Tron/Jogos/Atualizações/Sistema; coleta em background (nunca PowerShell na thread da UI; cooldown 60 s; placeholder “verificando…”).
 - Sidebar 204 px com 7 abas e ícones vetoriais; bolinha azul só quando a view tem tarefa **rodando**.
@@ -36,7 +36,7 @@
 ## Aba Jogos (padrões específicos)
 - Biblioteca: jogos instalados em linhas recolhidas por padrão que **expandem ao clicar em qualquer lugar da linha**; **um único grupo** “Jogos da biblioteca não instalados (N)” expansível (não listar cada não instalado solto).
 - Expandido mostra detalhes/ações inline: Selecionar, Abrir pasta, Escanear de novo, Ver último relatório, restos, e “Mais opções” (remover arquivos perigosos, jogo + perigosos, desinstalar jogo).
-- Resultados: “Resultados das verificações” em **páginas/abas** (uma por scan; jogo + veredito + hora); ao iniciar novo scan o resultado anterior é limpo; scans simultâneos (até 4) ganham páginas independentes.
+- Resultados: resumo de veredito, cobertura e contagem visível primeiro; achados permanecem abertos e evidências detalhadas (inventário, VT, Defender, dependências, rede e arquivos) ficam em grupos recolhíveis. “Resultados das verificações” usa páginas por scan (jogo + veredito + hora); scans simultâneos (até 4) ganham páginas independentes.
 - Painéis de tarefas dos scans ficam fixos acima da rolagem, com barra/etapa/tempo/Cancelar; pop-up global replica.
 - Preview simulado: `docs/design-preview/index.html` (manter atualizado quando o design mudar).
 - Aplicativos: não oferecer botões de remoção até o fluxo incluir revisão de candidatos, validação anti-reparse, recibos/quarentena e confirmação digitada.

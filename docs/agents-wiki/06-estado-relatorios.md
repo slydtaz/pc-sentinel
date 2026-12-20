@@ -1,6 +1,7 @@
 # 06 — Estado atual, relatórios e preview (20/12/2026)
 
 ## Versão
+- Branch em andamento: `feature/scanner-fp-v1.3.0-beta.2`, candidato `1.3.0-beta.2` (validação pendente).
 - Branch de implementação proposto: `feature/overhaul-revo-v1.3`, versão `1.3.0-beta.1` (não publicada).
 - **v1.1.0-beta.1** no GitHub (`main`, prerelease).
 - Versão estável anterior: v1.0.0 (`adee483`). Preview branch histórica: `preview/melhorias-1.1` (mesmo conteúdo, merge fast-forward na `main`).
@@ -27,6 +28,7 @@
 - Ideias ainda não implementadas: agendamento via Task Scheduler/CLI, histórico/restauração da quarentena nativa do Defender, timeline gráfica de execuções, EOL por produto extra, etc. O comparador local de saúde do Booster saiu do backlog e está incluído nesta implementação.
 
 ## Relatórios
+- `relatorios/2026-12-20-scanner-fp-ui-ux-beta-1.3.0-beta.2.md` — correções do scanner e da hierarquia dos resultados; validações registradas ao concluir.
 - `relatorios/2026-12-20-beta-v1.1.0.md` — relatório de release beta (o que entrou, hash, limitações).
 - `relatorios/2026-12-20-overhaul-v1.3-beta.1.md` — escopo real desta proposta, segurança, pesquisa, validação e pendências.
 - `docs/preview/2026-12-19-analise-brainstorm-v1.1.md` — análise/brainstorm original (bugs + 24 ideias).

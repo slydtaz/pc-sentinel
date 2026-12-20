@@ -131,7 +131,7 @@ impl App {
             protection_task: None,
             protection_loading: false,
             last_task_count: 0,
-            fullscreen: true,
+            fullscreen: false,
         };
         // As tarefas de preload ja contam como "tarefas em andamento": o pop-up
         // nao abre sozinho na abertura do app (evita cobrir a tela).
@@ -315,9 +315,7 @@ impl eframe::App for App {
                         let label = format!("Tarefas ({n})");
                         if ui
                             .add_enabled(n > 0 || self.tasks_popup.pinned, widgets::primary_button(&label))
-                            .on_hover_text(
-                                "Mostra as tarefas em andamento de todas as abas (o pop-up fica                                  visivel mesmo ao trocar de aba).",
-                            )
+                            .on_hover_text("Mostra as tarefas em andamento de todas as abas, mesmo ao trocar de tela.")
                             .clicked()
                         {
                             self.tasks_popup.open = !self.tasks_popup.open;
@@ -358,7 +356,7 @@ impl eframe::App for App {
             )
             .show(ctx, |ui| {
                 ui.add_space(4.0);
-                ui.label(RichText::new("NAVEGAÇÃO").size(11.5).color(MUTED));
+                ui.label(RichText::new("ÁREAS").size(11.5).color(MUTED));
                 ui.add_space(6.0);
                 nav(
                     ui,
@@ -404,7 +402,7 @@ impl eframe::App for App {
                     ui,
                     &mut self.tab,
                     Tab::Desinstalador,
-                    Icon::Gear,
+                    Icon::Apps,
                     "Aplicativos",
                     self.uninstaller.busy(),
                 );

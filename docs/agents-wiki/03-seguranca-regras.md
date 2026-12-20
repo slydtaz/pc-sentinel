@@ -33,6 +33,12 @@
 - Respeitar rate limit (4 req/min por chave), orçamento diário por chave, teto por scan, `Retry-After`/429, 401/403 e fallback de chaves. Com várias chaves, esperar slot livre de forma **cancelável**; não martelar o servidor.
 - Detecção isolada (1–2 engines maliciosos de ≥10) = achado **Low / provável falso positivo**, não “Ameaça”; “Ameaça” exige Defender ou VT com mais engines. Nunca esconder achados: eles aparecem com explicação.
 
+## Classificação do scanner de jogos
+- Nomes pontuados comuns (`Newtonsoft.Json.dll`, `System.Xml.dll`, `foo.bar.baz`) não são dupla extensão só por terem vários pontos. A heurística exige extensão de isca seguida por extensão executável/script; controles bidi suspeitos são mantidos como sinal.
+- PE com extensão incomum permanece visível. Sem Authenticode válido confirmado, a regra pode ser alta; com cadeia válida verificada pelo Windows, o achado isolado é baixo. O estado assinado não neutraliza Defender/VT, comportamento malicioso independente ou outras evidências.
+- `persist_runkey` e `remote_exec_chain` continuam visíveis. Só em PE com status Authenticode `Valid` essas duas heurísticas genéricas passam a informativas; regras fortes (ex.: PowerShell codificado) e sinais de arquivos sem assinatura válida mantêm severidade normal.
+- Nunca confiar apenas no nome do editor. `Valid` é o resultado da validação Authenticode do Windows; ausência, erro, `NotTrusted` ou `HashMismatch` não contam como confiança.
+
 ## TronScript / download
 - Fonte oficial: `https://www.bmrf.org/repos/tron/` (HTTPS). Validar host/esquema; exigir `sha256sums.txt` (hashdeep) e SHA-256/tamanho do exe; rejeitar divergência.
 - Baixar em streaming com progresso/cancelamento; apagar parcial em erro/cancel; **nunca executar o exe baixado**; extrair com 7-Zip para staging e mover a pasta que contém `tron.bat` para pasta gerenciada, preservando backup; não apagar a instalação antiga do usuário.

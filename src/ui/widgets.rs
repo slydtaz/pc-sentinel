@@ -522,6 +522,7 @@ pub enum Icon {
     Gamepad,
     Refresh,
     Gear,
+    Apps,
     Lock,
 }
 
@@ -649,6 +650,16 @@ pub fn paint_icon(p: &egui::Painter, rect: egui::Rect, icon: Icon, color: Color3
                         ),
                     ],
                     st,
+                );
+            }
+        }
+        Icon::Apps => {
+            for (x, y) in [(0.18, 0.18), (0.57, 0.18), (0.18, 0.57), (0.57, 0.57)] {
+                p.rect_stroke(
+                    Rect::from_two_pos(pt(x, y), pt(x + 0.25, y + 0.25)),
+                    CornerRadius::same(2),
+                    st,
+                    StrokeKind::Inside,
                 );
             }
         }
