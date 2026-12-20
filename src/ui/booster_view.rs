@@ -13,7 +13,7 @@ use super::widgets::{
 use crate::core::config::Config;
 use crate::core::safety::Receipt;
 use crate::core::startup;
-use crate::core::{booster, paths, proc, safety};
+use crate::core::{booster, health_snapshots, paths, proc, safety};
 use eframe::egui::{self, RichText};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -36,6 +36,12 @@ enum BoosterTask {
         title: String,
         id: String,
         result: Result<String, String>,
+    },
+    HealthReferenceSaved {
+        snapshot: health_snapshots::HealthSnapshot,
+    },
+    HealthCompared {
+        report_name: String,
     },
 }
 
@@ -67,6 +73,8 @@ struct Intent {
     refresh: bool,
     reload_receipts: bool,
     reload_startup: bool,
+    capture_health_reference: bool,
+    compare_health_now: bool,
 }
 
 /// Copia editavel de um tweak, usada para montar o texto de confirmacao sem manter borrow de `self`.
@@ -83,6 +91,9 @@ pub struct BoosterView {
     catalog: Vec<booster::Tweak>,
     detect_map: HashMap<String, String>,
     health: Option<Value>,
+    health_reference: Option<health_snapshots::HealthSnapshot>,
+    health_reference_error: Option<String>,
+    last_health_report: Option<String>,
     receipts: Vec<Receipt>,
     task: Option<TaskSlot<BoosterTask>>,
     logs: LogView,
@@ -103,6 +114,19 @@ impl BoosterView {
             catalog: booster::catalog(),
             detect_map: HashMap::new(),
             health: None,
+            health_reference: {
+                let path = paths::reports_dir().join("booster-reference.json");
+                health_snapshots::load_reference(&path).ok()
+            },
+            health_reference_error: {
+                let path = paths::reports_dir().join("booster-reference.json");
+                if path.exists() {
+                    health_snapshots::load_reference(&path).err()
+                } else {
+                    None
+                }
+            },
+            last_health_report: None,
             receipts: Vec::new(),
             task: None,
             logs: LogView::default(),
@@ -212,6 +236,9 @@ impl BoosterView {
         let detect_map = self.detect_map.clone();
         let receipts = self.receipts.clone();
         let health = self.health.clone();
+        let health_reference = self.health_reference.clone();
+        let health_reference_error = self.health_reference_error.clone();
+        let last_health_report = self.last_health_report.clone();
         let startup_items = self.startup_items.clone();
         let admin = self.admin;
         let busy = self.busy();
@@ -274,6 +301,46 @@ impl BoosterView {
                 // ---------------------- saude do sistema ----------------------
                 widgets::card(ui, "Saúde do sistema", |ui| {
                     health_card(ui, health.as_ref());
+                    ui.add_space(8.0);
+                    ui.separator();
+                    if let Some(reference) = &health_reference {
+                        widgets::hint(
+                            ui,
+                            &format!("Referência salva em {}", reference.captured_at),
+                        );
+                    } else if let Some(error) = &health_reference_error {
+                        ui.label(
+                            RichText::new(format!("A referência anterior não pôde ser lida: {error}. Registre uma nova para substituí-la."))
+                                .color(WARN)
+                                .size(11.5),
+                        );
+                    } else {
+                        widgets::hint(ui, "Registre uma referência antes de aplicar mudanças para comparar as métricas depois.");
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        let label = if health_reference.is_some() || health_reference_error.is_some() {
+                            "Atualizar referência"
+                        } else {
+                            "Registrar referência"
+                        };
+                        if ui
+                            .add_enabled(!busy, egui::Button::new(label))
+                            .on_hover_text("Salva a coleta atual em data/reports/booster-reference.json. Uma referência existente só é substituída após este clique.")
+                            .clicked()
+                        {
+                            intent.capture_health_reference = true;
+                        }
+                        if ui
+                            .add_enabled(!busy && health_reference.is_some(), egui::Button::new("Comparar com agora"))
+                            .on_hover_text("Faz uma nova coleta e gera um relatório Markdown local. A comparação não prova causalidade.")
+                            .clicked()
+                        {
+                            intent.compare_health_now = true;
+                        }
+                    });
+                    if let Some(name) = &last_health_report {
+                        widgets::hint(ui, &format!("Último relatório: {name} (data/reports)"));
+                    }
                 });
                 ui.add_space(10.0);
 
@@ -388,6 +455,12 @@ impl BoosterView {
             })
             .inner;
 
+        if intent.capture_health_reference {
+            self.start_health_reference();
+        }
+        if intent.compare_health_now {
+            self.start_health_comparison();
+        }
         if intent.reload_receipts {
             self.receipts = safety::list_receipts();
         }
@@ -436,6 +509,15 @@ impl BoosterView {
                     ));
                 }
             }
+            Ok(BoosterTask::HealthReferenceSaved { snapshot }) => {
+                self.health_reference = Some(snapshot);
+                self.health_reference_error = None;
+                toasts.ok("Referência da saúde do sistema salva em data/reports.");
+            }
+            Ok(BoosterTask::HealthCompared { report_name }) => {
+                self.last_health_report = Some(report_name.clone());
+                toasts.ok(format!("Comparação salva: {report_name}"));
+            }
             Ok(BoosterTask::Applied { title, result }) => {
                 match result {
                     Ok(receipt_id) => toasts.ok(format!("Aplicado: {title} — recibo {receipt_id}")),
@@ -454,6 +536,53 @@ impl BoosterView {
             }
             Err(e) => toasts.err(format!("Falha na tarefa do booster: {e}")),
         }
+    }
+
+    fn start_health_reference(&mut self) {
+        if self.task.is_some() {
+            return;
+        }
+        let path = paths::reports_dir().join("booster-reference.json");
+        self.task = Some(TaskSlot::spawn("Registrar referência da saúde", move |tctx, _p| {
+            tctx.log("Coletando a saúde atual do sistema…");
+            let raw = booster::health();
+            let snapshot = health_snapshots::from_health_json(
+                &raw,
+                chrono::Local::now().to_rfc3339(),
+            )?;
+            health_snapshots::save_reference(&path, &snapshot)?;
+            tctx.log("Referência local salva.");
+            Ok(BoosterTask::HealthReferenceSaved { snapshot })
+        }));
+    }
+
+    fn start_health_comparison(&mut self) {
+        if self.task.is_some() {
+            return;
+        }
+        let Some(before) = self.health_reference.clone() else {
+            return;
+        };
+        self.task = Some(TaskSlot::spawn("Comparar saúde do sistema", move |tctx, _p| {
+            tctx.log("Coletando uma nova amostra de saúde…");
+            let raw = booster::health();
+            let after = health_snapshots::from_health_json(
+                &raw,
+                chrono::Local::now().to_rfc3339(),
+            )?;
+            let path = health_snapshots::write_comparison_report(
+                &paths::reports_dir(),
+                &before,
+                &after,
+            )?;
+            let report_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| "Nome do relatório inválido".to_string())?
+                .to_string();
+            tctx.log(format!("Relatório salvo: {report_name}"));
+            Ok(BoosterTask::HealthCompared { report_name })
+        }));
     }
 
     /// Detecta todos os tweaks + saude do sistema + recibos em background.
@@ -1295,54 +1424,65 @@ fn health_card(ui: &mut egui::Ui, health: Option<&Value>) {
         return;
     }
 
-    let ram_total = v.get("ram_total_mb").and_then(|x| x.as_u64()).unwrap_or(0);
-    let ram_free = v.get("ram_free_mb").and_then(|x| x.as_u64()).unwrap_or(0);
-    let disk_free = v
-        .get("disk_free_gb")
-        .and_then(|x| x.as_f64())
-        .unwrap_or(0.0);
-    let disk_used = v
-        .get("disk_used_gb")
-        .and_then(|x| x.as_f64())
-        .unwrap_or(0.0);
-    let startup = v.get("startup_count").and_then(|x| x.as_u64()).unwrap_or(0);
-    let defender = v
-        .get("defender_on")
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let pending = v
-        .get("pending_reboot")
-        .and_then(|x| x.as_bool())
-        .unwrap_or(false);
-    let uptime = v
-        .get("uptime_seconds")
-        .and_then(|x| x.as_i64())
-        .unwrap_or(0);
+    let ram_total = v.get("ram_total_mb").and_then(|x| x.as_u64());
+    let ram_free = v.get("ram_free_mb").and_then(|x| x.as_u64());
+    let disk_free = v.get("disk_free_gb").and_then(|x| x.as_f64());
+    let disk_used = v.get("disk_used_gb").and_then(|x| x.as_f64());
+    let startup = v.get("startup_count").and_then(|x| x.as_u64());
+    let defender = v.get("defender_on").and_then(|x| x.as_bool());
+    let pending = v.get("pending_reboot").and_then(|x| x.as_bool());
+    let uptime = v.get("uptime_seconds").and_then(|x| x.as_i64());
 
-    if ram_total > 0 {
-        let pct = ((ram_free as f64 / ram_total as f64) * 100.0).clamp(0.0, 100.0);
-        widgets::kv(ui, "RAM total:", &format!("{ram_total} MB"));
-        widgets::kv(ui, "RAM livre:", &format!("{ram_free} MB ({pct:.0}%)"));
-    }
-    if disk_free > 0.0 || disk_used > 0.0 {
-        widgets::kv(ui, "Disco livre:", &format!("{disk_free:.1} GB"));
-        widgets::kv(ui, "Disco usado:", &format!("{disk_used:.1} GB"));
-    }
-    widgets::kv(ui, "Itens de inicialização:", &startup.to_string());
-    widgets::kv(ui, "Ligado há:", &format_uptime(uptime));
-
-    ui.horizontal(|ui| {
-        if defender {
-            widgets::badge(ui, "Defender: proteção em tempo real ativa", OK);
-        } else {
-            widgets::badge(ui, "Defender: proteção em tempo real inativa", ERR);
+    let ram_free_text = match (ram_total, ram_free) {
+        (Some(total), Some(free)) if total > 0 => {
+            let pct = ((free as f64 / total as f64) * 100.0).clamp(0.0, 100.0);
+            format!("{free} MB ({pct:.0}%)")
         }
-        if pending {
-            widgets::badge(ui, "Reinício pendente", WARN);
-        } else {
-            widgets::badge(ui, "Sem reinício pendente", MUTED);
+        (_, value) => display_u64_metric(value, " MB"),
+    };
+    widgets::kv(ui, "RAM total:", &display_u64_metric(ram_total, " MB"));
+    widgets::kv(ui, "RAM livre:", &ram_free_text);
+    widgets::kv(ui, "Disco livre:", &display_f64_metric(disk_free, " GB"));
+    widgets::kv(ui, "Disco usado:", &display_f64_metric(disk_used, " GB"));
+    widgets::kv(
+        ui,
+        "Itens de inicialização:",
+        &startup
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| "Não disponível".to_string()),
+    );
+    widgets::kv(
+        ui,
+        "Ligado há:",
+        &uptime
+            .map(format_uptime)
+            .unwrap_or_else(|| "Não disponível".to_string()),
+    );
+
+    ui.horizontal_wrapped(|ui| {
+        match defender {
+            Some(true) => widgets::badge(ui, "Defender: proteção em tempo real ativa", OK),
+            Some(false) => widgets::badge(ui, "Defender: proteção em tempo real inativa", ERR),
+            None => widgets::badge(ui, "Defender: estado indisponível", WARN),
+        }
+        match pending {
+            Some(true) => widgets::badge(ui, "Reinício pendente", WARN),
+            Some(false) => widgets::badge(ui, "Sem reinício pendente", MUTED),
+            None => widgets::badge(ui, "Reinício: estado indisponível", WARN),
         }
     });
+}
+
+fn display_u64_metric(value: Option<u64>, unit: &str) -> String {
+    value
+        .map(|number| format!("{number}{unit}"))
+        .unwrap_or_else(|| "Não disponível".to_string())
+}
+
+fn display_f64_metric(value: Option<f64>, unit: &str) -> String {
+    value
+        .map(|number| format!("{number:.1}{unit}"))
+        .unwrap_or_else(|| "Não disponível".to_string())
 }
 
 fn format_uptime(secs: i64) -> String {
