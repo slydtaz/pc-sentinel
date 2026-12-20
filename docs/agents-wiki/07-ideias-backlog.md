@@ -6,10 +6,14 @@
 - Agendamento de manutenção (Task Scheduler + CLI `pc-sentinel.exe --task ...`) com tarefa reversível e confirmação.
 - Quarentena/restauração pela UI (lista manifestos, restaurar arquivo, abrir pasta).
 - Timeline/histórico visual de execuções do Tron e scans com desfecho, duração e filtros.
-- Antes/depois do Booster (snapshot de saúde + comparação honesta).
+- (Implementado no PR #2 em andamento) Antes/depois do Booster: snapshot local + comparação honesta da saúde do sistema.
 - Relatório consolidado da máquina (Markdown/JSON com Defender, discos, inicialização, Tron, scans, updates, sons/config — sem segredos).
 - Validação de atualização do Tron e auto-update do PC Sentinel ponta a ponta + rollback testado.
 - Testes de UI/smoke automatizados (captura/simulação) e ampliação de testes para novas funções.
+
+## Implementado nesta rodada
+- Comparação local da saúde do Booster: referência persistida, coleta posterior e relatório Markdown com diferenças observadas e aviso explícito de não causalidade.
+- Estado tri-state do Defender e métricas ausentes como indisponíveis, sem converter falha de consulta em falso “desativado”.
 
 ## UX/UI
 - Onboarding curto na primeira execução; dicas contextuais; atalhos de teclado (F5, Esc, Ctrl+Tab, Ctrl+F); tema claro/escuro; escala de fonte.
