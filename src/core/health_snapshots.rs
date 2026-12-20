@@ -438,7 +438,7 @@ mod tests {
         .unwrap();
         assert!(load_reference(&unknown_path)
             .unwrap_err()
-            .contains("versão"));
+            .contains("Versão"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
