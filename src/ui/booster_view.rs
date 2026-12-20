@@ -106,6 +106,8 @@ pub struct BoosterView {
     syncing: Option<String>,
     /// Programas de inicializacao (leitura do registro/pastas).
     startup_items: Vec<startup::StartupItem>,
+    startup_query: String,
+    startup_status_filter: Option<bool>,
 }
 
 impl BoosterView {
@@ -137,6 +139,8 @@ impl BoosterView {
             last_refresh: None,
             syncing: None,
             startup_items: Vec::new(),
+            startup_query: String::new(),
+            startup_status_filter: None,
         }
     }
 
@@ -240,6 +244,8 @@ impl BoosterView {
         let health_reference_error = self.health_reference_error.clone();
         let last_health_report = self.last_health_report.clone();
         let startup_items = self.startup_items.clone();
+        let mut startup_query = self.startup_query.clone();
+        let mut startup_status_filter = self.startup_status_filter;
         let admin = self.admin;
         let busy = self.busy();
         // Estado de sincronizacao: o tweak em Applying mostra spinner; os
@@ -387,14 +393,73 @@ impl BoosterView {
                     );
                     ui.add_space(6.0);
                     if startup_items.is_empty() {
-                        widgets::hint(ui, "nenhum item de inicialização encontrado.");
+                        widgets::hint(ui, "Nenhum item de inicialização foi encontrado.");
                     } else {
                         let total = startup_items.len();
                         let ativos = startup_items.iter().filter(|i| i.enabled).count();
+                        let desativados = total.saturating_sub(ativos);
                         widgets::badge(ui, &format!("{ativos} de {total} habilitados"), OK);
+                        widgets::hint(
+                            ui,
+                            &format!("{desativados} desabilitados · busca local por nome, comando, escopo ou pasta"),
+                        );
                         ui.add_space(4.0);
-                        for item in &startup_items {
-                            startup_row(ui, item, busy, admin, &mut intent);
+
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Buscar:");
+                            let width = ui.available_width().min(360.0);
+                            ui.add_sized(
+                                [width, 30.0],
+                                egui::TextEdit::singleline(&mut startup_query)
+                                    .hint_text("Nome, comando ou local"),
+                            );
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Estado:");
+                            ui.selectable_value(&mut startup_status_filter, None, "Todos");
+                            ui.selectable_value(
+                                &mut startup_status_filter,
+                                Some(true),
+                                format!("Habilitados ({ativos})"),
+                            );
+                            ui.selectable_value(
+                                &mut startup_status_filter,
+                                Some(false),
+                                format!("Desabilitados ({desativados})"),
+                            );
+                            if !startup_query.is_empty() || startup_status_filter.is_some() {
+                                if ui.small_button("Limpar filtros").clicked() {
+                                    startup_query.clear();
+                                    startup_status_filter = None;
+                                }
+                            }
+                        });
+
+                        let filtered: Vec<_> = startup_items
+                            .iter()
+                            .filter(|item| {
+                                startup::matches_filter(
+                                    item,
+                                    &startup_query,
+                                    startup_status_filter,
+                                )
+                            })
+                            .collect();
+                        ui.label(
+                            RichText::new(format!("Exibindo {} de {total} itens", filtered.len()))
+                                .color(MUTED)
+                                .size(11.5),
+                        );
+                        ui.add_space(4.0);
+                        if filtered.is_empty() {
+                            widgets::hint(
+                                ui,
+                                "Nenhum item corresponde aos filtros. Ajuste a busca ou limpe os filtros.",
+                            );
+                        } else {
+                            for item in filtered {
+                                startup_row(ui, item, busy, admin, &mut intent);
+                            }
                         }
                     }
                     ui.add_space(6.0);
@@ -454,6 +519,9 @@ impl BoosterView {
                 intent
             })
             .inner;
+
+        self.startup_query = startup_query;
+        self.startup_status_filter = startup_status_filter;
 
         if intent.capture_health_reference {
             self.start_health_reference();
