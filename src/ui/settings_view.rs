@@ -1220,7 +1220,7 @@ fn sound_combo(ui: &mut egui::Ui, value: &mut String, label: &str) {
             .iter()
             .find(|(id, _)| *id == a)
             .map(|(_, label)| (*label).to_string())
-            .unwrap_or(a),
+            .unwrap_or_else(|| a.clone()),
         crate::core::sound::SoundKind::Custom(p) => {
             format!(
                 "Personalizado ({})",
