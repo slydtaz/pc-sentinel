@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, beta/testes-v1.2]
   pull_request:
     branches: [main]
 
@@ -53,3 +53,21 @@ jobs:
 
       - name: Build release
         run: cargo build --release
+
+      - name: Preparar assets beta
+        if: github.ref == 'refs/heads/beta/testes-v1.2'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          Copy-Item target/release/pc-sentinel.exe release-assets/pc-sentinel.exe
+          $hash = (Get-FileHash release-assets/pc-sentinel.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  pc-sentinel.exe" | Set-Content release-assets/SHA256SUMS.txt -Encoding ascii
+
+      - name: Publicar artifact beta para teste
+        if: github.ref == 'refs/heads/beta/testes-v1.2'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pc-sentinel-v1.2.0-beta.1
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 14
