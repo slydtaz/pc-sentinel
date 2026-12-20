@@ -44,6 +44,7 @@ pub fn install_theme(ctx: &Context) {
     v.widgets.hovered.weak_bg_fill = Color32::from_rgb(44, 54, 68);
     v.widgets.active.bg_fill = Color32::from_rgb(52, 66, 86);
     style.visuals = v;
+    style.interaction.selectable_labels = false;
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(12.0, 7.0);
     style.spacing.interact_size.y = 30.0;
@@ -66,6 +67,7 @@ pub fn install_theme(ctx: &Context) {
 }
 
 /// Cartao com titulo e conteudo; ocupa sempre a largura disponivel.
+/// Cabecalho com barra de acento e divisor para demarcar claramente cada bloco na rolagem.
 pub fn card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::new()
         .fill(CARD)
@@ -74,11 +76,109 @@ pub fn card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner_margin(egui::Margin::same(14))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(title).strong().size(15.0).color(TEXT));
-            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let (bar, _) = ui.allocate_exact_size(egui::vec2(3.0, 15.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(bar, egui::CornerRadius::same(2), ACCENT);
+                ui.add_space(2.0);
+                ui.label(RichText::new(title).strong().size(15.0).color(TEXT));
+            });
+            ui.add_space(4.0);
+            let (line, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(line, egui::CornerRadius::ZERO, BORDER);
+            ui.add_space(8.0);
             add(ui)
         })
         .inner
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+}
+
+/// Interruptor (switch) animado no estilo de apps de seguranca modernos.
+/// Clique alterna o valor. Texto ao redor NAO e clicavel; apenas o switch e o controle.
+pub fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(40.0, 22.0), egui::Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::Checkbox,
+            true,
+            *on,
+            if *on { "ligado" } else { "desligado" },
+        )
+    });
+    if ui.is_rect_visible(rect) {
+        let anim_id = resp.id.with("pcs-switch-anim");
+        let t = ui.ctx().animate_bool_with_time(anim_id, *on, 0.12);
+        let track = lerp_color(Color32::from_rgb(58, 69, 86), ACCENT_BTN, t);
+        let p = ui.painter();
+        p.rect_filled(rect, egui::CornerRadius::same(11), track);
+        if resp.hovered() {
+            p.rect_stroke(
+                rect,
+                egui::CornerRadius::same(11),
+                Stroke::new(1.0_f32, tint(TEXT, 140)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if resp.has_focus() {
+            p.rect_stroke(
+                rect.expand(2.0),
+                egui::CornerRadius::same(13),
+                Stroke::new(1.5_f32, ACCENT),
+                egui::StrokeKind::Outside,
+            );
+        }
+        let knob_x = rect.left() + 11.0 + (rect.width() - 22.0) * t;
+        p.circle_filled(egui::pos2(knob_x, rect.center().y), 8.5, Color32::WHITE);
+        if *on {
+            p.circle_filled(egui::pos2(knob_x, rect.center().y), 2.2, ACCENT_BTN);
+        }
+    }
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Linha de opcao booleana: interruptor a esquerda + titulo e descricao curta (texto nao-interativo).
+/// `tip` vira tooltip no interruptor e na linha. Retorna a Response do switch (use `.changed()`).
+pub fn switch_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    desc: &str,
+    on: &mut bool,
+    tip: &str,
+) -> egui::Response {
+    let row = ui.horizontal(|ui| {
+        let r = switch(ui, on);
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.label(RichText::new(title).size(13.0).color(TEXT));
+            if !desc.is_empty() {
+                ui.label(RichText::new(desc).size(11.5).color(TEXT_SEC));
+            }
+        });
+        r
+    });
+    let resp = row.inner;
+    if tip.is_empty() {
+        resp
+    } else {
+        let resp = resp.on_hover_text(tip);
+        row.response.on_hover_text(tip);
+        resp
+    }
 }
 
 pub fn badge(ui: &mut Ui, text: &str, color: Color32) {
@@ -412,7 +512,11 @@ pub fn task_panel<T: Send + 'static>(ui: &mut Ui, slot: &TaskSlot<T>) {
                         .color(MUTED)
                         .size(12.0),
                 );
-                if ui.button("Cancelar").clicked() {
+                if ui
+                    .button("Cancelar")
+                    .on_hover_text("Cancela a tarefa em andamento e encerra o processo auxiliar; nada é salvo pela metade.")
+                    .clicked()
+                {
                     slot.cancel();
                 }
             });

@@ -496,12 +496,8 @@ pub fn analyze_dependencies(
             return Err("cancelado".into());
         }
         step += 1;
-        if step % 10 == 0 {
-            progress(
-                step,
-                total_steps,
-                &format!("Lendo imports PE {}/{}", step, total_steps),
-            );
+        if step % 10 == 0 || step >= total_steps {
+            progress(step, total_steps, "Lendo imports PE");
         }
         let rel = rel_of(p);
         match parse_pe_file(p) {
@@ -575,12 +571,8 @@ pub fn analyze_dependencies(
             return Err("cancelado".into());
         }
         step += 1;
-        if step % 50 == 0 {
-            progress(
-                step,
-                total_steps,
-                &format!("Analisando comportamento {}/{}", step, total_steps),
-            );
+        if step % 50 == 0 || step >= total_steps {
+            progress(step, total_steps, "Analisando scripts e ativadores");
         }
         let name = p
             .file_name()
@@ -674,11 +666,15 @@ pub fn analyze_dependencies(
     }
 
     // Assinaturas de instaladores/ativadores PE
+    if task.map(|t| t.cancelled()).unwrap_or(false) {
+        return Err("cancelado".into());
+    }
     let sigs_owned: HashMap<String, String>;
     let sigs: &HashMap<String, String> = if let Some(s) = signatures {
         s
     } else {
-        sigs_owned = scanners::authenticode_batch(&installer_paths);
+        // Sem mapa de assinaturas: consulta os instaladores em lote (com cancelamento).
+        sigs_owned = scanners::authenticode_batch_with_progress(&installer_paths, task, progress)?;
         &sigs_owned
     };
     for p in &installer_paths {

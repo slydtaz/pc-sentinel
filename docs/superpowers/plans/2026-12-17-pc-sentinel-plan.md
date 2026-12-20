@@ -6,13 +6,13 @@
 
 **Architecture:** Rust edition 2021 (lib `pc_sentinel` + bin `pc-sentinel`) com GUI **egui/eframe 0.31.1** (glow/default_fonts, sem WebView) como cockpit; PowerShell 7/5.1 e ferramentas nativas/Tron como motor; tarefas em thread com log ao vivo (`tasks::TaskCtx`); toda alteração de sistema gera recibo em `data/backups/` para reversão. O core (`src/core/`) já está implementado e testado; a UI (`src/ui/`) é a etapa em aberto.
 
-**Tech Stack:** Rust 1.80+ (edition 2021), eframe/egui 0.31.1, serde/serde_json, ureq 2.12 (native-tls), rusqlite 0.32 (bundled), chrono, winreg 0.52, windows-sys 0.59 (DPAPI/ShellExecuteW/IsUserAnAdmin), sha2, base64, walkdir, regex; PowerShell 7.7/5.1, MpCmdRun, TronScript 12.0.8 local, snapshot do LevelDB do Hydra, GitHub API, VirusTotal API v3. Testes: `cargo test --lib` (150 testes unitários inline).
+**Tech Stack:** Rust 1.80+ (edition 2021), eframe/egui 0.31.1, serde/serde_json, ureq 2.12 (native-tls), rusqlite 0.32 (bundled), chrono, winreg 0.52, windows-sys 0.59 (DPAPI/ShellExecuteW/IsUserAnAdmin), sha2, base64, walkdir, regex; PowerShell 7.7/5.1, MpCmdRun, TronScript 12.0.8 local, snapshot do LevelDB do Hydra, GitHub API, VirusTotal API v3. Testes: `cargo test --lib` (174 testes unitários inline).
 
 **Spec:** `docs/superpowers/specs/2026-12-17-pc-sentinel-design.md`
 
 **Status:** aprovado - revisado por agente principal em 2026-12-18 (revisão Rust + estado final do código)
 
-**Estado real em 2026-12-19:** o **core** (`src/core/`, 14 módulos) recebeu as correções do review; a **UI está completa** em `src/ui/` (shell + 6 views) com polimento visual (ícones vetoriais, LED de estado, cartões full-width), `cargo fmt` aplicado e **150 testes unitários verdes** (`cargo test --lib`). `README.md`, `LICENSE` (MIT), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `scripts/install-shortcut.ps1` e `.github/` (CI em Rust, Dependabot, templates) também estão prontos. Commits: `1fdd045` (UI + correções + open source), `86ba81a` (polimento visual + extras), `ea232d5` (suporte ao Hydra 5 lendo `hydralauncher-native/hydra-db` com fallback no legado) e `e320cdc` (ajuste de teste para CI). **O repositório público está no GitHub** em https://github.com/slydtaz/pc-sentinel (MIT, Issues, Discussions, Dependabot e CI em GitHub Actions). Os itens marcados abaixo refletem esse estado.
+**Estado real em 2026-12-19:** o **core** (`src/core/`, 14 módulos) recebeu as correções do review; a **UI está completa** em `src/ui/` (shell + 6 views) com polimento visual (ícones vetoriais, LED de estado, cartões full-width), `cargo fmt` aplicado e **174 testes unitários verdes** (`cargo test --lib`). `README.md`, `LICENSE` (MIT), `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `scripts/install-shortcut.ps1` e `.github/` (CI em Rust, Dependabot, templates) também estão prontos. Commits: `1fdd045` (UI + correções + open source), `86ba81a` (polimento visual + extras), `ea232d5` (suporte ao Hydra 5 lendo `hydralauncher-native/hydra-db` com fallback no legado) e `e320cdc` (ajuste de teste para CI). **O repositório público está no GitHub** em https://github.com/slydtaz/pc-sentinel (MIT, Issues, Discussions, Dependabot e CI em GitHub Actions). Os itens marcados abaixo refletem esse estado.
 
 ## Global Constraints
 
@@ -30,7 +30,7 @@
 - Toda comparação de versão usa parser semver simplificado (tupla de inteiros); nunca hardcodar build 19045.
 - Segredos em `data/config.json` com prefixo `dpapi:`; `data/` e `target/` no `.gitignore`.
 - Toolchain: CI em **MSVC no `windows-latest`**; localmente esta máquina usa override GNU (gcc) porque o linker MSVC não está instalado — **não** fixar toolchain em `rust-toolchain.toml`.
-- Testes: `cargo test --lib` na raiz do repo (150 testes verdes).
+- Testes: `cargo test --lib` na raiz do repo (174 testes verdes).
 
 ## Review Focus
 
@@ -226,7 +226,7 @@
 
 - [x] `README.md` pt-BR (o que é, como compilar (`cargo build --release`) e rodar, o que cada frente faz, limites honestos, como configurar a chave do VT, o que o botão de updates faz) + `LICENSE` (MIT) + `CONTRIBUTING.md` + `CODE_OF_CONDUCT.md` + `SECURITY.md` (todos no working tree, sem commit).
 - [x] Script de atalho `scripts/install-shortcut.ps1` (cria "PC Sentinel.lnk" na Área de Trabalho apontando para `target\release\pc-sentinel.exe`, ícone do próprio executável); a criação efetiva do atalho na máquina fica a cargo de quem rodar o script.
-- [x] `cargo fmt` aplicado no código e **150 testes unitários verdes** (`cargo test --lib`).
+- [x] `cargo fmt` aplicado no código e **174 testes unitários verdes** (`cargo test --lib`).
 - [ ] `cargo clippy` sem avisos novos (o CI roda `cargo clippy --all-targets` **sem** `-D warnings`, porque o código ainda produz avisos de estilo como `too_many_arguments`).
 - [ ] Smoke real (somente leitura): abrir a UI, detectar Tron (12.0.8, opções), Hydra (jogos instalados), status do Defender, rodar `updates::check_all` com rede (ou validar offline).
 - [ ] Revisão final por subagente `review` (bugs, regressões, riscos de segurança, critérios não atendidos no design) → corrigir achados → re-rodar testes.

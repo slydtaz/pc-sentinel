@@ -333,7 +333,7 @@ pub fn clean_temp(category_ids: &[String], dry_run: bool) -> CleanResult {
                         freed_bytes: 0,
                         deleted: 0,
                         failed: 1,
-                        details: vec![out.chars().take(300).collect()],
+                        details: vec![proc::clip_text(&out, 300)],
                     }
                 }
             }
@@ -462,7 +462,8 @@ try { $tp = [bool]$s.IsTamperProtected } catch {}
 "#;
     match proc::run_ps_json(script, None, 60) {
         Ok(v) => v,
-        Err(e) => json!({"error": e}),
+        // Mensagem curta: a UI mostra isso dentro do cartao de status.
+        Err(e) => json!({"error": proc::clip_text(&e, 240)}),
     }
 }
 
@@ -489,12 +490,39 @@ $rows = @(Get-MpThreatDetection -ErrorAction SilentlyContinue | Sort-Object Init
     IsActive = [bool]$_.IsActive
   }
 })
-$rows
+if ($rows.Count -eq 0) { [pscustomobject]@{ empty = $true } } else { $rows }
 "#;
     match proc::run_ps_json(script, None, 60) {
-        Ok(v) => as_array(v),
+        Ok(v) => {
+            // Script sem deteccoes devolve o marcador `empty` (um array vazio
+            // nao seria serializado pelo ConvertTo-Json do wrapper).
+            if v.get("empty").and_then(|x| x.as_bool()).unwrap_or(false) {
+                vec![]
+            } else {
+                as_array(v)
+            }
+        }
         Err(_) => vec![],
     }
+}
+
+/// True quando a mensagem indica falta de permissao (acesso negado / 0x80070005).
+fn mentions_access_denied(msg: &str) -> bool {
+    let low = msg.to_lowercase();
+    low.contains("negado")
+        || low.contains("denied")
+        || low.contains("0x80070005")
+        || low.contains("unauthorizedaccess")
+        || low.contains("privil")
+        || low.contains("elevat")
+        || low.contains("requires administrative")
+}
+
+/// Mensagem curta (primeira linha util) de uma saida de PowerShell.
+fn short_error(stderr: &str, stdout: &str) -> String {
+    proc::first_useful_line(stderr)
+        .or_else(|| proc::first_useful_line(stdout))
+        .unwrap_or_else(|| "falha desconhecida".to_string())
 }
 
 pub fn defender_update_signatures(
@@ -505,7 +533,18 @@ pub fn defender_update_signatures(
     if r.ok() {
         Ok("Assinaturas atualizadas".into())
     } else {
-        Err(r.stderr.chars().take(300).collect())
+        let msg = if r.canceled {
+            "cancelado pelo usuário".to_string()
+        } else if r.timed_out {
+            "tempo limite excedido".to_string()
+        } else {
+            short_error(&r.stderr, &r.stdout)
+        };
+        Err(if mentions_access_denied(&msg) {
+            format!("Requer administrador: {}", proc::clip_text(&msg, 180))
+        } else {
+            proc::clip_text(&msg, 300)
+        })
     }
 }
 
@@ -552,6 +591,72 @@ impl ScanOutcome {
     }
 }
 
+/// Linha de status generica do MpCmdRun: NAO e uma deteccao.
+fn is_generic_status(low: &str) -> bool {
+    low.contains("scan starting")
+        || low.contains("scan finished")
+        || low.contains("starting scan")
+        || low.contains("finished scan")
+        || low.contains("scanning")
+        || low.contains("found no")
+        || low.contains("found 0")
+        || low.contains("no threat")
+        || low.contains("threat information")
+        || low.contains("scan type")
+}
+
+/// Extrai as linhas de deteccao da saida do MpCmdRun.
+///
+/// Prioriza o bloco "Threat information:" (linhas `Chave: valor` como
+/// `Name:`/`Threat:`/`Severity:`) e, na ausencia dele, usa as linhas "found ..."
+/// que nao sejam "found no threats"/"found 0". Linhas de status genericas
+/// ("Scan starting", "Scanning ... found no threats", "Threat information:")
+/// nunca viram deteccao.
+fn extract_detections(lines: &[String]) -> Vec<String> {
+    // 1) bloco "Threat information:"
+    let mut in_info = false;
+    let mut info: Vec<String> = Vec::new();
+    for l in lines {
+        let low = l.to_lowercase();
+        if low.contains("threat information") {
+            in_info = true;
+            continue;
+        }
+        if !in_info {
+            continue;
+        }
+        let t = l.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.contains(':') {
+            info.push(t.to_string());
+        } else {
+            in_info = false; // fim do bloco
+        }
+    }
+    if !info.is_empty() {
+        return info;
+    }
+    // 2) linhas "found ..." (ignorando as de status)
+    let mut detections: Vec<String> = Vec::new();
+    for l in lines {
+        let low = l.to_lowercase();
+        if !low.contains("found") {
+            continue;
+        }
+        if is_generic_status(&low) {
+            continue;
+        }
+        let t = l.trim();
+        if t.is_empty() {
+            continue;
+        }
+        detections.push(t.to_string());
+    }
+    detections
+}
+
 /// Roda MpCmdRun. kind: "Quick" | "Full" | "Custom"; path obrigatorio em Custom.
 /// `-DisableRemediation` so tem efeito no scan Custom (limitacao documentada do MpCmdRun).
 pub fn defender_scan(
@@ -561,7 +666,7 @@ pub fn defender_scan(
     task: Option<&TaskCtx>,
     log: &mut dyn FnMut(&str),
 ) -> Result<ScanOutcome, String> {
-    let exe = find_mpcmdrun().ok_or("MpCmdRun.exe nao encontrado")?;
+    let exe = find_mpcmdrun().ok_or("MpCmdRun.exe não encontrado")?;
     let mut args: Vec<String> = vec!["-Scan".into(), "-ScanType".into()];
     let scan_type = match kind {
         "Full" => "2",
@@ -570,9 +675,9 @@ pub fn defender_scan(
     };
     args.push(scan_type.into());
     if kind == "Custom" {
-        let p = path.ok_or("caminho obrigatorio para scan Custom")?;
+        let p = path.ok_or("caminho obrigatório para scan Custom")?;
         if !p.exists() {
-            return Err(format!("caminho do scan nao encontrado: {}", p.display()));
+            return Err(format!("caminho do scan não encontrado: {}", p.display()));
         }
         if disable_remediation {
             args.push("-DisableRemediation".into());
@@ -581,44 +686,40 @@ pub fn defender_scan(
         args.push("-File".into());
         args.push(p.to_string_lossy().into_owned());
     } else if disable_remediation {
-        log("Aviso: -DisableRemediation so vale para scan Custom; no scan rapido/completo o Defender pode remediar.");
+        log("Aviso: -DisableRemediation só vale para scan Custom; no scan rápido/completo o Defender pode remediar.");
     }
     log(&format!("MpCmdRun {} {}", exe.display(), args.join(" ")));
     let r = proc::run_streaming(exe.to_string_lossy().as_ref(), &args, None, &[], task, log);
-    let lines: Vec<String> = r.stdout.lines().map(|s| s.to_string()).collect();
-    let mut detections = Vec::new();
-    for l in &lines {
-        let low = l.to_lowercase();
-        if low.contains("threat")
-            || low.contains("found")
-            || low.contains("detected")
-            || low.contains("ameaça")
-            || low.contains("ameaca")
-        {
-            if !low.contains("no threat") && !low.contains("0 threat") && !low.contains("found 0") {
-                detections.push(l.trim().to_string());
-            }
-        }
+    let stdout_lines: Vec<String> = r.stdout.lines().map(|s| s.trim_end().to_string()).collect();
+    let stderr_lines: Vec<String> = r.stderr.lines().map(|s| s.trim_end().to_string()).collect();
+
+    // So o codigo 2 significa "ameaca encontrada"; qualquer outro codigo NAO vira deteccao.
+    let mut detections: Vec<String> = Vec::new();
+    if r.code == 2 {
+        detections = extract_detections(&stdout_lines);
+        detections.truncate(20);
     }
-    let tail: Vec<String> = lines
-        .iter()
-        .rev()
-        .take(25)
-        .cloned()
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    if r.code != 0 && !r.stderr.trim().is_empty() {
-        log(&format!("MpCmdRun codigo {}: {}", r.code, r.stderr.trim()));
+
+    // Tail curto: ultimas linhas uteis do stdout + do stderr.
+    let mut tail: Vec<String> = Vec::new();
+    tail.extend(stdout_lines.iter().rev().take(12).cloned());
+    tail.extend(stderr_lines.iter().rev().take(6).cloned());
+    tail.reverse();
+
+    if r.code != 0 && r.code != 2 {
+        let msg = short_error(&r.stderr, &r.stdout);
+        log(&format!(
+            "MpCmdRun falhou (código {}): {}",
+            r.code,
+            proc::clip_text(&msg, 200)
+        ));
+    } else if r.code == 2 {
+        log("MpCmdRun: ameaça encontrada (código 2)");
     }
+
     Ok(ScanOutcome {
         exit_code: r.code,
-        output_tail: if tail.is_empty() {
-            r.stderr.lines().map(|s| s.to_string()).collect()
-        } else {
-            tail
-        },
+        output_tail: tail,
         detections,
         canceled: r.canceled,
         timed_out: r.timed_out,
@@ -628,21 +729,43 @@ pub fn defender_scan(
 
 pub fn defender_remove_threat(ids: &[i64]) -> Result<String, String> {
     if ids.is_empty() {
-        return Err("nenhuma ameaca selecionada".into());
+        return Err("nenhuma ameaça selecionada".into());
     }
-    let list = ids
-        .iter()
-        .map(|i| i.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    let script = format!(
-        "foreach ($id in @({list})) {{ Remove-MpThreat -ThreatID $id -ErrorAction Stop }}; 'ok'"
-    );
-    let (ok, out) = proc::run_ps(&script, None, 120);
-    if ok {
-        Ok("Ameaças removidas".into())
+    // Tolerante: tenta cada id individualmente e acumula as falhas, em vez de
+    // parar no primeiro erro (`-ErrorAction Stop` no meio do laco).
+    let mut removed = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+    for &id in ids {
+        let script = format!("Remove-MpThreat -ThreatID {id} -ErrorAction Stop; 'ok'");
+        let (ok, out) = proc::run_ps(&script, None, 120);
+        if ok {
+            removed += 1;
+        } else {
+            let msg = short_error(&out, "");
+            failures.push(format!("{id}: {}", proc::clip_text(&msg, 120)));
+        }
+    }
+    if removed == 0 {
+        let first = failures.first().cloned().unwrap_or_default();
+        let msg = if mentions_access_denied(&first) {
+            format!("Requer administrador: {first}")
+        } else {
+            first
+        };
+        Err(proc::clip_text(&msg, 300))
+    } else if !failures.is_empty() {
+        let lista = failures
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("; ");
+        Ok(format!(
+            "{removed} removida(s); {} falharam: {lista}",
+            failures.len()
+        ))
     } else {
-        Err(out.chars().take(400).collect())
+        Ok("Ameaças removidas".into())
     }
 }
 
@@ -692,10 +815,14 @@ if ($null -eq $last) { throw 'nenhum ponto de restauracao encontrado apos a tent
             log(&msg);
             Ok(msg)
         }
-        Err(e) => Err(format!(
-            "falha ao criar ponto: {}",
-            e.chars().take(400).collect::<String>()
-        )),
+        Err(e) => {
+            let msg = proc::clip_text(&e, 240);
+            if mentions_access_denied(&msg) {
+                Err(format!("Requer administrador: {msg}"))
+            } else {
+                Err(format!("falha ao criar ponto: {msg}"))
+            }
+        }
     }
 }
 
@@ -777,7 +904,8 @@ pub fn dns_flush() -> Result<String, String> {
     if r.ok() {
         Ok("Cache DNS limpo".into())
     } else {
-        Err(r.stderr.chars().take(300).collect())
+        let msg = short_error(&r.stderr, &r.stdout);
+        Err(proc::clip_text(&msg, 240))
     }
 }
 
@@ -946,6 +1074,56 @@ mod tests {
         assert!(pattern_match("thumbcache_256.db", "thumbcache_*.db"));
         assert!(!pattern_match("outro.db", "thumbcache_*.db"));
         assert!(pattern_match("icone.ICO", "icone.ico"));
+    }
+
+    #[test]
+    fn detect_only_ignores_generic_status_lines() {
+        let lines: Vec<String> = [
+            "Scan starting...",
+            "Scanning C:\\Users\\Maria\\Downloads found no threats",
+            "Scan finished.",
+            "Threat information:",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert!(
+            extract_detections(&lines).is_empty(),
+            "linhas de status nao podem virar deteccao"
+        );
+    }
+
+    #[test]
+    fn detect_only_uses_threat_information_block() {
+        let lines: Vec<String> = [
+            "Scan starting...",
+            "Threat information:",
+            "\tName: HackTool:Win32/Eicar",
+            "\tSeverity: High",
+            "Scan finished.",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let det = extract_detections(&lines);
+        assert_eq!(det.len(), 2, "det: {det:?}");
+        assert!(det[0].contains("HackTool"), "det: {det:?}");
+    }
+
+    #[test]
+    fn detect_only_uses_found_line_without_info_block() {
+        let lines: Vec<String> = vec!["Threats found: 1".to_string()];
+        let det = extract_detections(&lines);
+        assert_eq!(det.len(), 1, "det: {det:?}");
+        assert!(det[0].contains("Threats found"), "det: {det:?}");
+    }
+
+    #[test]
+    fn access_denied_is_detected_in_messages() {
+        assert!(mentions_access_denied("Acesso negado."));
+        assert!(mentions_access_denied("Win32Exception 0x80070005"));
+        assert!(mentions_access_denied("Access is denied"));
+        assert!(!mentions_access_denied("assinatura atualizada"));
     }
 
     #[test]

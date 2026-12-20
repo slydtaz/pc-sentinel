@@ -1,6 +1,14 @@
 //! View do booster reversivel: catalogo de tweaks, deteccao ao vivo, aplicacao com recibo e reversao.
+//!
+//! Tweaks reversiveis (registro, servico, plano de energia, hibernacao, CompactOS) usam um
+//! interruptor que representa o estado JA detectado no Windows:
+//!   - ligar   -> aplica o tweak (mesmo fluxo de confirmacao de antes) e grava um recibo;
+//!   - desligar-> reverte ao estado ANTERIOR usando o recibo mais recente do tweak.
+//! Acoes sob demanda (limpeza, flush de DNS) continuam com botao "Executar agora" e a remocao
+//! de pacote UWP (irreversivel) continua com botao vermelho "Remover".
 use super::widgets::{
-    self, ConfirmAnswer, ConfirmState, LogView, TaskSlot, Toasts, ACCENT, ERR, MUTED, OK, WARN,
+    self, ConfirmAnswer, ConfirmState, LogView, TaskSlot, Toasts, ACCENT, BORDER, CARD_HI, ERR,
+    MUTED, OK, TEXT, TEXT_SEC, WARN,
 };
 use crate::core::config::Config;
 use crate::core::safety::Receipt;
@@ -32,8 +40,15 @@ enum BoosterTask {
 
 /// Acao pedida pelo usuario (ainda sujeita a confirmacao).
 enum BoosterAction {
+    /// Liga um tweak (switch OFF -> ON): aplica e grava um recibo.
     Apply(String),
+    /// Reverte um recibo pedido explicitamente no cartao de recibos.
     Revert(String, String),
+    /// Desliga um tweak ja aplicado (switch ON -> OFF): reverte o recibo mais recente dele.
+    TurnOff {
+        receipt_id: String,
+        tweak_title: String,
+    },
 }
 
 /// Intencoes coletadas pela UI durante o frame (evita capturar `&mut self` dentro do ScrollArea).
@@ -156,6 +171,8 @@ impl BoosterView {
         let health = self.health.clone();
         let admin = self.admin;
         let busy = self.busy();
+        // Ha confirmacao aberta: os controles ficam travados para nao empilhar acoes.
+        let locked = self.confirm.is_some();
 
         let intent = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -214,15 +231,18 @@ impl BoosterView {
                 widgets::card(ui, "Tweaks do catálogo", |ui| {
                     widgets::hint(
                         ui,
-                        "Cada linha mostra o estado real detectado agora no Windows. \"Aplicar\" abre uma \
-                         confirmação com o risco e o que será gravado no recibo.",
+                        "Cada linha mostra o estado real detectado agora no Windows. O interruptor liga e \
+                         desliga o tweak: desligar volta ao estado anterior usando o recibo gravado em \
+                         data/backups. Remoções de pacotes UWP e ações sob demanda não têm interruptor.",
                     );
                     ui.add_space(6.0);
                     let groups = group_by_category(&catalog);
                     for (cat, items) in &groups {
                         ui.add_space(6.0);
                         ui.label(RichText::new(cat.as_str()).strong().size(13.0).color(ACCENT));
-                        if let Some(a) = tweak_list_ui(ui, items, &detect_map, busy, admin) {
+                        if let Some(a) =
+                            tweak_list_ui(ui, items, &detect_map, &receipts, busy, admin, locked)
+                        {
                             intent.action = Some(a);
                         }
                     }
@@ -408,6 +428,10 @@ impl BoosterView {
         match action {
             BoosterAction::Apply(id) => self.start_apply(id),
             BoosterAction::Revert(id, title) => self.start_revert(id, title),
+            BoosterAction::TurnOff {
+                receipt_id,
+                tweak_title,
+            } => self.start_revert(receipt_id, tweak_title),
         }
     }
 
@@ -441,20 +465,43 @@ impl BoosterView {
                     );
                 }
 
-                let danger = info.risk != "baixo";
+                // Remocao de UWP e tweaks reversiveis tem textos proprios (o botao virou interruptor).
+                let (title, ok) = if info.uwp {
+                    (format!("Remover: {}", info.title), "Remover")
+                } else {
+                    (format!("Ativar: {}", info.title), "Ativar")
+                };
+                let danger = info.uwp || info.risk != "baixo";
                 self.pending = Some(BoosterAction::Apply(id));
-                self.confirm = Some(ConfirmState::new(
-                    format!("Aplicar: {}", info.title),
-                    body,
-                    "Aplicar",
-                    danger,
-                ));
+                self.confirm = Some(ConfirmState::new(title, body, ok, danger));
                 // Anti-burrice: remoção UWP (irreversível) e tweaks de risco alto exigem digitar CONFIRMAR.
                 if info.uwp || info.risk == "alto" {
                     if let Some(c) = self.confirm.as_mut() {
                         c.require_typed = Some("CONFIRMAR".into());
                     }
                 }
+            }
+            BoosterAction::TurnOff {
+                receipt_id,
+                tweak_title,
+            } => {
+                let body = format!(
+                    "Desligar este tweak restaura o estado anterior usando o recibo {receipt_id} \
+                     (backups em data/backups); o que já foi revertido não volta.\n\n\
+                     Recibo: {receipt_id}\n\n\
+                     Se alguma ação falhar, o recibo fica com estado de erro e o que já foi revertido \
+                     não volta automaticamente.",
+                );
+                self.pending = Some(BoosterAction::TurnOff {
+                    receipt_id,
+                    tweak_title: tweak_title.clone(),
+                });
+                self.confirm = Some(ConfirmState::new(
+                    format!("Desligar: {tweak_title}"),
+                    body,
+                    "Desligar",
+                    true,
+                ));
             }
             BoosterAction::Revert(id, title) => {
                 let body = format!(
@@ -494,103 +541,475 @@ fn tweak_list_ui(
     ui: &mut egui::Ui,
     items: &[booster::Tweak],
     detect: &HashMap<String, String>,
+    receipts: &[Receipt],
     busy: bool,
     admin: bool,
+    locked: bool,
 ) -> Option<BoosterAction> {
     let mut picked: Option<BoosterAction> = None;
     for t in items {
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(t.title).strong().size(13.5));
-            risk_badge(ui, t.risk);
-            if t.needs_admin {
-                widgets::badge(ui, "admin", WARN);
-            }
-            if t.needs_admin && !admin {
-                widgets::badge(ui, "requer admin", ERR);
-            }
-            if t.needs_reboot {
-                widgets::badge(ui, "reinício", ACCENT);
-            }
-            if matches!(t.action, booster::TweakAction::Uwp { .. }) {
-                widgets::badge(ui, "UWP — não reversível", ERR);
-            }
-        });
-        widgets::hint(ui, t.desc);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("estado:").color(MUTED).size(12.0));
-            let (txt, color) = detect_state(detect.get(t.id));
-            widgets::badge(ui, txt.as_str(), color);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let blocked = t.needs_admin && !admin;
-                if ui
-                    .add_enabled(!busy && !blocked, egui::Button::new("Aplicar"))
-                    .clicked()
-                {
-                    picked = Some(BoosterAction::Apply(t.id.to_string()));
-                }
-                if blocked {
-                    ui.label(RichText::new("requer administrador").color(ERR).size(11.5));
-                }
-            });
-        });
-        ui.separator();
+        if let Some(a) = tweak_row(ui, t, detect.get(t.id), receipts, busy, admin, locked) {
+            picked = Some(a);
+        }
     }
     picked
+}
+
+/// Mini-cartao de um tweak: titulo + badges a esquerda, controle a direita e estado detectado
+/// em selo compacto (o texto bruto do `detect` fica no tooltip do selo).
+fn tweak_row(
+    ui: &mut egui::Ui,
+    t: &booster::Tweak,
+    detected: Option<&String>,
+    receipts: &[Receipt],
+    busy: bool,
+    admin: bool,
+    locked: bool,
+) -> Option<BoosterAction> {
+    let uwp = matches!(t.action, booster::TweakAction::Uwp { .. });
+    let on_demand = matches!(
+        t.action,
+        booster::TweakAction::TempClean | booster::TweakAction::DnsFlush
+    );
+    let blocked_admin = t.needs_admin && !admin;
+    let state = detect_applied_state(t, detected.map(|s| s.as_str()));
+    // Sem recibo nao ha como desfazer: o interruptor fica travado e o motivo vai no tooltip.
+    let receipt = if uwp || on_demand {
+        None
+    } else {
+        active_receipt(receipts, t.id)
+    };
+
+    let action = egui::Frame::new()
+        .fill(CARD_HI)
+        .stroke(egui::Stroke::new(1.0_f32, BORDER))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let mut acao: Option<BoosterAction> = None;
+
+            // ------------------------- titulo + controle -------------------------
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t.title).strong().size(13.5).color(TEXT));
+                risk_badge(ui, t.risk);
+                if t.needs_admin {
+                    widgets::badge(ui, "admin", WARN);
+                }
+                if blocked_admin {
+                    widgets::badge(ui, "requer admin", ERR);
+                }
+                if t.needs_reboot {
+                    widgets::badge(ui, "reinício", ACCENT);
+                }
+                if uwp {
+                    widgets::badge(ui, "UWP — não reversível", ERR);
+                }
+                acao = ui
+                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        tweak_control(ui, t, detected, state, receipt, busy, locked, blocked_admin)
+                    })
+                    .inner;
+            });
+            ui.add_space(2.0);
+
+            // ------------------------ descricao + estado -------------------------
+            ui.horizontal(|ui| {
+                let curto = short_desc(t.desc, 92);
+                ui.label(RichText::new(&curto).size(11.5).color(TEXT_SEC))
+                    .on_hover_text(t.desc);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if state == Some(true) && receipt.is_none() && !uwp && !on_demand {
+                        badge_tip(
+                            ui,
+                            "sem recibo",
+                            WARN,
+                            "Ativo fora do PC Sentinel — sem recibo para desfazer automaticamente.",
+                        );
+                    }
+                    state_badge(ui, t, detected, state);
+                })
+                .inner
+            });
+            acao
+        })
+        .inner;
+    action
+}
+
+/// Controle da direita da linha: interruptor (tweak reversivel), botao "Remover" (UWP) ou
+/// botao "Executar agora" (acao sob demanda).
+fn tweak_control(
+    ui: &mut egui::Ui,
+    t: &booster::Tweak,
+    detected: Option<&String>,
+    state: Option<bool>,
+    receipt: Option<&Receipt>,
+    busy: bool,
+    locked: bool,
+    blocked_admin: bool,
+) -> Option<BoosterAction> {
+    let mut picked: Option<BoosterAction> = None;
+    let uwp = matches!(t.action, booster::TweakAction::Uwp { .. });
+    let on_demand = matches!(
+        t.action,
+        booster::TweakAction::TempClean | booster::TweakAction::DnsFlush
+    );
+
+    // ------------------------------ remocao UWP ------------------------------
+    if uwp {
+        let removed = detect_removed(detected);
+        let tip = if removed {
+            "Pacote já removido — a remoção não é reversível por recibo.".to_string()
+        } else if detected.is_none() {
+            "Verificando o estado no Windows…".to_string()
+        } else {
+            "Remove o pacote UWP do usuário. Irreversível: o recibo não reinstala o pacote \
+             (reinstale pela Microsoft Store)."
+                .to_string()
+        };
+        let enabled = !busy && !locked && !removed && detected.is_some();
+        if ui
+            .add_enabled(enabled, widgets::danger_button("Remover"))
+            .on_hover_text(tip)
+            .clicked()
+        {
+            picked = Some(BoosterAction::Apply(t.id.to_string()));
+        }
+        return picked;
+    }
+
+    // --------------------------- acao sob demanda ----------------------------
+    if on_demand {
+        let enabled = !busy && !locked;
+        if ui
+            .add_enabled(enabled, egui::Button::new("Executar agora"))
+            .on_hover_text(
+                "Executa agora. Não é um estado liga/desliga: o recibo registra o \
+                            resultado, mas não há o que desfazer.",
+            )
+            .clicked()
+        {
+            picked = Some(BoosterAction::Apply(t.id.to_string()));
+        }
+        return picked;
+    }
+
+    // ------------------------- tweak reversivel -----------------------------
+    match state {
+        // Estado desconhecido: o interruptor fica apagado e desabilitado.
+        None => {
+            let tip = match detected {
+                None => "Verificando o estado no Windows…".to_string(),
+                Some(raw) => format!("Não foi possível detectar o estado: {raw}"),
+            };
+            switch_readonly(ui, false, &tip);
+        }
+        // Desligado: ligar aplica o tweak (com confirmacao).
+        Some(false) => {
+            let tip = if blocked_admin {
+                "Requer execução como administrador — use \"Elevar agora\" na barra superior."
+                    .to_string()
+            } else if busy {
+                "Aguarde a tarefa atual terminar.".to_string()
+            } else if locked {
+                "Há uma confirmação aberta — conclua ou cancele antes de continuar.".to_string()
+            } else {
+                format!(
+                    "Ligar {}. Grava um recibo em data/backups e pede confirmação antes de aplicar.",
+                    t.title
+                )
+            };
+            if blocked_admin || busy || locked {
+                switch_readonly(ui, false, &tip);
+            } else {
+                let mut on = false;
+                let resp = widgets::switch(ui, &mut on).on_hover_text(tip);
+                if resp.changed() && on {
+                    picked = Some(BoosterAction::Apply(t.id.to_string()));
+                }
+            }
+        }
+        // Ligado: desligar volta ao estado anterior usando o recibo mais recente.
+        Some(true) => {
+            let Some(r) = receipt else {
+                switch_readonly(
+                    ui,
+                    true,
+                    "Ativo fora do PC Sentinel — sem recibo para desfazer automaticamente",
+                );
+                return picked;
+            };
+            let tip = if busy {
+                "Aguarde a tarefa atual terminar.".to_string()
+            } else if locked {
+                "Há uma confirmação aberta — conclua ou cancele antes de continuar.".to_string()
+            } else {
+                format!(
+                    "Desligar {}. Volta ao estado anterior usando o recibo {} (data/backups).",
+                    t.title, r.id
+                )
+            };
+            if busy || locked {
+                switch_readonly(ui, true, &tip);
+            } else {
+                let mut on = true;
+                let resp = widgets::switch(ui, &mut on).on_hover_text(tip);
+                if resp.changed() && !on {
+                    picked = Some(BoosterAction::TurnOff {
+                        receipt_id: r.id.clone(),
+                        tweak_title: t.title.to_string(),
+                    });
+                }
+            }
+        }
+    }
+    picked
+}
+
+/// Selo compacto do estado detectado. O texto bruto devolvido por `booster::detect` fica no hover.
+fn state_badge(
+    ui: &mut egui::Ui,
+    t: &booster::Tweak,
+    detected: Option<&String>,
+    state: Option<bool>,
+) {
+    let uwp = matches!(t.action, booster::TweakAction::Uwp { .. });
+    let on_demand = matches!(
+        t.action,
+        booster::TweakAction::TempClean | booster::TweakAction::DnsFlush
+    );
+    let raw = detected.map(|s| s.as_str()).unwrap_or("");
+    let erro = raw.to_lowercase().starts_with("erro");
+
+    let (txt, color) = if uwp {
+        if detect_removed(detected) {
+            ("Removido (não reversível)", MUTED)
+        } else if detected.is_none() {
+            ("verificando…", MUTED)
+        } else if erro {
+            ("erro ao detectar", ERR)
+        } else {
+            ("instalado", ACCENT)
+        }
+    } else if on_demand {
+        ("sob demanda", MUTED)
+    } else {
+        match state {
+            Some(true) => ("aplicado", OK),
+            Some(false) => ("não aplicado", MUTED),
+            None => {
+                if detected.is_none() {
+                    ("verificando…", MUTED)
+                } else {
+                    ("indisponível", WARN)
+                }
+            }
+        }
+    };
+    badge_tip(ui, txt, color, raw);
+}
+
+/// Selo visual com tooltip (o `widgets::badge` nao devolve Response, entao o selo do estado
+/// detectado e desenhado aqui para exibir o texto bruto no hover).
+fn badge_tip(ui: &mut egui::Ui, text: &str, color: egui::Color32, tip: &str) -> egui::Response {
+    let r = egui::Frame::new()
+        .fill(widgets::tint(color, 34))
+        .stroke(egui::Stroke::new(1.0_f32, widgets::tint(color, 95)))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (dot, _) = ui.allocate_exact_size(egui::vec2(6.0, 14.0), egui::Sense::hover());
+                ui.painter().circle_filled(dot.center(), 3.0, color);
+                ui.label(RichText::new(text).color(color).size(12.0).strong());
+            });
+        });
+    if tip.is_empty() {
+        r.response
+    } else {
+        r.response.on_hover_text(tip)
+    }
+}
+
+/// Interruptor visual sem interacao (estado bloqueado): mostra a posicao em tons apagados.
+fn switch_readonly(ui: &mut egui::Ui, on: bool, tip: &str) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(40.0, 22.0), egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let track = if on {
+            widgets::tint(OK, 110)
+        } else {
+            widgets::tint(MUTED, 70)
+        };
+        p.rect_filled(rect, egui::CornerRadius::same(11), track);
+        let knob_x = rect.left() + 11.0 + (rect.width() - 22.0) * if on { 1.0 } else { 0.0 };
+        p.circle_filled(
+            egui::pos2(knob_x, rect.center().y),
+            8.5,
+            widgets::tint(TEXT, 130),
+        );
+    }
+    resp.on_hover_text(tip);
+}
+
+/// Recibo ativo mais recente do tweak (permite desfazer a aplicacao).
+/// `list_receipts` ordena do mais novo para o mais antigo: o primeiro achado e o mais recente.
+fn active_receipt<'a>(receipts: &'a [Receipt], tweak_id: &str) -> Option<&'a Receipt> {
+    receipts.iter().find(|r| {
+        r.tweak_id == tweak_id
+            && (r.status == "aplicado" || r.status == "erro")
+            && !r.actions.is_empty()
+    })
+}
+
+/// Estado do tweak segundo o texto devolvido por `booster::detect`.
+/// `Some(true)` = tweak aplicado, `Some(false)` = inativo, `None` = desconhecido/indisponivel.
+fn detect_applied_state(t: &booster::Tweak, detected: Option<&str>) -> Option<bool> {
+    let raw = detected?;
+    let low = raw.to_lowercase();
+    match &t.action {
+        // Servico: aplicado = serviço desabilitado ("Disabled / Stopped").
+        booster::TweakAction::Service { .. } => {
+            if low.contains("não encontrado")
+                || low.contains("nao encontrado")
+                || low.starts_with("erro")
+            {
+                None
+            } else if low.contains("disabled") {
+                Some(true)
+            } else {
+                Some(false)
+            }
+        }
+        // UWP e acoes sob demanda nao usam interruptor.
+        booster::TweakAction::Uwp { .. }
+        | booster::TweakAction::TempClean
+        | booster::TweakAction::DnsFlush => None,
+        // Plano de energia: aplicado = "Alto Desempenho ativo".
+        booster::TweakAction::PowerHigh => {
+            if low.starts_with("erro") || low.contains("desconhecido") {
+                None
+            } else if low.contains("alto desempenho ativo") {
+                Some(true)
+            } else {
+                Some(false)
+            }
+        }
+        // Hibernacao: o tweak desliga a hibernacao, entao aplicado = "Hibernacao desligada".
+        booster::TweakAction::HibernateOff => {
+            if low.starts_with("erro") || low.contains("desconhecido") {
+                None
+            } else if low.contains("desligada") {
+                Some(true)
+            } else {
+                Some(false)
+            }
+        }
+        // Registro e CompactOS: "Aplicado" / "Nao aplicado".
+        booster::TweakAction::Reg { .. } | booster::TweakAction::CompactOs => {
+            if low.starts_with("erro") {
+                None
+            } else if low.contains("não aplicado") || low.contains("nao aplicado") {
+                Some(false)
+            } else if low.contains("aplicado") {
+                Some(true)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// O pacote UWP ja foi removido? (o `detect` responde "Nao instalado").
+fn detect_removed(detected: Option<&String>) -> bool {
+    let Some(s) = detected else { return false };
+    let low = s.to_lowercase();
+    low.contains("não instalado") || low.contains("nao instalado")
+}
+
+/// Descricao curta (uma linha) para o mini-cartao; o texto completo fica no tooltip.
+fn short_desc(desc: &str, max: usize) -> String {
+    let flat = desc.replace(['\n', '\r'], " ");
+    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        flat
+    } else {
+        let cut: String = flat.chars().take(max).collect();
+        format!("{cut}…")
+    }
 }
 
 /// Uma linha de recibo. Devolve a acao de reverter (se clicada).
 fn receipt_row(ui: &mut egui::Ui, r: &Receipt, busy: bool) -> Option<BoosterAction> {
     let mut picked: Option<BoosterAction> = None;
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(r.title.as_str()).strong().size(13.0));
-        let (txt, color) = receipt_status_badge(r.status.as_str());
-        widgets::badge(ui, txt, color);
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let reversible = (r.status == "aplicado" || r.status == "erro")
-                && !r.actions.is_empty()
-                && !r.irreversible;
-            if ui
-                .add_enabled(reversible && !busy, egui::Button::new("Reverter"))
-                .clicked()
-            {
-                picked = Some(BoosterAction::Revert(r.id.clone(), r.title.clone()));
+    egui::Frame::new()
+        .fill(CARD_HI)
+        .stroke(egui::Stroke::new(1.0_f32, BORDER))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(r.title.as_str()).strong().size(13.0).color(TEXT));
+                let (txt, color) = receipt_status_badge(r.status.as_str());
+                widgets::badge(ui, txt, color);
+                widgets::badge(ui, r.tweak_id.as_str(), MUTED);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let reversible = (r.status == "aplicado" || r.status == "erro")
+                        && !r.actions.is_empty()
+                        && !r.irreversible;
+                    if ui
+                        .add_enabled(reversible && !busy, egui::Button::new("Reverter"))
+                        .on_hover_text(
+                            "Desfaz as ações gravadas neste recibo usando os backups em data/backups.",
+                        )
+                        .clicked()
+                    {
+                        picked = Some(BoosterAction::Revert(r.id.clone(), r.title.clone()));
+                    }
+                });
+            });
+            ui.add_space(2.0);
+            let finished = r.finished_at.as_deref().unwrap_or("—");
+            ui.label(
+                RichText::new(format!("{} · início: {} · fim: {}", r.id, r.started_at, finished))
+                    .monospace()
+                    .size(11.0)
+                    .color(MUTED),
+            );
+            if r.irreversible || (r.status == "aplicado" && r.actions.is_empty()) {
+                ui.label(
+                    RichText::new("Nenhuma ação reversível foi gravada (ex.: remoção UWP, limpeza ou flush de DNS) — o recibo não desfaz nada.")
+                        .color(MUTED)
+                        .size(11.5),
+                );
+            }
+            if r.status == "erro" {
+                if r.actions.is_empty() {
+                    ui.label(
+                        RichText::new("O recibo ficou com erro e não há ações reversíveis registradas.")
+                            .color(ERR)
+                            .size(11.5),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new("O recibo ficou com erro — algumas ações podem ter sido aplicadas; \"Reverter\" desfaz apenas as ações registradas.")
+                            .color(ERR)
+                            .size(11.5),
+                    );
+                }
+            }
+            for e in &r.revert_errors {
+                ui.label(
+                    RichText::new(format!("Falha ao reverter: {e}"))
+                        .color(ERR)
+                        .size(11.5),
+                );
             }
         });
-    });
-    widgets::mono(ui, r.id.as_str());
-    let finished = r.finished_at.as_deref().unwrap_or("—");
-    widgets::hint(ui, &format!("início: {} · fim: {}", r.started_at, finished));
-    if r.irreversible || (r.status == "aplicado" && r.actions.is_empty()) {
-        ui.label(
-            RichText::new("Nenhuma ação reversível foi gravada (ex.: remoção UWP, limpeza ou flush de DNS) — o recibo não desfaz nada.")
-                .color(MUTED)
-                .size(11.5),
-        );
-    }
-    if r.status == "erro" {
-        if r.actions.is_empty() {
-            ui.label(
-                RichText::new("O recibo ficou com erro e não há ações reversíveis registradas.")
-                    .color(ERR)
-                    .size(11.5),
-            );
-        } else {
-            ui.label(
-                RichText::new("O recibo ficou com erro — algumas ações podem ter sido aplicadas; \"Reverter\" desfaz apenas as ações registradas.")
-                    .color(ERR)
-                    .size(11.5),
-            );
-        }
-    }
-    for e in &r.revert_errors {
-        ui.label(
-            RichText::new(format!("Falha ao reverter: {e}"))
-                .color(ERR)
-                .size(11.5),
-        );
-    }
     picked
 }
 
@@ -692,28 +1111,6 @@ fn risk_badge(ui: &mut egui::Ui, risk: &str) {
     widgets::badge(ui, label, color);
 }
 
-/// Cor do badge conforme o texto devolvido por `booster::detect`.
-fn detect_state(v: Option<&String>) -> (String, egui::Color32) {
-    let Some(s) = v else {
-        return ("verificando…".to_string(), MUTED);
-    };
-    let low = s.to_lowercase();
-    let color = if low.contains("erro") {
-        ERR
-    } else if low.contains("não encontrado") || low.contains("nao encontrado") {
-        WARN
-    } else if low.contains("desconhecido") {
-        WARN
-    } else if low.contains("não aplicado") || low.contains("nao aplicado") {
-        MUTED
-    } else if low.contains("aplicado") {
-        OK
-    } else {
-        MUTED
-    };
-    (s.clone(), color)
-}
-
 /// Badge de status do recibo.
 fn receipt_status_badge(status: &str) -> (&'static str, egui::Color32) {
     match status {
@@ -722,5 +1119,153 @@ fn receipt_status_badge(status: &str) -> (&'static str, egui::Color32) {
         "em_andamento" => ("em andamento", WARN),
         "erro" => ("erro", ERR),
         _ => ("desconhecido", MUTED),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Tweak real do catalogo (garante que os ids usados nos testes existem).
+    fn tweak(id: &str) -> booster::Tweak {
+        booster::catalog()
+            .into_iter()
+            .find(|t| t.id == id)
+            .unwrap_or_else(|| panic!("tweak {id} ausente do catalogo"))
+    }
+
+    fn recibo(id: &str, tweak_id: &str, status: &str, com_acoes: bool) -> Receipt {
+        Receipt {
+            id: id.to_string(),
+            tweak_id: tweak_id.to_string(),
+            title: tweak_id.to_string(),
+            status: status.to_string(),
+            started_at: "2026-12-19T10:00:00+00:00".to_string(),
+            finished_at: Some("2026-12-19T10:00:05+00:00".to_string()),
+            actions: if com_acoes {
+                vec![json!({"action": "reg_set", "key": "HKCU\\X", "name": "Y"})]
+            } else {
+                Vec::new()
+            },
+            irreversible: false,
+            revert_errors: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn detect_mapeia_registro_para_o_estado_do_interruptor() {
+        let t = tweak("menu_delay");
+        assert_eq!(detect_applied_state(&t, Some("Aplicado")), Some(true));
+        assert_eq!(
+            detect_applied_state(&t, Some("Não aplicado (atual: 120)")),
+            Some(false)
+        );
+        assert_eq!(detect_applied_state(&t, Some("Não aplicado")), Some(false));
+        // Erro real (sem permissao, etc.): estado desconhecido -> interruptor desabilitado.
+        assert_eq!(detect_applied_state(&t, Some("Erro: acesso negado")), None);
+        // Ainda nao detectado.
+        assert_eq!(detect_applied_state(&t, None), None);
+    }
+
+    #[test]
+    fn detect_mapeia_servico_desabilitado_para_aplicado() {
+        let t = tweak("svc_diagtrack");
+        assert_eq!(
+            detect_applied_state(&t, Some("Disabled / Stopped")),
+            Some(true)
+        );
+        assert_eq!(
+            detect_applied_state(&t, Some("Manual / Running")),
+            Some(false)
+        );
+        assert_eq!(
+            detect_applied_state(&t, Some("Serviço não encontrado")),
+            None
+        );
+    }
+
+    #[test]
+    fn detect_mapeia_energia_hibernacao_e_compactos() {
+        let power = tweak("power_high");
+        assert_eq!(
+            detect_applied_state(&power, Some("Alto Desempenho ativo")),
+            Some(true)
+        );
+        assert_eq!(
+            detect_applied_state(&power, Some("Outro plano ativo (692d8a11)")),
+            Some(false)
+        );
+        assert_eq!(detect_applied_state(&power, Some("Desconhecido")), None);
+
+        let hib = tweak("hibernate_off");
+        assert_eq!(
+            detect_applied_state(&hib, Some("Hibernação desligada")),
+            Some(true)
+        );
+        assert_eq!(
+            detect_applied_state(&hib, Some("Hibernação ativa")),
+            Some(false)
+        );
+        assert_eq!(detect_applied_state(&hib, Some("Desconhecido")), None);
+
+        let compact = tweak("compactos");
+        assert_eq!(detect_applied_state(&compact, Some("Aplicado")), Some(true));
+        assert_eq!(
+            detect_applied_state(&compact, Some("Não aplicado")),
+            Some(false)
+        );
+        assert_eq!(detect_applied_state(&compact, Some("Desconhecido")), None);
+    }
+
+    #[test]
+    fn uwp_e_acoes_sob_demanda_nao_usam_interruptor() {
+        let uwp = tweak("uwp_weather");
+        assert_eq!(detect_applied_state(&uwp, Some("Instalado")), None);
+        assert_eq!(detect_applied_state(&uwp, Some("Não instalado")), None);
+        assert!(detect_removed(Some(&"Não instalado".to_string())));
+        assert!(!detect_removed(Some(&"Instalado".to_string())));
+
+        let temp = tweak("temp_clean");
+        assert_eq!(detect_applied_state(&temp, Some("Sob demanda")), None);
+        let dns = tweak("dns_flush");
+        assert_eq!(detect_applied_state(&dns, Some("Sob demanda")), None);
+    }
+
+    #[test]
+    fn recibo_ativo_escolhe_o_mais_recente_com_acoes() {
+        let r1 = recibo("antigo", "menu_delay", "aplicado", true);
+        let r2 = recibo("novo", "menu_delay", "aplicado", true);
+        let lista = vec![r2, r1];
+        let achado = active_receipt(&lista, "menu_delay").expect("recibo ativo");
+        assert_eq!(achado.id, "novo");
+    }
+
+    #[test]
+    fn recibo_ativo_ignora_revertido_sem_acoes_e_outros_tweaks() {
+        // Revertido: nao da mais para desligar.
+        let revertido = recibo("r1", "menu_delay", "revertido", true);
+        // Sem acoes gravadas: nada a desfazer.
+        let sem_acoes = recibo("r2", "menu_delay", "aplicado", false);
+        // Outro tweak.
+        let outro = recibo("r3", "game_mode", "aplicado", true);
+        // Em andamento: aplicacao ainda nao terminou.
+        let em_andamento = recibo("r4", "menu_delay", "em_andamento", true);
+        let lista = vec![revertido, sem_acoes, outro, em_andamento];
+        assert!(active_receipt(&lista, "menu_delay").is_none());
+
+        // Com erro e acoes: ainda da para tentar desfazer.
+        let com_erro = vec![recibo("r5", "menu_delay", "erro", true)];
+        let achado = active_receipt(&com_erro, "menu_delay").expect("recibo com erro");
+        assert_eq!(achado.id, "r5");
+    }
+
+    #[test]
+    fn descricao_curta_corta_sem_quebrar_o_texto() {
+        assert_eq!(short_desc("abc   def", 20), "abc def");
+        let longo = "x".repeat(120);
+        let corto = short_desc(&longo, 10);
+        assert_eq!(corto.chars().count(), 11); // 10 + reticencias
+        assert!(corto.ends_with('…'));
     }
 }

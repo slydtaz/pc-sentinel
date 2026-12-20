@@ -22,6 +22,15 @@ use eframe::egui::{self, Color32, RichText};
 use std::collections::HashSet;
 use std::path::PathBuf;
 
+/// Mensagem amigavel mostrada quando o usuario cancela uma tarefa (nao e erro).
+const CANCELLED_TOAST: &str = "Tarefa cancelada — nada foi salvo nem alterado.";
+
+/// O texto do erro indica cancelamento (e nao uma falha real)?
+fn is_cancel_message(e: &str) -> bool {
+    let low = e.to_lowercase();
+    low.contains("cancelado") || low.contains("cancelada")
+}
+
 /// Resultado que volta da thread de trabalho.
 enum GameTask {
     Load {
@@ -206,17 +215,19 @@ impl GamesView {
     ) {
         // 1) Coleta o resultado da tarefa em background (se houver).
         let mut finished: Option<Result<GameTask, String>> = None;
+        let mut was_cancelled = false;
         if let Some(slot) = &mut self.task {
             self.logs.extend(slot.drain_logs());
             if let Some(r) = slot.poll() {
                 finished = Some(r);
+                was_cancelled = slot.ctx.cancelled();
             }
         }
         if let Some(res) = finished {
             if let Some(slot) = self.task.take() {
                 self.logs.extend(slot.drain_logs());
             }
-            self.apply_task_result(res, toasts, cfg);
+            self.apply_task_result(res, was_cancelled, toasts, cfg);
         }
 
         // 2) Confirmacao ANTES do ScrollArea (janela modal).
@@ -243,21 +254,28 @@ impl GamesView {
         let vt_key = virustotal::has_vt_key(cfg);
         let mut reload = false;
 
+        // Painel da tarefa SEMPRE visivel (fora da rolagem): nao some ao rolar a pagina.
+        // Mostra a barra de progresso, a etapa atual (texto dinamico), o tempo e o botao Cancelar.
+        if let Some(slot) = &self.task {
+            widgets::task_panel(ui, slot);
+            ui.add_space(4.0);
+            widgets::hint(
+                ui,
+                "Cancelar interrompe a tarefa na próxima checagem (o PowerShell em andamento é encerrado). \
+                 Nada é salvo nem alterado e os relatórios anteriores continuam intactos.",
+            );
+            ui.add_space(8.0);
+        }
+
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.heading("Verificação de jogos");
             widgets::hint(
                 ui,
-                "Inventário com SHA-256 de cada arquivo, assinaturas Authenticode em lote, heurísticas locais, \
-                 VirusTotal por hash (respeitando cota e cache), dependências PE/scripts/ativadores e indicadores. \
-                 Nada é executado nem removido sem clique e confirmação; o scan não executa o jogo; \
-                 o monitor de rede só observa.",
+                "Inventário com SHA-256, assinaturas Authenticode, heurísticas locais, VirusTotal por hash \
+                 (respeitando cota e cache), dependências PE/scripts/ativadores e indicadores. \
+                 Nada é executado nem removido sem clique e confirmação.",
             );
             ui.add_space(8.0);
-
-            if let Some(slot) = &self.task {
-                widgets::task_panel(ui, slot);
-                ui.add_space(8.0);
-            }
 
             reload = self.card_hydra(ui, busy);
             ui.add_space(10.0);
@@ -882,19 +900,48 @@ impl GamesView {
         let mut opts = self.opts.clone();
         let mut want_scan: Option<(String, PathBuf, GameScanOptions)> = None;
         widgets::card(ui, "Opções do scan", |ui| {
-            ui.checkbox(&mut opts.run_defender, "Defender (MpCmdRun)");
-            ui.checkbox(
+            widgets::switch_row(
+                ui,
+                "Microsoft Defender (MpCmdRun)",
+                "Varre a pasta do jogo com o Defender",
+                &mut opts.run_defender,
+                "Roda o MpCmdRun.exe -Scan -ScanType 3 na pasta do jogo. É a etapa mais longa \
+                 (pode levar vários minutos em pastas grandes). Não precisa de rede.",
+            );
+            widgets::switch_row(
+                ui,
+                "Somente detectar (-DisableRemediation)",
+                "Recomendado: não remove nem põe em quarentena",
                 &mut opts.defender_detect_only,
-                "Somente detectar (-DisableRemediation) — recomendado",
+                "Mantém o Defender em modo somente detectar. Desmarque apenas se quiser \
+                 que o Defender REMEDEIE (remover/quartarenar) — nesse caso a confirmação \
+                 exige digitar CONFIRMAR.",
             );
-            ui.checkbox(&mut opts.run_vt, "VirusTotal por hash");
-            ui.checkbox(
+            widgets::switch_row(
+                ui,
+                "VirusTotal por hash",
+                "Consulta hashes na nuvem (precisa de chave e cota)",
+                &mut opts.run_vt,
+                "Consulta no VirusTotal o SHA-256 de cada arquivo de risco. Só o HASH sai do \
+                 PC — o conteúdo do jogo nunca é enviado (o upload é opcional e vem desligado). \
+                 Consome cota do VirusTotal e usa internet.",
+            );
+            widgets::switch_row(
+                ui,
+                "Dependências e ativação",
+                "Imports de DLL, scripts, URLs e IPs",
                 &mut opts.run_deps,
-                "Dependências: PE/imports/DLLs/scripts/indicadores",
+                "Analisa localmente os imports PE, DLLs ausentes, scripts/ativadores e \
+                 indicadores (URLs/IPs). Nada é executado e nada sai do PC.",
             );
-            ui.checkbox(
-                &mut opts.verify_authenticode,
+            widgets::switch_row(
+                ui,
                 "Validar assinaturas Authenticode",
+                "Confere o certificado de cada executável",
+                &mut opts.verify_authenticode,
+                "Consulta o certificado Authenticode dos .exe/.dll em lotes de 25, via \
+                 PowerShell (somente leitura). Pode demorar em pastas com muitos executáveis, \
+                 mas o progresso e o cancelamento funcionam durante a etapa.",
             );
             ui.add_space(4.0);
             widgets::kv(
@@ -1452,9 +1499,12 @@ impl GamesView {
             return;
         }
         let cfg2 = cfg.clone();
-        self.task = Some(TaskSlot::spawn("Escanear jogo", move |tctx, p| {
+        // Rotulo descritivo: o painel mostra o jogo que esta sendo verificado.
+        let label = format!("Verificando {title}");
+        self.task = Some(TaskSlot::spawn(label, move |tctx, p| {
             tctx.log(format!("Iniciando scan de {title}…"));
             let mut log = |l: &str| tctx.log(l);
+            // O texto dinamico do painel vem daqui (etapa atual + contadores reais).
             let mut prog =
                 |d: usize, t: usize, txt: &str| widgets::set_progress(&p, d, t, txt.to_string());
             let out = scanners::run_game_scan(
@@ -1522,6 +1572,7 @@ impl GamesView {
     fn apply_task_result(
         &mut self,
         res: Result<GameTask, String>,
+        was_cancelled: bool,
         toasts: &mut Toasts,
         cfg: &Config,
     ) {
@@ -1583,7 +1634,11 @@ impl GamesView {
                 let suspicious = rep.suspicious_count;
                 let events = rep.events.len();
                 self.network = Some(rep);
-                if suspicious > 0 {
+                if was_cancelled {
+                    toasts.ok(format!(
+                        "Monitoramento cancelado — {events} conexão(ões) observada(s) até o cancelamento. Nada foi bloqueado."
+                    ));
+                } else if suspicious > 0 {
                     toasts.err(format!(
                         "Monitoramento concluído: {events} conexão(ões), {suspicious} suspeita(s)"
                     ));
@@ -1648,7 +1703,14 @@ impl GamesView {
                 }
                 self.reload_after_cleanup(cfg);
             }
-            Err(e) => toasts.err(format!("Falha: {e}")),
+            Err(e) => {
+                // Cancelamento nao e falha: mostra aviso amigavel, sem alarme.
+                if was_cancelled || is_cancel_message(&e) {
+                    toasts.ok(CANCELLED_TOAST);
+                } else {
+                    toasts.err(format!("Falha: {e}"));
+                }
+            }
         }
     }
 

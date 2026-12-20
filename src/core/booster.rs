@@ -690,7 +690,7 @@ pub fn detect(t: &Tweak) -> String {
             None => "Desconhecido".into(),
         },
         TweakAction::Uwp { pattern } => {
-            let script = format!("$p = @(Get-AppxPackage -Name '{}' -ErrorAction SilentlyContinue); @{{ installed = ($p.Count -gt 0) }}", ps_quote(pattern));
+            let script = format!("if ($PSVersionTable.PSVersion.Major -ge 7) {{ Import-Module Appx -UseWindowsPowerShell -WarningAction SilentlyContinue -ErrorAction Stop }} else {{ Import-Module Appx -ErrorAction Stop }}; $p = @(Get-AppxPackage -Name '{}' -ErrorAction SilentlyContinue); @{{ installed = ($p.Count -gt 0) }}", ps_quote(pattern));
             match proc::run_ps_json(&script, None, 30) {
                 Ok(v) => {
                     if v["installed"].as_bool().unwrap_or(false) {
@@ -863,7 +863,7 @@ fn apply_inner(t: &Tweak, receipt: &str, base: &Path) -> Result<(), String> {
             Ok(())
         }
         TweakAction::Uwp { pattern } => {
-            let script = format!("Get-AppxPackage -Name '{}' -ErrorAction Stop | Remove-AppxPackage -ErrorAction Stop; 'ok'", ps_quote(pattern));
+            let script = format!("if ($PSVersionTable.PSVersion.Major -ge 7) {{ Import-Module Appx -UseWindowsPowerShell -WarningAction SilentlyContinue -ErrorAction Stop }} else {{ Import-Module Appx -ErrorAction Stop }}; Get-AppxPackage -Name '{}' -ErrorAction Stop | Remove-AppxPackage -ErrorAction Stop; 'ok'", ps_quote(pattern));
             let (ok, out) = proc::run_ps(&script, None, 120);
             if !ok {
                 return Err(out.chars().take(300).collect());

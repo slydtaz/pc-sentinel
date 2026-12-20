@@ -137,11 +137,11 @@ impl SettingsView {
                     ui.add(egui::TextEdit::singleline(&mut self.cap).desired_width(64.0));
                     ui.label(RichText::new("consultas (padrão 250)").color(MUTED).size(12.0));
                 });
-                ui.checkbox(&mut self.allow_upload, "Permitir upload de arquivos até 32 MB (opt-in)");
-                ui.checkbox(&mut self.include_all, "Incluir todos os arquivos na fila do VT (padrão: só PEs e extensões de risco)");
-                widgets::hint(ui, "Upload envia o conteúdo do arquivo ao VirusTotal — só acontece se marcado aqui e confirmado no scan. Padrão: apenas consulta por hash SHA-256 (nenhum conteúdo sai da máquina).");
+                widgets::switch_row(ui, "Permitir upload de arquivos até 32 MB (opt-in)", "Envia o conteúdo do arquivo ao VirusTotal quando o hash não é conhecido. Padrão: desligado — apenas hash SHA-256.", &mut self.allow_upload, "Só acontece se ligado aqui e confirmado no scan. Desligado: nada do conteúdo sai da máquina, só o hash.");
                 ui.add_space(4.0);
-                if ui.button("Salvar cota").clicked() {
+                widgets::switch_row(ui, "Incluir todos os arquivos na fila do VirusTotal", "Padrão: só PEs e extensões de risco.", &mut self.include_all, "Aumenta o número de consultas (respeita o teto por scan e a cota por chave).");
+                ui.add_space(6.0);
+                if ui.add(widgets::primary_button("Salvar cota")).on_hover_text("Salva orçamento diário, teto por scan e as opções de privacidade do VirusTotal no config.json.").clicked() {
                     let budget = self.budget.trim().parse::<i64>().unwrap_or(450).clamp(1, 5000);
                     let cap = self.cap.trim().parse::<i64>().unwrap_or(250).clamp(1, 1000);
                     self.budget = budget.to_string();
@@ -159,8 +159,20 @@ impl SettingsView {
             ui.add_space(10.0);
 
             widgets::card(ui, "Jogos e Hydra", |ui| {
-                ui.checkbox(&mut self.auto_remediate, "Remediar automaticamente (NÃO recomendado)");
-                widgets::hint(ui, "Padrão: nunca remover nada automaticamente. Scans de jogo usam o Defender somente para detecção (-DisableRemediation) e nunca executam o jogo.");
+                let r_auto = widgets::switch_row(ui, "Remediar automaticamente (NÃO recomendado)", "Padrão: desligado — nada é removido automaticamente; scans de jogo só detectam.", &mut self.auto_remediate, "Ligar permite remoção automática após detecção em scans de jogo. Só use se realmente quiser que arquivos sejam removidos sem confirmação.");
+                if r_auto.changed() {
+                    cfg.set("auto_remediate_games", json!(self.auto_remediate));
+                    match cfg.save() {
+                        Ok(()) => {
+                            if self.auto_remediate {
+                                toasts.err("Remediação automática LIGADA — arquivos detectados podem ser removidos sem confirmação");
+                            } else {
+                                toasts.ok("Remediação automática desligada (recomendado)");
+                            }
+                        }
+                        Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
+                    }
+                }
                 ui.add_space(4.0);
                 ui.label("Pastas extras de jogos (uma por linha):");
                 ui.add(
@@ -170,7 +182,7 @@ impl SettingsView {
                         .hint_text("C:\\caminho\\para\\jogos"),
                 );
                 ui.add_space(4.0);
-                if ui.button("Salvar jogos").clicked() {
+                if ui.add(widgets::primary_button("Salvar pastas")).on_hover_text("Salva as pastas extras de jogos onde o PC Sentinel procura restos e jogos locais.").clicked() {
                     let dirs: Vec<String> = self
                         .hydra_dirs
                         .lines()
@@ -179,7 +191,6 @@ impl SettingsView {
                         .map(|l| l.to_string())
                         .collect();
                     cfg.set("hydra_games_dirs", json!(dirs));
-                    cfg.set("auto_remediate_games", json!(self.auto_remediate));
                     match cfg.save() {
                         Ok(()) => toasts.ok("Preferências de jogos salvas"),
                         Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
@@ -196,7 +207,7 @@ impl SettingsView {
                             .desired_width(460.0)
                             .hint_text("ex.: C:\\caminho\\para\\tron"),
                     );
-                    if ui.button("Salvar pasta").clicked() {
+                    if ui.add(widgets::primary_button("Salvar pasta")).on_hover_text("Define manualmente a pasta do TronScript (vazio = detecção automática).").clicked() {
                         let v = self.tron_path.trim().to_string();
                         cfg.set("tron_path", if v.is_empty() { serde_json::Value::Null } else { json!(v) });
                         match cfg.save() {
@@ -205,17 +216,16 @@ impl SettingsView {
                         }
                     }
                 });
-                widgets::hint(ui, "O PC Sentinel não baixa nem instala o TronScript; ele só controla uma instalação local existente e mostra o plano antes de executar.");
+                widgets::hint(ui, "O app não baixa nem instala o Tron; só controla uma instalação local e mostra o plano antes de executar.");
             });
             ui.add_space(10.0);
 
             widgets::card(ui, "Sistema", |ui| {
-                ui.checkbox(&mut self.auto_elevate, "Pedir elevação (UAC) automaticamente ao abrir, se não estiver como administrador");
-                ui.add_space(4.0);
-                if ui.button("Salvar sistema").clicked() {
+                let r_elev = widgets::switch_row(ui, "Pedir elevação (UAC) ao abrir", "Se o app não estiver como administrador, pede a elevação do Windows ao iniciar.", &mut self.auto_elevate, "A elevação é feita pelo UAC do Windows; desligar mantém o app em modo leitura/sem administrador.");
+                if r_elev.changed() {
                     cfg.set("auto_elevate", json!(self.auto_elevate));
                     match cfg.save() {
-                        Ok(()) => toasts.ok("Preferência salva"),
+                        Ok(()) => toasts.ok("Preferência de elevação salva"),
                         Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
                     }
                 }
@@ -227,16 +237,16 @@ impl SettingsView {
                 widgets::kv(ui, "Config:", &paths::config_path().display().to_string());
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Abrir dados").clicked() {
+                    if ui.button("Abrir dados").on_hover_text("Abre a pasta de dados do PC Sentinel no Explorador.").clicked() {
                         open(&paths::data_dir(), toasts);
                     }
-                    if ui.button("Abrir relatórios").clicked() {
+                    if ui.button("Abrir relatórios").on_hover_text("Abre a pasta de relatórios de scan (Markdown/JSON).").clicked() {
                         open(&paths::reports_dir(), toasts);
                     }
-                    if ui.button("Abrir backups").clicked() {
+                    if ui.button("Abrir backups").on_hover_text("Abre a pasta de recibos/backups usados para reverter tweaks.").clicked() {
                         open(&paths::backups_dir(), toasts);
                     }
-                    if ui.button("Abrir logs").clicked() {
+                    if ui.button("Abrir logs").on_hover_text("Abre a pasta de logs da aplicação.").clicked() {
                         open(&paths::logs_dir(), toasts);
                     }
                 });

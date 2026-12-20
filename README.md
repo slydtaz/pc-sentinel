@@ -37,6 +37,7 @@ reversível**, mas você é responsável por aquilo que executa.
   em `data/backups/<recibo>/journal.json`. A reversão é feita a partir desse registro.
   *Exceção:* a remoção de pacotes UWP (debloat) **não** é reversível pelo recibo — por isso
   o item está marcado como tal na interface.
+- **Ações de administrador bloqueadas na origem.** Sem elevação, botões que exigem admin (scans/remoção do Defender, atualizar assinaturas, DISM, SFC, otimizar volume, reset Winsock, ponto de restauração) ficam desabilitados com explicação, em vez de falhar depois do clique; erros do PowerShell são exibidos curtos e sem códigos ANSI. UWP (`Get-AppxPackage`) usa o módulo Appx compatível com PowerShell 7.
 - **Proteção contra cliques impulsivos (anti-burrice).** Ações críticas e difíceis de desfazer (iniciar o
   Tron, aplicar tweak UWP ou de risco alto, remover ameaças do Defender, DISM, SFC, otimizar volume,
   resetar o Winsock, escanear jogo com remediação do Defender ligada) exigem digitar `CONFIRMAR` no
@@ -95,7 +96,7 @@ reversível**, mas você é responsável por aquilo que executa.
 
 ### Booster
 
-Catálogo de ajustes com detecção de estado ao vivo, aplicação e reversão por recibo:
+Catálogo de ajustes com detecção de estado ao vivo. Cada tweak reversível usa um **interruptor**: ligar aplica (com confirmação), desligar **restaura o estado anterior** pelo recibo ativo em `data/backups` — se o tweak foi aplicado fora do app (sem recibo), o interruptor fica bloqueado com aviso. UWP (irreversível) e ações sob demanda (limpar temporários/cache DNS) continuam com botão próprio, e a lista de recibos mantém o botão **Reverter**. Também há switches nas opções do Tron (agrupadas por etapa, com tooltips) e nas configurações.
 
 | Categoria | Exemplos |
 |---|---|
@@ -165,6 +166,10 @@ depende** do Hydra instalado: basta apontar para a pasta do jogo.
 8. **Veredito + relatório** — `Limpo`, `Suspeito`, `Ameaça` ou `Inconclusivo`, com o motivo
    escrito. O relatório é gravado em JSON e Markdown em `data/reports/` e o histórico fica
    em `data/scans.db`.
+
+### Progresso e cancelamento do scan
+
+Durante o scan de um jogo, a aba **Jogos** mostra um painel fixo no topo com barra de progresso, tempo, etapa atual detalhada (inventário, assinaturas Authenticode arquivo X de Y, VirusTotal, dependências, Defender, relatório) e botão **Cancelar** — que interrompe a tarefa, encerra o processo auxiliar em andamento e não salva relatório parcial. O cancelamento também funciona no monitoramento de rede e nos scans do Defender na aba Windows.
 
 ### Regra de cobertura (por que aparece "Inconclusivo")
 

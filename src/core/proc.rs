@@ -72,39 +72,118 @@ pub fn elevate() -> bool {
     false
 }
 
-/// Decodifica saida de processos nativos: UTF-8 quando valido; senao OEM (pt-BR/ANSI).
-#[cfg(windows)]
-fn decode(bytes: &[u8]) -> String {
-    if let Ok(s) = std::str::from_utf8(bytes) {
+/// Remove sequencias de escape ANSI (cores/formatacao) e caracteres de controle
+/// de uma saida de processo, preservando `\n` e `\t`.
+///
+/// O PowerShell 7 coloriza erros (`\x1b[31;1m ... \x1b[0m`) e esse lixo vaza para
+/// os logs/toasts da UI. O formato coberto e o CSI: `ESC [` seguido de bytes
+/// intermediarios e um byte final 0x40..=0x7E (ex.: `\x1b[31;1m`).
+pub fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        match c {
+            '\u{1b}' => {
+                if it.peek() == Some(&'[') {
+                    it.next(); // '['
+                    for c2 in it.by_ref() {
+                        // byte final do CSI: 0x40..=0x7E
+                        if ('\u{40}'..='\u{7e}').contains(&c2) {
+                            break;
+                        }
+                    }
+                } else {
+                    // ESC seguido de um unico caractere (ex.: ESC c): descarta os dois.
+                    it.next();
+                }
+            }
+            '\n' => out.push('\n'),
+            '\t' => out.push('\t'),
+            '\r' => {
+                // CRLF vira LF; CR solto vira LF.
+                if it.peek() == Some(&'\n') {
+                    it.next();
+                }
+                out.push('\n');
+            }
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Primeira linha "util" de uma saida de PowerShell: nao vazia, sem ANSI e sem o
+/// prefixo `Invoke-Expression:` que o PowerShell 7 coloca nos erros.
+pub fn first_useful_line(text: &str) -> Option<String> {
+    for l in text.lines() {
+        let mut s = l.trim();
+        if s.is_empty() {
+            continue;
+        }
+        loop {
+            match s.strip_prefix("Invoke-Expression: ") {
+                Some(rest) => {
+                    s = rest.trim_start();
+                }
+                None => break,
+            }
+        }
+        if s.is_empty() {
+            continue;
+        }
+        return Some(strip_ansi(s));
+    }
+    None
+}
+
+/// Corta um texto em `max` caracteres, acrescentando `…` quando corta.
+pub fn clip_text(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
         return s.to_string();
     }
-    use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_ACP, CP_OEMCP};
-    fn decode_cp(bytes: &[u8], cp: u32) -> Option<String> {
-        if bytes.is_empty() {
-            return Some(String::new());
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('\u{2026}');
+    out
+}
+
+/// Decodifica saida de processos nativos: UTF-8 quando valido; senao OEM (pt-BR/ANSI).
+/// O resultado sempre vem sem sequencias ANSI (ver `strip_ansi`).
+#[cfg(windows)]
+fn decode(bytes: &[u8]) -> String {
+    let raw = if let Ok(s) = std::str::from_utf8(bytes) {
+        s.to_string()
+    } else {
+        use windows_sys::Win32::Globalization::{MultiByteToWideChar, CP_ACP, CP_OEMCP};
+        fn decode_cp(bytes: &[u8], cp: u32) -> Option<String> {
+            if bytes.is_empty() {
+                return Some(String::new());
+            }
+            let n = bytes.len().min(i32::MAX as usize) as i32;
+            let need =
+                unsafe { MultiByteToWideChar(cp, 0, bytes.as_ptr(), n, std::ptr::null_mut(), 0) };
+            if need <= 0 {
+                return None;
+            }
+            let mut wide = vec![0u16; need as usize];
+            let got =
+                unsafe { MultiByteToWideChar(cp, 0, bytes.as_ptr(), n, wide.as_mut_ptr(), need) };
+            if got <= 0 {
+                return None;
+            }
+            wide.truncate(got as usize);
+            Some(String::from_utf16_lossy(&wide))
         }
-        let n = bytes.len().min(i32::MAX as usize) as i32;
-        let need =
-            unsafe { MultiByteToWideChar(cp, 0, bytes.as_ptr(), n, std::ptr::null_mut(), 0) };
-        if need <= 0 {
-            return None;
-        }
-        let mut wide = vec![0u16; need as usize];
-        let got = unsafe { MultiByteToWideChar(cp, 0, bytes.as_ptr(), n, wide.as_mut_ptr(), need) };
-        if got <= 0 {
-            return None;
-        }
-        wide.truncate(got as usize);
-        Some(String::from_utf16_lossy(&wide))
-    }
-    decode_cp(bytes, CP_OEMCP)
-        .or_else(|| decode_cp(bytes, CP_ACP))
-        .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+        decode_cp(bytes, CP_OEMCP)
+            .or_else(|| decode_cp(bytes, CP_ACP))
+            .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
+    };
+    strip_ansi(&raw)
 }
 
 #[cfg(not(windows))]
 fn decode(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+    strip_ansi(&String::from_utf8_lossy(bytes))
 }
 
 /// Caminho absoluto de um executavel do System32 (evita plantar `sc.exe` etc. ao lado do app).
@@ -543,6 +622,8 @@ fn preamble() -> &'static str {
      $ProgressPreference = 'SilentlyContinue'\n\
      try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}\n\
      $OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n\
+     try { $PSStyle.OutputRendering = 'PlainText' } catch {}\n\
+     try { $ErrorView = 'ConciseView' } catch {}\n\
      try { $__p = $env:SENTINEL_PARAMS_JSON | ConvertFrom-Json; if ($__p) { $__p.PSObject.Properties | ForEach-Object { Set-Variable -Name $_.Name -Value $_.Value -Scope Script } } } catch {}\n"
 }
 
@@ -565,8 +646,18 @@ fn ps_args() -> Vec<String> {
     ]
 }
 
+/// Monta o payload enviado ao PowerShell: preambulo + corpo.
+///
+/// O corpo vai dentro de um `try/catch` que escreve **uma unica linha** de erro
+/// no stderr e sai com codigo 1. Sem isso o Windows PowerShell 5.1 despeja o
+/// bloco verbose ("No linha:... / CategoryInfo / FullyQualifiedErrorId") e o
+/// PowerShell 7 ainda colore a saida com sequencias ANSI.
 fn script_payload(body: &str) -> String {
-    format!("{}\n{}\n", preamble(), body)
+    format!(
+        "{}\ntry {{\n{}\n}} catch {{\n  $__m = $_.Exception.Message\n  if (-not $__m) {{ $__m = $_.ToString() }}\n  [Console]::Error.WriteLine($__m)\n  exit 1\n}}\n",
+        preamble(),
+        body
+    )
 }
 
 fn params_env(params: Option<&Value>) -> Vec<(String, String)> {
@@ -665,18 +756,15 @@ pub fn run_ps_json_with(
         ));
     }
     if r.spawn_failed {
-        return Err(r.stderr);
+        return Err(clip_text(r.stderr.trim(), 300));
     }
     if !r.ok() {
-        let msg = if !r.stderr.trim().is_empty() {
-            r.stderr.trim().to_string()
-        } else {
-            r.stdout.trim().to_string()
-        };
-        return Err(format!(
-            "PowerShell falhou: {}",
-            msg.chars().take(800).collect::<String>()
-        ));
+        // Mensagem curta e legivel: primeira linha util do stderr (ou do stdout),
+        // sem despejar o stack completo do PowerShell.
+        let msg = first_useful_line(&r.stderr)
+            .or_else(|| first_useful_line(&r.stdout))
+            .unwrap_or_else(|| format!("codigo de saida {}", r.code));
+        return Err(format!("PowerShell falhou: {}", clip_text(&msg, 400)));
     }
     let stdout = r.stdout.trim();
     // pega a ultima linha nao vazia do STDOUT (JSON comprimido)
@@ -689,7 +777,7 @@ pub fn run_ps_json_with(
     serde_json::from_str::<Value>(last).map_err(|e| {
         format!(
             "resposta JSON invalida: {e} — saida: {}",
-            stdout.chars().take(400).collect::<String>()
+            clip_text(stdout, 200)
         )
     })
 }
@@ -797,6 +885,68 @@ mod tests {
             r.stdout
         );
         assert!(r.stderr.contains("linha-err"), "stderr: {}", r.stderr);
+    }
+
+    #[test]
+    fn strip_ansi_removes_escape_sequences() {
+        let s = "\u{1b}[31;1mInvoke-Expression: \u{1b}[0merro\u{1b}[0m";
+        assert_eq!(strip_ansi(s), "Invoke-Expression: erro");
+        assert_eq!(strip_ansi("\u{1b}[1;31;40mX\u{1b}[0m"), "X");
+        // ESC + caractere unico tambem e descartado
+        assert_eq!(strip_ansi("a\u{1b}cb"), "ab");
+    }
+
+    #[test]
+    fn strip_ansi_keeps_newlines_and_tabs() {
+        assert_eq!(strip_ansi("a\r\nb\tc"), "a\nb\tc");
+        assert_eq!(strip_ansi("linha1\nlinha2"), "linha1\nlinha2");
+    }
+
+    #[test]
+    fn strip_ansi_removes_control_chars() {
+        assert_eq!(strip_ansi("a\u{7}b\u{1}c"), "abc");
+    }
+
+    #[test]
+    fn first_useful_line_skips_empty_and_invoke_prefix() {
+        assert_eq!(
+            first_useful_line("\n\nInvoke-Expression: erro real\noutra"),
+            Some("erro real".to_string())
+        );
+        assert_eq!(first_useful_line("   \n\t"), None);
+        assert_eq!(
+            first_useful_line("Invoke-Expression: \u{1b}[31;1mboom\u{1b}[0m"),
+            Some("boom".to_string())
+        );
+    }
+
+    #[test]
+    fn clip_text_marks_truncation() {
+        assert_eq!(clip_text("abcdef", 10), "abcdef");
+        assert_eq!(clip_text("abcdef", 4), "abc…");
+    }
+
+    #[test]
+    fn run_ps_json_error_is_short_and_without_ansi() {
+        let _l = test_lock();
+        let e = run_ps_json(
+            "Write-Error \"\u{1b}[31;1mfalha proposital\u{1b}[0m\"",
+            None,
+            30,
+        )
+        .expect_err("deve falhar");
+        assert!(!e.contains('\u{1b}'), "mensagem com ANSI: {e}");
+        assert!(e.chars().count() < 400, "mensagem longa demais: {e}");
+        assert!(e.contains("falha"), "mensagem: {e}");
+    }
+
+    #[test]
+    fn run_ps_output_has_no_ansi() {
+        let _l = test_lock();
+        let (ok, out) = run_ps("Write-Output \"\u{1b}[32mok-sem-ansi\u{1b}[0m\"", None, 30);
+        assert!(ok, "saida: {out}");
+        assert!(!out.contains('\u{1b}'), "saida com ANSI: {out}");
+        assert!(out.contains("ok-sem-ansi"), "saida: {out}");
     }
 
     #[test]

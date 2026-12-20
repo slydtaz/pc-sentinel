@@ -150,70 +150,122 @@ impl UpdatesView {
             }
         }
 
+        if let Some(slot) = &self.task {
+            widgets::task_panel(ui, slot);
+            ui.add_space(8.0);
+        }
+
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.heading("Atualizações");
-            widgets::hint(ui, "Verifica Tron, Hydra, Defender, suporte do Windows (build atual), chave VirusTotal, Rust, PowerShell e PC Sentinel. Precisa de internet; nada é instalado ou baixado.");
+            widgets::hint(ui, "Verifica Tron, Hydra, Defender, suporte do Windows, chaves do VirusTotal, Rust, PowerShell e o próprio PC Sentinel.");
             ui.add_space(8.0);
 
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(self.task.is_none(), egui::Button::new(RichText::new("Verificar agora").strong()))
+                    .add_enabled(self.task.is_none(), widgets::primary_button("Verificar agora"))
+                    .on_hover_text("Consulta as fontes oficiais (GitHub, endoflife.date e Windows). Só leitura de rede; nada é instalado ou baixado.")
                     .clicked()
                 {
                     self.start_check(cfg.clone());
                 }
                 let has = self.report.is_some();
-                if ui.add_enabled(has && self.task.is_none(), egui::Button::new("Salvar .md")).on_hover_text("Salva o relatório atual em Markdown na pasta data/reports.").clicked() {
+                if ui
+                    .add_enabled(has && self.task.is_none(), egui::Button::new("Salvar .md"))
+                    .on_hover_text("Salva o relatório atual em Markdown na pasta data/reports.")
+                    .clicked()
+                {
                     if let Some(rep) = &self.report {
                         let md = updates::markdown_report(rep);
-                        let path = paths::reports_dir().join(format!("updates-{}.md", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+                        let path = paths::reports_dir().join(format!(
+                            "updates-{}.md",
+                            chrono::Local::now().format("%Y%m%d-%H%M%S")
+                        ));
                         match std::fs::write(&path, md) {
                             Ok(()) => toasts.ok(format!("Relatório salvo em {}", path.display())),
                             Err(e) => toasts.err(format!("Falha ao salvar relatório: {e}")),
                         }
                     }
                 }
-                if ui.add_enabled(has, egui::Button::new("Copiar")).on_hover_text("Copia o relatório em Markdown para a área de transferência (útil para compartilhar).").clicked() {
+                if ui
+                    .add_enabled(has, egui::Button::new("Copiar"))
+                    .on_hover_text("Copia o relatório em Markdown para a área de transferência (útil para compartilhar).")
+                    .clicked()
+                {
                     if let Some(rep) = &self.report {
                         ctx.copy_text(updates::markdown_report(rep));
                         toasts.ok("Relatório copiado para a área de transferência");
                     }
                 }
-                if ui.button("Abrir relatórios").on_hover_text("Abre a pasta data/reports no Explorador.").clicked() {
+                if ui
+                    .button("Abrir relatórios")
+                    .on_hover_text("Abre a pasta data/reports no Explorador.")
+                    .clicked()
+                {
                     if let Err(e) = hydra::open_folder(&paths::reports_dir()) {
                         toasts.err(format!("Não foi possível abrir a pasta: {e}"));
                     }
                 }
             });
 
-            if let Some(slot) = &self.task {
-                ui.add_space(8.0);
-                widgets::task_panel(ui, slot);
-            }
             if !self.logs.lines.is_empty() {
                 ui.add_space(6.0);
-                self.logs.ui(ui, 120.0);
+                egui::CollapsingHeader::new("Detalhes da verificação")
+                    .id_salt("updates-logs")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        self.logs.ui(ui, 120.0);
+                    });
             }
 
             ui.add_space(10.0);
             let Some(rep) = &self.report else {
-                widgets::hint(ui, "Nenhuma verificação ainda. Clique em \"Verificar agora\".");
+                widgets::card(ui, "Nenhuma verificação ainda", |ui| {
+                    widgets::hint(ui, "Clique em \"Verificar agora\" para consultar as ferramentas e integrações. O resultado fica salvo em data/updates_last.json.");
+                });
                 return;
             };
 
             widgets::card(ui, "Resumo", |ui| {
-                widgets::kv(ui, "Verificado em:", if rep.checked_at.is_empty() { "—" } else { &rep.checked_at });
-                widgets::kv(ui, "Itens verificados:", &rep.items.len().to_string());
-                let updates_found = rep.items.iter().filter(|i| i.status == "atualizacao_disponivel" || i.status == "desatualizado").count();
-                widgets::kv(ui, "Com atualização/desatualizados:", &updates_found.to_string());
-                let errors = rep.items.iter().filter(|i| i.status == "erro" || i.status == "sem_conexao").count();
-                widgets::kv(ui, "Com erro/sem conexão:", &errors.to_string());
+                let updates_found = rep
+                    .items
+                    .iter()
+                    .filter(|i| i.status == "atualizacao_disponivel" || i.status == "desatualizado")
+                    .count();
+                let errors = rep
+                    .items
+                    .iter()
+                    .filter(|i| i.status == "erro" || i.status == "sem_conexao")
+                    .count();
+                ui.horizontal_wrapped(|ui| {
+                    widgets::badge(ui, &format!("{} itens verificados", rep.items.len()), MUTED);
+                    widgets::badge(
+                        ui,
+                        &format!("{updates_found} com atualização/desatualizados"),
+                        if updates_found > 0 { WARN } else { OK },
+                    );
+                    widgets::badge(
+                        ui,
+                        &format!("{errors} com erro/sem conexão"),
+                        if errors > 0 { ERR } else { OK },
+                    );
+                });
+                ui.add_space(4.0);
+                widgets::hint(
+                    ui,
+                    &format!(
+                        "Verificado em: {}",
+                        if rep.checked_at.is_empty() { "—" } else { &rep.checked_at }
+                    ),
+                );
             });
-            ui.add_space(8.0);
+            ui.add_space(10.0);
 
-            widgets::card(ui, "Ferramentas", |ui| {
-                egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
-                    egui::Grid::new("updates-grid").num_columns(6).spacing([14.0, 6.0]).striped(true).show(ui, |ui| {
+            widgets::card(ui, "Ferramentas e integrações", |ui| {
+                egui::Grid::new("updates-grid")
+                    .num_columns(6)
+                    .spacing([12.0, 6.0])
+                    .striped(true)
+                    .show(ui, |ui| {
                         ui.strong("Ferramenta");
                         ui.strong("Instalado");
                         ui.strong("Disponível");
@@ -222,12 +274,19 @@ impl UpdatesView {
                         ui.strong("Link");
                         ui.end_row();
                         for it in &rep.items {
-                            ui.label(RichText::new(&it.nome).strong().size(13.0));
-                            ui.label(if it.instalado.is_empty() { "—" } else { &it.instalado });
-                            ui.label(if it.disponivel.is_empty() { "—" } else { &it.disponivel });
+                            ui.label(RichText::new(&it.nome).strong().size(12.5));
+                            ui.label(
+                                RichText::new(if it.instalado.is_empty() { "—" } else { &it.instalado })
+                                    .size(12.0),
+                            );
+                            ui.label(
+                                RichText::new(if it.disponivel.is_empty() { "—" } else { &it.disponivel })
+                                    .size(12.0),
+                            );
                             let (label, color) = status_badge(&it.status);
                             widgets::badge(ui, label, color);
-                            ui.label(RichText::new(&it.detalhe).size(12.0));
+                            ui.add(egui::Label::new(RichText::new(truncate(&it.detalhe, 58)).size(11.5)))
+                                .on_hover_text(&it.detalhe);
                             if it.url.is_empty() {
                                 ui.label("—");
                             } else {
@@ -236,12 +295,11 @@ impl UpdatesView {
                             ui.end_row();
                         }
                     });
-                });
             });
 
             if !rep.changed.is_empty() {
-                ui.add_space(8.0);
-                widgets::card(ui, "Mudanças desde a última verificação", |ui| {
+                ui.add_space(10.0);
+                widgets::card(ui, "Mudanças desde a verificação anterior", |ui| {
                     for c in &rep.changed {
                         ui.label(RichText::new(format!("• {c}")).size(12.5));
                     }
@@ -252,9 +310,17 @@ impl UpdatesView {
     }
 }
 
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(max).collect();
+    format!("{head}…")
+}
+
 fn status_badge(s: &str) -> (&'static str, egui::Color32) {
     match s {
-        "ok" => ("OK", OK),
+        "ok" => ("Em dia", OK),
         "atualizacao_disponivel" => ("Atualização disponível", ACCENT),
         "desatualizado" => ("Desatualizado", WARN),
         "nao_configurado" => ("Não configurado", MUTED),

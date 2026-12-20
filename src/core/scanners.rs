@@ -334,7 +334,7 @@ pub fn collect_inventory(
             sha256_file(p).unwrap_or_default()
         };
         if i % 25 == 0 || i + 1 == total {
-            progress(i + 1, total, &format!("Inventariando {}/{}", i + 1, total));
+            progress(i + 1, total, "Inventariando arquivos e calculando SHA-256");
         }
         out.push(FileEntry {
             path: p.clone(),
@@ -351,15 +351,24 @@ pub fn collect_inventory(
     Ok(out)
 }
 
-/// Consulta Authenticode em lote via PowerShell. Retorna mapa caminho -> status (Valid/NotSigned/...).
-pub fn authenticode_batch(paths: &[PathBuf]) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    for chunk in paths.chunks(25) {
-        let list: Vec<String> = chunk
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect();
-        let script = r#"
+/// Script PowerShell que consulta as assinaturas Authenticode e devolve um JSON (1 linha).
+/// Usado pelo caminho "streaming" (permite cancelar no meio do lote).
+const AUTHENTICODE_PS_JSON: &str = r#"
+$out = @()
+foreach ($p in @($paths)) {
+  try {
+    $s = Get-AuthenticodeSignature -LiteralPath $p -ErrorAction Stop
+    $out += [pscustomobject]@{ path = $p; status = [string]$s.Status; signer = if ($s.SignerCertificate) { [string]$s.SignerCertificate.Subject } else { '' } }
+  } catch {
+    $out += [pscustomobject]@{ path = $p; status = 'Erro'; signer = '' }
+  }
+}
+if ($out.Count -eq 0) { '[]' } else { ConvertTo-Json -InputObject @($out) -Depth 4 -Compress }
+"#;
+
+/// Variante do script que devolve os objetos (a conversao para JSON e feita pelo
+/// `run_ps_json`). Usada como reserva quando o caminho streaming falha.
+const AUTHENTICODE_PS_OBJECTS: &str = r#"
 $out = @()
 foreach ($p in @($paths)) {
   try {
@@ -371,20 +380,102 @@ foreach ($p in @($paths)) {
 }
 $out
 "#;
-        if let Ok(v) = proc::run_ps_json(script, Some(&json!({ "paths": list })), 120) {
-            let arr = match v {
-                Value::Array(a) => a,
-                Value::Null => vec![],
-                other => vec![other],
-            };
-            for item in arr {
-                if let (Some(p), Some(s)) = (item["path"].as_str(), item["status"].as_str()) {
-                    out.insert(p.to_string(), s.to_string());
+
+/// Converte a saida JSON do script Authenticode numa lista de objetos.
+fn parse_authenticode_json(v: &Value) -> Vec<Value> {
+    match v {
+        Value::Array(a) => a.clone(),
+        Value::Null => vec![],
+        other => vec![other.clone()],
+    }
+}
+
+/// Consulta Authenticode em lote via PowerShell. Retorna mapa caminho -> status (Valid/NotSigned/...).
+pub fn authenticode_batch(paths: &[PathBuf]) -> HashMap<String, String> {
+    authenticode_batch_with_progress(paths, None, &mut |_, _, _| {}).unwrap_or_default()
+}
+
+/// Igual a `authenticode_batch`, mas com progresso e cancelamento.
+///
+/// Processa os arquivos em lotes de 25 e reporta a etapa antes e depois de cada lote.
+/// O PowerShell roda em modo "streaming": cancelar a task encerra o processo na hora.
+/// Retorna `Err("cancelado")` se a tarefa for cancelada.
+pub fn authenticode_batch_with_progress(
+    paths: &[PathBuf],
+    task: Option<&TaskCtx>,
+    progress: &mut dyn FnMut(usize, usize, &str),
+) -> Result<HashMap<String, String>, String> {
+    let mut out = HashMap::new();
+    let chunks: Vec<&[PathBuf]> = paths.chunks(25).collect();
+    let total_chunks = chunks.len();
+    for (ci, chunk) in chunks.iter().enumerate() {
+        if task.map(|t| t.cancelled()).unwrap_or(false) {
+            return Err("cancelado".into());
+        }
+        let first = ci * 25 + 1;
+        let last = first + chunk.len().saturating_sub(1);
+        progress(
+            ci,
+            total_chunks,
+            &format!(
+                "Verificando assinaturas Authenticode: arquivo {first} de {}",
+                paths.len()
+            ),
+        );
+        let list: Vec<String> = chunk
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        let params = json!({ "paths": list });
+
+        // Caminho principal: streaming (o cancelamento derruba o PowerShell imediatamente).
+        let mut buf = String::new();
+        let r = proc::run_ps_streaming(AUTHENTICODE_PS_JSON, Some(&params), task, &mut |line| {
+            buf.push_str(line);
+            buf.push('\n');
+        });
+        if r.canceled || task.map(|t| t.cancelled()).unwrap_or(false) {
+            return Err("cancelado".into());
+        }
+        // A ultima linha JSON da saida (o stderr do PowerShell pode vir intercalado).
+        let last_line = buf
+            .lines()
+            .rev()
+            .map(|l| l.trim())
+            .find(|l| l.starts_with('[') || l.starts_with('{'))
+            .unwrap_or("")
+            .to_string();
+        let items = serde_json::from_str::<Value>(&last_line)
+            .ok()
+            .map(|v| parse_authenticode_json(&v));
+
+        let items = match items {
+            Some(items) => items,
+            None => {
+                // Reserva: o caminho antigo (sem streaming), para nao perder as assinaturas
+                // se o PowerShell responder de um jeito inesperado.
+                match proc::run_ps_json(AUTHENTICODE_PS_OBJECTS, Some(&params), 120) {
+                    Ok(v) => parse_authenticode_json(&v),
+                    Err(_) => Vec::new(),
                 }
             }
+        };
+
+        for item in items {
+            if let (Some(p), Some(s)) = (item["path"].as_str(), item["status"].as_str()) {
+                out.insert(p.to_string(), s.to_string());
+            }
         }
+        progress(
+            ci + 1,
+            total_chunks,
+            &format!(
+                "Verificando assinaturas Authenticode: arquivo {last} de {}",
+                paths.len()
+            ),
+        );
     }
-    out
+    Ok(out)
 }
 
 pub fn is_crack_fp_path(rel_or_path: &str) -> bool {
@@ -1296,6 +1387,22 @@ pub fn persist_report(
 
 // ------------------------- Orquestracao do scan de jogo -------------------------
 
+/// Numero de etapas macro do scan (usado no texto dinamico do progresso).
+pub const SCAN_STAGES: usize = 8;
+
+/// Mensagem de etapa macro do scan: "Etapa 3/8: ...".
+pub fn stage_msg(stage: usize, text: &str) -> String {
+    format!("Etapa {stage}/{SCAN_STAGES}: {text}")
+}
+
+/// Checagem de cancelamento padronizada (todas as etapas devolvem a mesma mensagem).
+pub fn check_cancel(task: Option<&TaskCtx>) -> Result<(), String> {
+    if task.map(|t| t.cancelled()).unwrap_or(false) {
+        return Err("cancelado".into());
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct GameScanOptions {
     pub run_defender: bool,
@@ -1351,16 +1458,30 @@ pub fn run_game_scan_into(
 
     // 1. Inventario + hash
     log(&format!("Inventariando arquivos de {}...", root.display()));
+    progress(
+        1,
+        SCAN_STAGES,
+        &stage_msg(1, "Inventariando arquivos e calculando SHA-256"),
+    );
+    check_cancel(task)?;
     let inv_opts = ScanOptions {
         hash_max_bytes: 0,
         include_all_vt: include_all,
         skip_authenticode: true,
     };
     let mut entries = collect_inventory(root, &inv_opts, task, progress)?;
+    check_cancel(task)?;
+    progress(1, SCAN_STAGES, &stage_msg(1, "Inventário concluído"));
 
     // 2. Assinaturas Authenticode dos PEs (em lote)
     let mut sig_map: HashMap<String, String> = HashMap::new();
     if opts.verify_authenticode {
+        progress(
+            2,
+            SCAN_STAGES,
+            &stage_msg(2, "Verificando assinaturas Authenticode"),
+        );
+        check_cancel(task)?;
         let pe_paths: Vec<PathBuf> = entries
             .iter()
             .filter(|e| e.is_pe && is_pe_ext(&e.ext))
@@ -1371,17 +1492,36 @@ pub fn run_game_scan_into(
                 "Verificando assinatura Authenticode de {} executáveis/DLLs...",
                 pe_paths.len()
             ));
-            sig_map = authenticode_batch(&pe_paths);
-            progress(pe_paths.len(), pe_paths.len(), "Assinaturas verificadas");
+            sig_map = authenticode_batch_with_progress(&pe_paths, task, progress)?;
+            check_cancel(task)?;
+            progress(
+                2,
+                SCAN_STAGES,
+                &stage_msg(2, "Assinaturas Authenticode verificadas"),
+            );
+        } else {
+            progress(
+                2,
+                SCAN_STAGES,
+                &stage_msg(2, "Nenhum executável para validar assinatura"),
+            );
         }
         for e in &mut entries {
             if let Some(sig) = sig_map.get(&e.path.to_string_lossy().to_string()) {
                 e.signature = Some(sig.clone());
             }
         }
+    } else {
+        progress(
+            2,
+            SCAN_STAGES,
+            &stage_msg(2, "Validação Authenticode desativada neste scan"),
+        );
     }
 
     // 3. Resumo do inventario
+    progress(3, SCAN_STAGES, &stage_msg(3, "Resumindo o inventário"));
+    check_cancel(task)?;
     let mut inv = InventorySummary::default();
     inv.total_files = entries.len();
     for e in &entries {
@@ -1410,11 +1550,21 @@ pub fn run_game_scan_into(
             None => {}
         }
     }
+    progress(3, SCAN_STAGES, &stage_msg(3, "Inventário resumido"));
 
     // 4. Heuristicas locais
+    progress(
+        4,
+        SCAN_STAGES,
+        &stage_msg(4, "Aplicando heurísticas locais"),
+    );
+    check_cancel(task)?;
     let mut findings = heuristic_findings(&entries);
+    progress(4, SCAN_STAGES, &stage_msg(4, "Heurísticas aplicadas"));
 
     // 5. VirusTotal (fila: PEs + extensoes de risco, ou tudo com toggle)
+    progress(5, SCAN_STAGES, &stage_msg(5, "Consultando o VirusTotal"));
+    check_cancel(task)?;
     let mut vt_results: Vec<VTResult> = Vec::new();
     let mut vt_pending_quota = 0usize;
     let mut vt_errors: Vec<String> = Vec::new();
@@ -1434,8 +1584,18 @@ pub fn run_game_scan_into(
     let vt_key_present = opts.run_vt && vt_key_configured;
     if !opts.run_vt {
         notes.push("Consulta ao VirusTotal desabilitada neste scan.".into());
+        progress(
+            5,
+            SCAN_STAGES,
+            &stage_msg(5, "VirusTotal desativado neste scan"),
+        );
     } else if !vt_key_configured {
         notes.push("Chave do VirusTotal não configurada — consulta por hash não executada.".into());
+        progress(
+            5,
+            SCAN_STAGES,
+            &stage_msg(5, "Chave do VirusTotal ausente — etapa pulada"),
+        );
     } else if !vt_items.is_empty() {
         // Cliente com TODAS as chaves habilitadas (fallback automatico entre elas).
         let client = match VTClient::from_config(cfg, db_path.to_path_buf()) {
@@ -1472,9 +1632,26 @@ pub fn run_game_scan_into(
                 vt_items.len()
             ));
         }
+        progress(
+            5,
+            SCAN_STAGES,
+            &stage_msg(5, "Consulta ao VirusTotal concluída"),
+        );
+    } else {
+        progress(
+            5,
+            SCAN_STAGES,
+            &stage_msg(5, "Nenhum arquivo na fila do VirusTotal"),
+        );
     }
 
     // 6. Dependencias PE, ativadores, scripts, evasao/exfiltracao
+    progress(
+        6,
+        SCAN_STAGES,
+        &stage_msg(6, "Analisando dependências, ativadores e scripts"),
+    );
+    check_cancel(task)?;
     let mut dependencies = None;
     if opts.run_deps {
         let empty_sigs: HashMap<String, String> = HashMap::new();
@@ -1492,12 +1669,24 @@ pub fn run_game_scan_into(
             Err(e) => notes.push(format!("Análise de dependências/comportamento falhou: {e}")),
         }
     }
+    check_cancel(task)?;
+    progress(
+        6,
+        SCAN_STAGES,
+        &stage_msg(6, "Análise de dependências concluída"),
+    );
 
     // 7. Microsoft Defender (opcional; por padrao somente detectar em pastas de jogo)
     let mut defender: Option<DefenderSummary> = None;
     let mut defender_ran = false;
     let mut defender_detected = false;
     if opts.run_defender {
+        let desc = if opts.defender_detect_only {
+            "Executando o Microsoft Defender (-DisableRemediation)"
+        } else {
+            "Executando o Microsoft Defender"
+        };
+        progress(7, SCAN_STAGES, &stage_msg(7, desc));
         log(&format!(
             "Executando scan do Microsoft Defender na pasta (somente detectar: {})...",
             opts.defender_detect_only
@@ -1511,6 +1700,11 @@ pub fn run_game_scan_into(
         ) {
             Ok(out) => {
                 if out.canceled {
+                    progress(
+                        7,
+                        SCAN_STAGES,
+                        &stage_msg(7, "Microsoft Defender cancelado"),
+                    );
                     return Err("cancelado".into());
                 }
                 // So conta como cobertura quando o MpCmdRun concluiu de fato (exit 0/2).
@@ -1538,14 +1732,34 @@ pub fn run_game_scan_into(
                     canceled: out.canceled,
                     notes: dnotes,
                 });
+                progress(
+                    7,
+                    SCAN_STAGES,
+                    &stage_msg(7, "Microsoft Defender concluído"),
+                );
             }
-            Err(e) => notes.push(format!("Microsoft Defender não executado: {e}")),
+            Err(e) => {
+                notes.push(format!("Microsoft Defender não executado: {e}"));
+                progress(
+                    7,
+                    SCAN_STAGES,
+                    &stage_msg(7, "Microsoft Defender não executado"),
+                );
+            }
         }
     } else {
         notes.push("Scan do Microsoft Defender não executado neste scan.".into());
+        progress(
+            7,
+            SCAN_STAGES,
+            &stage_msg(7, "Microsoft Defender não executado (desativado)"),
+        );
     }
+    check_cancel(task)?;
 
     // 8. Dedupe + FP aceitos + veredito
+    progress(8, SCAN_STAGES, &stage_msg(8, "Finalizando o relatório"));
+    check_cancel(task)?;
     let mut seen = HashSet::new();
     findings.retain(|f| {
         seen.insert(format!(
@@ -1616,6 +1830,8 @@ pub fn run_game_scan_into(
         notes,
     };
 
+    // Ultima checagem ANTES de gravar: um scan cancelado nao deixa relatorio parcial salvo.
+    check_cancel(task)?;
     let (json_path, md_path, persist_error) = match persist_report(&report, db_path, reports_dir) {
         Ok((j, m)) => (
             Some(j.to_string_lossy().into_owned()),
@@ -1624,6 +1840,7 @@ pub fn run_game_scan_into(
         ),
         Err(e) => (None, None, Some(e)),
     };
+    progress(SCAN_STAGES, SCAN_STAGES, "Scan concluído");
     Ok(GameScanOutcome {
         report,
         json_path,
@@ -1741,6 +1958,155 @@ mod tests {
         }
         std::fs::write(&ok, okb).unwrap();
         assert!(lnk_suspicion(&ok).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn authenticode_batch_cancelado_antes_do_primeiro_chunk() {
+        // Task ja cancelada: precisa falhar ANTES de chamar o PowerShell.
+        let ctx = TaskCtx::new();
+        ctx.cancel();
+        let paths: Vec<PathBuf> = (0..30)
+            .map(|i| PathBuf::from(format!(r"C:\Jogos\Teste\jogo{i}.exe")))
+            .collect();
+        let mut chamadas = 0usize;
+        let mut last: Option<(usize, usize, String)> = None;
+        let res = authenticode_batch_with_progress(&paths, Some(&ctx), &mut |d, t, txt| {
+            chamadas += 1;
+            last = Some((d, t, txt.to_string()));
+        });
+        assert_eq!(res.unwrap_err(), "cancelado");
+        assert_eq!(
+            chamadas, 0,
+            "nao deve reportar progresso nem rodar o PowerShell"
+        );
+        assert!(last.is_none());
+    }
+
+    #[test]
+    fn authenticode_batch_vazio_nao_falha() {
+        let ctx = TaskCtx::new();
+        let res = authenticode_batch_with_progress(&[], Some(&ctx), &mut |_, _, _| {});
+        assert!(res.is_ok());
+        assert!(res.unwrap().is_empty());
+    }
+
+    #[test]
+    fn authenticode_batch_le_o_status_real_do_arquivo() {
+        // Regressão do caminho "streaming": precisa devolver o status real de um arquivo
+        // assinado do sistema (e não um mapa vazio por falha silenciosa do PowerShell).
+        let Some(dll) = std::env::var("SystemRoot")
+            .ok()
+            .map(|r| PathBuf::from(r).join("System32").join("kernel32.dll"))
+            .filter(|p| p.is_file())
+        else {
+            return; // ambiente sem System32: nada a verificar
+        };
+        let mut textos: Vec<String> = Vec::new();
+        let map = authenticode_batch_with_progress(&[dll.clone()], None, &mut |_, _, t| {
+            textos.push(t.to_string())
+        })
+        .unwrap();
+        assert_eq!(map.len(), 1, "mapa de assinaturas: {map:?}");
+        let status = map.values().next().unwrap();
+        assert!(
+            [
+                "Valid",
+                "NotSigned",
+                "NotTrusted",
+                "UnknownError",
+                "HashMismatch",
+                "Erro"
+            ]
+            .contains(&status.as_str()),
+            "status inesperado: {status}"
+        );
+        assert!(
+            textos
+                .iter()
+                .any(|t| t.contains("Verificando assinaturas Authenticode: arquivo 1 de 1")),
+            "progresso ausente: {textos:?}"
+        );
+    }
+
+    #[test]
+    fn scan_cancelado_nao_salva_relatorio() {
+        let root = tmp("cancel");
+        let game = root.join("JogoCancel");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("jogo.exe"), fake_pe()).unwrap();
+        let cfg = Config::new(None, Some(root.join("cfg.json")));
+        let opts = GameScanOptions {
+            run_defender: false,
+            defender_detect_only: true,
+            run_vt: false,
+            run_deps: true,
+            verify_authenticode: false,
+        };
+        let db = root.join("scans.db");
+        let reports = root.join("reports");
+        let ctx = TaskCtx::new();
+        ctx.cancel();
+        let res = run_game_scan_into(
+            &cfg,
+            "Jogo Cancel",
+            &game,
+            &opts,
+            &db,
+            &reports,
+            Some(&ctx),
+            &mut |_, _, _| {},
+            &mut |_| {},
+        );
+        assert_eq!(res.unwrap_err(), "cancelado");
+        // Nada foi salvo: nem no banco, nem na pasta de relatorios.
+        assert!(list_scans(&db, 5).is_empty());
+        assert!(!reports.exists() || std::fs::read_dir(&reports).unwrap().next().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn etapas_do_scan_reportam_progresso_dinamico() {
+        let root = tmp("etapas");
+        let game = root.join("JogoEtapas");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("jogo.exe"), fake_pe()).unwrap();
+        let cfg = Config::new(None, Some(root.join("cfg.json")));
+        let opts = GameScanOptions {
+            run_defender: false,
+            defender_detect_only: true,
+            run_vt: false,
+            run_deps: true,
+            verify_authenticode: false,
+        };
+        let mut textos: Vec<String> = Vec::new();
+        let mut estagios: Vec<usize> = Vec::new();
+        run_game_scan_into(
+            &cfg,
+            "Jogo Etapas",
+            &game,
+            &opts,
+            &root.join("scans.db"),
+            &root.join("reports"),
+            None,
+            &mut |d, _t, txt| {
+                textos.push(txt.to_string());
+                estagios.push(d);
+            },
+            &mut |_| {},
+        )
+        .unwrap();
+        // As etapas macro (1..8) precisam aparecer no texto do progresso.
+        for s in 1..=SCAN_STAGES {
+            assert!(
+                textos
+                    .iter()
+                    .any(|t| t.contains(&format!("Etapa {s}/{SCAN_STAGES}"))),
+                "etapa {s} ausente em: {textos:?}"
+            );
+        }
+        assert!(textos.iter().any(|t| t.contains("Inventariando")));
+        assert!(textos.iter().any(|t| t.contains("Dependências")));
         let _ = std::fs::remove_dir_all(&root);
     }
 

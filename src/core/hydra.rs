@@ -272,20 +272,6 @@ pub fn default_games_dirs(hydra: Option<&HydraInstall>, extra: &[String]) -> Vec
     dirs
 }
 
-fn folder_under_games(path: &Path, games_dirs: &[PathBuf]) -> Option<PathBuf> {
-    for gd in games_dirs {
-        if let Ok(rel) = path.strip_prefix(gd) {
-            if let Some(first) = rel.components().next() {
-                let cand = gd.join(first.as_os_str());
-                if cand.is_dir() {
-                    return Some(cand);
-                }
-            }
-        }
-    }
-    None
-}
-
 /// Interpreta o blob de bytes (LevelDB .ldb/.log) e cruza com o disco.
 fn norm_name(s: &str) -> String {
     s.chars()
