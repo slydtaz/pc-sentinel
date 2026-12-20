@@ -101,11 +101,11 @@
 
 ### Task 5: Verificação final
 
-- [x] cargo fmt --all -- --check — aprovado no run 50647144418.
-- [ ] cargo check --all-targets — adicionado ao workflow neste commit; aguardando execução.
-- [x] cargo clippy --all-targets — aprovado no run 50647144418.
-- [x] cargo test --lib — 264 passaram, 0 falharam no run 50647144418.
-- [x] cargo build --release — aprovado no run 50647144418.
+- [x] cargo fmt --all -- --check — aprovado no run 50647698927.
+- [x] cargo check --all-targets — aprovado no run 50647698927.
+- [x] cargo clippy --all-targets — aprovado no run 50647698927.
+- [x] cargo test --lib — 264 passaram, 0 falharam no run 50647698927.
+- [x] cargo build --release — aprovado no run 50647698927.
 - [x] Verificar a execução do workflow Windows e registrar gates exatos.
 - [x] Revisar invariantes: sem secret/caminho pessoal, sem rede, sem ação destrutiva, sem alteração da main; PR aberta sem merge.
 - [ ] Revisão visual manual do app Windows real; preview é simulado e não substitui screenshot/runtime real.

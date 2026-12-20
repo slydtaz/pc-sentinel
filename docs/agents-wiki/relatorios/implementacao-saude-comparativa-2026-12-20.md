@@ -46,20 +46,21 @@ Métricas consideradas: RAM total/livre, espaço livre/usado na unidade do siste
 
 ### Workflow Windows
 
-Execução GitHub Actions **50647144418**, no commit de código **81d72960b832fddb8ff3c68fd0abd18fbf97e396**:
+Execução GitHub Actions **50647698927**, no commit **efd47dd2e4cdabf2e84435a213fa31f97a1690fb**, concluída com sucesso:
 
 | Gate | Resultado |
 |---|---|
 | `cargo fmt --all -- --check` | Aprovado |
+| `cargo check --all-targets` | Aprovado |
 | `cargo clippy --all-targets` | Aprovado |
 | `cargo test --lib` | **264 aprovados, 0 falhas** |
 | `cargo build --release` | Aprovado |
 
-[Ver execução completa do CI](https://github.com/slydtaz/pc-sentinel/actions/runs/50647144418).
+[Ver execução completa do CI](https://github.com/slydtaz/pc-sentinel/actions/runs/50647698927).
 
 Durante TDD, uma primeira execução encontrou uma asserção case-sensitive no teste do schema: a mensagem começava com “Versão” maiúscula, enquanto o teste procurava “versão”. A asserção foi corrigida e a suíte seguinte passou integralmente.
 
-Neste commit também foi adicionado um passo explícito `cargo check --all-targets` ao workflow, pois o pipeline anterior não o executava como etapa separada. A nova execução desse gate fica associada ao SHA desta atualização.
+O workflow agora executa `cargo check --all-targets` como gate separado, além de fmt, clippy, testes e build release. Todos passaram na execução acima.
 
 ### Limitações que permanecem
 
