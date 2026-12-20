@@ -497,7 +497,8 @@ validado de novo na hora da remoção e uma falha não impede os demais.
 
 ## Programas de inicialização (aba Booster)
 
-O card **Programas de inicialização** lista o que roda no boot do Windows:
+O card **Programas de inicialização** lista o que roda no boot do Windows. Para listas grandes, use a busca por nome, comando, escopo ou origem e filtre por todos, habilitados ou desabilitados; a interface mostra a contagem e diferencia uma busca sem resultados de uma lista vazia. Limpar o filtro restaura a lista completa.
+
 
 - `HKCU\...\Run` e `HKLM\...\Run` (64 e 32 bits) com o estado de
   `Explorer\StartupApproved\Run` (habilitado/desabilitado);
