@@ -165,10 +165,6 @@ impl UninstallerView {
                         ui.label(format!("Local: {}", app.install_location))
                             .on_hover_text(&app.install_location);
                     }
-                    if !app.uninstall_command.is_empty() {
-                        ui.label("Comando oficial disponível")
-                            .on_hover_text(&app.uninstall_command);
-                    }
                     widgets::hint(ui, "A execução do desinstalador oficial, análise de restos e quarentena reversível ainda precisam do fluxo de confirmação e validação de caminhos.");
                 });
             }
