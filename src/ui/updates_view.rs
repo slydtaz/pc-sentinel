@@ -32,6 +32,51 @@ pub struct UpdatesView {
     comp_task: Option<TaskSlot<String>>,
     comp_confirm: Option<ConfirmState>,
     comp_action: Option<CompAction>,
+    /// Versao para a qual a auto-atualizacao ja foi disparada (evita loop).
+    auto_update_for: Option<String>,
+}
+
+/// Executa o download/verificacao/agendamento da atualizacao do app (worker).
+fn apply_release_update(
+    ctx: &crate::core::tasks::TaskCtx,
+    rel: selfupdate::SelfRelease,
+) -> Result<UpdateOutcome, String> {
+    let exe = selfupdate::find_exe_asset(&rel)
+        .ok_or("o release não traz o arquivo pc-sentinel.exe")?
+        .clone();
+    let sum = selfupdate::find_checksum_asset(&rel)
+        .ok_or("o release não traz o arquivo SHA256SUMS.txt")?
+        .clone();
+    ctx.log(format!("Baixando {}.", exe.name));
+    let dir = selfupdate::updates_dir();
+    let out = selfupdate::download_verified(&exe, &sum, &dir)?;
+    ctx.log(format!("SHA-256 conferido: {}", out.sha256));
+    let atual = std::env::current_exe().map_err(|e| format!("executável atual: {e}"))?;
+    let script = selfupdate::stage_apply_script(&out.path, &atual, std::process::id(), &dir)?;
+    ctx.log("Aplicando a atualização (o app vai fechar).");
+    selfupdate::launch_apply_script(&script)?;
+    Ok(UpdateOutcome::Aplicado(out.path))
+}
+
+/// Busca a lista de releases do proprio app no GitHub (canal estavel/beta).
+fn fetch_release(beta: bool) -> Result<selfupdate::SelfRelease, String> {
+    let url = "https://api.github.com/repos/slydtaz/pc-sentinel/releases?per_page=30";
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(6))
+        .timeout(Duration::from_secs(15))
+        .build();
+    let req = agent
+        .get(url)
+        .set("User-Agent", "pc-sentinel/1.3")
+        .set("Accept", "application/vnd.github+json");
+    let resp = req.call().map_err(|e| format!("falha de rede: {e}"))?;
+    let body: serde_json::Value = resp
+        .into_json()
+        .map_err(|e| format!("resposta inválida: {e}"))?;
+    let releases = selfupdate::parse_releases(&body);
+    selfupdate::pick_release(&releases, beta)
+        .cloned()
+        .ok_or_else(|| "nenhum release disponível".to_string())
 }
 
 /// Resultado da tarefa de auto-atualizacao.
@@ -64,6 +109,7 @@ impl UpdatesView {
             comp_task: None,
             comp_confirm: None,
             comp_action: None,
+            auto_update_for: None,
         }
     }
 
@@ -82,24 +128,7 @@ impl UpdatesView {
 
     /// Busca o release mais recente do proprio app (canal do config).
     fn fetch_self_release(&self) -> Result<selfupdate::SelfRelease, String> {
-        let cfg = Config::load(None);
-        let beta = cfg.get_bool("update_beta_channel");
-        let url = "https://api.github.com/repos/slydtaz/pc-sentinel/releases?per_page=30";
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(6))
-            .timeout(Duration::from_secs(15))
-            .build();
-        let mut req = agent.get(url).set("User-Agent", "pc-sentinel/1.1");
-        req = req.set("Accept", "application/vnd.github+json");
-        let resp = req.call().map_err(|e| format!("falha de rede: {e}"))?;
-        let body: serde_json::Value = resp
-            .into_json()
-            .map_err(|e| format!("resposta inválida: {e}"))?;
-        let releases = selfupdate::parse_releases(&body);
-        let rel = selfupdate::pick_release(&releases, beta)
-            .ok_or("nenhum release disponível")?
-            .clone();
-        Ok(rel)
+        fetch_release(Config::load(None).get_bool("update_beta_channel"))
     }
 
     /// Baixa, verifica e prepara a aplicacao da atualizacao (em thread).
@@ -107,28 +136,128 @@ impl UpdatesView {
         if self.update_task.is_some() {
             return;
         }
+        self.auto_update_for = Some(rel.tag.trim_start_matches('v').to_string());
         self.update_task = Some(TaskSlot::spawn(
             format!("Atualizando para {}", rel.tag),
+            move |ctx, _p| apply_release_update(&ctx, rel),
+        ));
+    }
+
+    /// Dispara a auto-atualizacao em background (quando habilitada nas Configuracoes).
+    fn start_auto_update(&mut self, cfg: &Config, toasts: &mut Toasts, versao: String) {
+        if self.update_task.is_some() {
+            return;
+        }
+        self.auto_update_for = Some(versao.clone());
+        let beta = cfg.get_bool("update_beta_channel");
+        toasts.ok(format!(
+            "Atualização automática ligada: baixando v{versao}…"
+        ));
+        self.update_task = Some(TaskSlot::spawn(
+            format!("Atualização automática para {versao}"),
             move |ctx, _p| {
-                let exe = selfupdate::find_exe_asset(&rel)
-                    .ok_or("o release não traz o arquivo pc-sentinel.exe")?
-                    .clone();
-                let sum = selfupdate::find_checksum_asset(&rel)
-                    .ok_or("o release não traz o arquivo SHA256SUMS.txt")?
-                    .clone();
-                ctx.log(format!("Baixando {}…", exe.name));
-                let dir = selfupdate::updates_dir();
-                let out = selfupdate::download_verified(&exe, &sum, &dir)?;
-                ctx.log(format!("SHA-256 conferido: {}", out.sha256));
-                let atual =
-                    std::env::current_exe().map_err(|e| format!("executável atual: {e}"))?;
-                let script =
-                    selfupdate::stage_apply_script(&out.path, &atual, std::process::id(), &dir)?;
-                ctx.log("Aplicando a atualização (o app vai fechar)…");
-                selfupdate::launch_apply_script(&script)?;
-                Ok(UpdateOutcome::Aplicado(out.path))
+                let rel = fetch_release(beta)?;
+                apply_release_update(&ctx, rel)
             },
         ));
+    }
+
+    /// Processa tarefas em background e dispara a auto-atualizacao mesmo fora da aba.
+    pub fn poll_background(&mut self, cfg: &Config, toasts: &mut Toasts) {
+        let mut finished = None;
+        if let Some(slot) = &mut self.task {
+            self.logs.extend(slot.drain_logs());
+            if let Some(r) = slot.poll() {
+                finished = Some(r);
+            }
+        }
+        if let Some(res) = finished {
+            if let Some(slot) = self.task.take() {
+                self.logs.extend(slot.drain_logs());
+            }
+            crate::core::sound::play_completion(res.is_err());
+            match res {
+                Ok(rep) => {
+                    let n = rep.changed.len();
+                    let items = rep.items.len();
+                    self.report = Some(rep);
+                    self.file_stamp = Self::stamp(&paths::updates_last_path());
+                    self.report_fresh = true;
+                    if n > 0 {
+                        toasts.ok(format!(
+                            "Verificação concluída: {items} itens, {n} mudança(s) desde a última vez"
+                        ));
+                    } else {
+                        toasts.ok(format!(
+                            "Verificação concluída: {items} itens, sem mudanças"
+                        ));
+                    }
+                }
+                Err(e) => toasts.err(format!("Falha na verificação: {e}")),
+            }
+        }
+
+        let mut comp_finished: Option<Result<String, String>> = None;
+        if let Some(slot) = &mut self.comp_task {
+            self.logs.extend(slot.drain_logs());
+            if let Some(r) = slot.poll() {
+                comp_finished = Some(r);
+            }
+        }
+        if let Some(res) = comp_finished {
+            if let Some(slot) = self.comp_task.take() {
+                self.logs.extend(slot.drain_logs());
+            }
+            crate::core::sound::play_completion(res.is_err());
+            match res {
+                Ok(msg) => toasts.ok(msg),
+                Err(e) if e == "cancelado" => {
+                    toasts.ok("Atualização cancelada — nada foi alterado.")
+                }
+                Err(e) => toasts.err(format!("Falha ao atualizar componente: {e}")),
+            }
+        }
+
+        let mut update_finished: Option<Result<UpdateOutcome, String>> = None;
+        if let Some(slot) = &mut self.update_task {
+            self.logs.extend(slot.drain_logs());
+            if let Some(r) = slot.poll() {
+                update_finished = Some(r);
+            }
+        }
+        if let Some(res) = update_finished {
+            self.update_task = None;
+            match res {
+                Ok(UpdateOutcome::Aplicado(_)) => {
+                    toasts.ok("Atualização pronta — o app vai fechar e abrir de novo");
+                    self.close_requested = true;
+                }
+                Err(e) => toasts.err(format!("Falha na atualização: {e}")),
+            }
+        }
+
+        // Auto-atualizacao: so roda com a opcao ligada e quando o relatorio aponta
+        // versao mais nova do proprio PC Sentinel. Tenta uma vez por versao.
+        if cfg.get_bool("auto_update_app")
+            && cfg.get_bool("auto_update_app_confirmed")
+            && self.update_task.is_none()
+        {
+            let versao = self
+                .report
+                .as_ref()
+                .and_then(|r| {
+                    r.items
+                        .iter()
+                        .find(|i| i.id == "pc_sentinel" && i.status == "atualizacao_disponivel")
+                        .map(|i| i.disponivel.clone())
+                })
+                .filter(|v| !v.is_empty());
+            if let Some(v) = versao {
+                if self.auto_update_for.as_deref() != Some(v.as_str()) {
+                    self.start_auto_update(cfg, toasts, v);
+                }
+            }
+        }
     }
 
     pub fn busy(&self) -> bool {
@@ -320,36 +449,7 @@ impl UpdatesView {
         cfg: &mut Config,
         toasts: &mut Toasts,
     ) {
-        let mut finished = None;
-        if let Some(slot) = &mut self.task {
-            self.logs.extend(slot.drain_logs());
-            if let Some(r) = slot.poll() {
-                finished = Some(r);
-            }
-        }
-        if let Some(res) = finished {
-            if let Some(slot) = self.task.take() {
-                self.logs.extend(slot.drain_logs());
-            }
-            crate::core::sound::play_completion(res.is_err());
-            match res {
-                Ok(rep) => {
-                    let n = rep.changed.len();
-                    let items = rep.items.len();
-                    self.report = Some(rep);
-                    self.file_stamp = Self::stamp(&paths::updates_last_path());
-                    self.report_fresh = true;
-                    if n > 0 {
-                        toasts.ok(format!("Verificação concluída: {items} itens, {n} mudança(s) desde a última vez"));
-                    } else {
-                        toasts.ok(format!(
-                            "Verificação concluída: {items} itens, sem mudanças"
-                        ));
-                    }
-                }
-                Err(e) => toasts.err(format!("Falha na verificação: {e}")),
-            }
-        }
+        self.poll_background(cfg, toasts);
 
         if let Some(slot) = &self.task {
             widgets::task_panel(ui, slot);
@@ -377,44 +477,6 @@ impl UpdatesView {
             }
             ConfirmAnswer::Cancelled => self.comp_action = None,
             ConfirmAnswer::Pending => {}
-        }
-        let mut comp_finished: Option<Result<String, String>> = None;
-        if let Some(slot) = &mut self.comp_task {
-            self.logs.extend(slot.drain_logs());
-            if let Some(r) = slot.poll() {
-                comp_finished = Some(r);
-            }
-        }
-        if let Some(res) = comp_finished {
-            if let Some(slot) = self.comp_task.take() {
-                self.logs.extend(slot.drain_logs());
-            }
-            crate::core::sound::play_completion(res.is_err());
-            match res {
-                Ok(msg) => toasts.ok(msg),
-                Err(e) if e == "cancelado" => {
-                    toasts.ok("Atualização cancelada — nada foi alterado.")
-                }
-                Err(e) => toasts.err(format!("Falha ao atualizar componente: {e}")),
-            }
-        }
-        // Tarefa de download/verificacao da atualizacao.
-        let mut update_finished: Option<Result<UpdateOutcome, String>> = None;
-        if let Some(slot) = &mut self.update_task {
-            self.logs.extend(slot.drain_logs());
-            if let Some(r) = slot.poll() {
-                update_finished = Some(r);
-            }
-        }
-        if let Some(res) = update_finished {
-            self.update_task = None;
-            match res {
-                Ok(UpdateOutcome::Aplicado(_)) => {
-                    toasts.ok("Atualização pronta — o app vai fechar e abrir de novo");
-                    self.close_requested = true;
-                }
-                Err(e) => toasts.err(format!("Falha na atualização: {e}")),
-            }
         }
         if let Some(slot) = &self.update_task {
             widgets::task_panel(ui, slot);

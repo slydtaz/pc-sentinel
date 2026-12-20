@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, beta/testes-v1.2]
   pull_request:
-    branches: [main]
+    branches: [main, beta/testes-v1.2]
 
 permissions:
   contents: read

@@ -13,8 +13,9 @@ pub fn run() -> eframe::Result {
             .with_min_inner_size([980.0, 640.0])
             .with_title("PC Sentinel")
             .with_icon(std::sync::Arc::new(icon))
-            // Abre maximizada e em primeiro plano (o app nao fica no fundo).
-            .with_maximized(true)
+            // Abre em tela cheia (borderless fullscreen) e em primeiro plano.
+            // F11 dentro do app alterna tela cheia/janela.
+            .with_fullscreen(true)
             .with_active(true),
         ..Default::default()
     };

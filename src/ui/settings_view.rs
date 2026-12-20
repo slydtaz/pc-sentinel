@@ -784,6 +784,40 @@ impl SettingsView {
             ui.add_space(10.0);
 
             widgets::card(ui, "Atualizações do app", |ui| {
+                let mut auto_check = cfg.get_bool("auto_check_updates");
+                let r_check = widgets::switch_row(
+                    ui,
+                    "Verificar atualizações automaticamente",
+                    "Consulta as fontes ao abrir o app e quando o relatório fica velho",
+                    &mut auto_check,
+                    "Ligado: a Central de Atualizações consulta GitHub/endoflife/Windows em \
+                     segundo plano (padrão). Desligado: só verifica quando você clicar em \
+                     Verificar agora.",
+                );
+                if r_check.changed() {
+                    cfg.set("auto_check_updates", json!(auto_check));
+                    match cfg.save() {
+                        Ok(()) => toasts.ok("Verificação automática salva"),
+                        Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
+                    }
+                }
+                let mut auto_update = cfg.get_bool("auto_update_app")
+                    && cfg.get_bool("auto_update_app_confirmed");
+                let r_upd = widgets::switch_row(
+                    ui,
+                    "Baixar e instalar atualizações automaticamente",
+                    "Auto-atualização do PC Sentinel (baixa, confere SHA-256 e reinicia)",
+                    &mut auto_update,
+                    "Desligado por padrão. Ao habilitar, você autoriza atualizações futuras no canal escolhido; cada pacote é validado por SHA-256, faz backup e reinicia sozinho. Desligado: mostra o botão para confirmar cada atualização.",
+                );
+                if r_upd.changed() {
+                    cfg.set("auto_update_app", json!(auto_update));
+                    cfg.set("auto_update_app_confirmed", json!(auto_update));
+                    match cfg.save() {
+                        Ok(()) => toasts.ok("Atualização automática salva"),
+                        Err(e) => toasts.err(format!("Falha ao salvar: {e}")),
+                    }
+                }
                 let mut beta = cfg.get_bool("update_beta_channel");
                 let r = widgets::switch_row(
                     ui,
@@ -804,7 +838,9 @@ impl SettingsView {
                 widgets::hint(
                     ui,
                     "A atualização do próprio app é baixada do repositório oficial \
-                     (slydtaz/pc-sentinel) e conferida por SHA-256 antes de ser aplicada.",
+                     (slydtaz/pc-sentinel) e conferida por SHA-256 antes de ser aplicada. \
+                     Com a atualização automática ligada, o app reinicia sozinho ao aplicar; \
+                     desligue acima se preferir confirmar manualmente.",
                 );
             });
             ui.add_space(10.0);
@@ -887,7 +923,7 @@ impl SettingsView {
                         .on_hover_text("Interrompe o som que estiver tocando.")
                         .clicked()
                     {
-                        stop_sound();
+                        crate::core::sound::stop();
                     }
                 });
                 ui.add_space(4.0);
@@ -1180,7 +1216,11 @@ fn sound_combo(ui: &mut egui::Ui, value: &mut String, label: &str) {
     let atual = crate::core::sound::parse_kind(value);
     let texto = match &atual {
         crate::core::sound::SoundKind::None => "Nenhum".to_string(),
-        crate::core::sound::SoundKind::Windows(a) => a.clone(),
+        crate::core::sound::SoundKind::Windows(a) => crate::core::sound::WINDOWS_SOUNDS
+            .iter()
+            .find(|(id, _)| *id == a)
+            .map(|(_, label)| (*label).to_string())
+            .unwrap_or_else(|| a.clone()),
         crate::core::sound::SoundKind::Custom(p) => {
             format!(
                 "Personalizado ({})",
@@ -1202,16 +1242,6 @@ fn sound_combo(ui: &mut egui::Ui, value: &mut String, label: &str) {
                 "Personalizado (.wav)…",
             );
         });
-}
-
-/// Interrompe o som que estiver tocando (Windows).
-fn stop_sound() {
-    let script = r#"
-$ErrorActionPreference='SilentlyContinue'
-Add-Type -Namespace PCSentinelStop -Name Winmm -MemberDefinition '[System.Runtime.InteropServices.DllImport("winmm.dll")] public static extern bool PlaySound(string name, System.IntPtr hmod, uint flags);'
-[PCSentinelStop.Winmm]::PlaySound($null, [System.IntPtr]::Zero, 0) | Out-Null
-"#;
-    let _ = crate::core::proc::run_ps(script, None, 10);
 }
 
 fn cfg_stamp(path: &std::path::Path) -> Option<(u64, u64)> {

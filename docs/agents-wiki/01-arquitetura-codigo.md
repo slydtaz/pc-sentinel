@@ -25,13 +25,14 @@
 - `protection.rs` — agregação pura do painel de proteção.
 - `updates.rs` — checkers (Tron, Hydra Neo/Electron por lista de releases, Defender, Windows EOL, VT, Rust, PowerShell, PC Sentinel), relatório `updates_last.json`/Markdown, `format_stamp`.
 - `selfupdate.rs` — releases do próprio app (canal estável/beta), assets `pc-sentinel.exe` + `SHA256SUMS.txt`, validação URL/SHA-256, download, script de aplicação/backup/restart.
-- `sound.rs` — sons de conclusão: `SoundKind { None, Windows(alias), Custom(wav) }`, script PowerShell (`SystemSounds.Play()+sleep` ou `SoundPlayer.PlaySync()`), `play_async`/`play_completion`, validação WAV.
+- `sound.rs` — sons de conclusão via WinMM (`PlaySoundW` para eventos WAV e arquivos customizados), `play_async`/`play_completion`/`stop`, validação RIFF/WAVE.
+- `uninstaller.rs` — inventário de aplicativos Win32 registrado em HKCU/HKLM (visões nativa/32/64); leitura somente, sem executar os comandos do registro.
 - `log.rs` — log rotativo simples.
 
 ## `src/ui/`
-- `mod.rs` — shell `App` (eframe::App): navegação/sidebar (6 abas), topo, painel de proteção (TaskSlot em background, cooldown 60 s), pop-up de tarefas global (`egui::Window` arrastável, fixar/minimizar/cancelar por id), modal de fechamento (`ConfirmState` + `kill_all_children`; Tron não é morto), auto-elevação (`PCSENTINEL_NO_ELEVATE=1` desliga), `take_close_request` para auto-update.
+- `mod.rs` — shell `App` (eframe::App): navegação/sidebar (7 abas), topo, painel de proteção (TaskSlot em background, cooldown 60 s), pop-up de tarefas global (`egui::Window` arrastável, fixar/minimizar/cancelar por id), modal de fechamento (`ConfirmState` + `kill_all_children`; Tron não é morto), auto-elevação (`PCSENTINEL_NO_ELEVATE=1` desliga), `take_close_request` para auto-update.
 - `widgets.rs` — design system: cores/tema, `card` (barra de acento + divisor), `switch`/`switch_row`, `switch_with_sync`/`SyncState` (spinner no ativo + cadeado nos demais), `badge`/`badge_sized`, `primary_button`/`danger_button`, `hint`, `kv`, `mono`, `list_box`/`list_box_scrolled`, `collapsible_row`, `TaskSlot` (`running()` = `!ctx.is_done()`), `task_panel`, `set_progress`, `TaskSummary`, `LogView`, `Toasts`, `ConfirmState`/`confirm`/`confirm_with_id`, `selectable_labels=false`.
-- Views: `tron_view.rs`, `windows_view.rs`, `booster_view.rs`, `games_view.rs`, `updates_view.rs`, `settings_view.rs`. Cada view expõe `preload`, `refresh_if_changed`, `busy`, `task_summaries`, `cancel_task`, `ui`.
+- Views: `tron_view.rs`, `windows_view.rs`, `booster_view.rs`, `games_view.rs`, `updates_view.rs`, `settings_view.rs`, `uninstaller_view.rs`. A aba Aplicativos carrega o inventário em background, filtra nome/editor/versão e mostra detalhes somente leitura.
 - Fluxo comum: tarefas em `TaskSlot<T>` drenam logs/poll no `ui()`; resultados aplicam toasts/som; preloads em background na abertura do app; tarefas concluídas de abas inativas não contam mais em `busy`/`task_summaries`.
 
 ## Convenções

@@ -3,6 +3,7 @@ pub mod booster_view;
 pub mod games_view;
 pub mod settings_view;
 pub mod tron_view;
+pub mod uninstaller_view;
 pub mod updates_view;
 pub mod widgets;
 pub mod windows_view;
@@ -36,6 +37,7 @@ enum Tab {
     Jogos,
     Atualizacoes,
     Config,
+    Desinstalador,
 }
 
 pub struct App {
@@ -53,6 +55,7 @@ pub struct App {
     games: games_view::GamesView,
     updates: updates_view::UpdatesView,
     settings: settings_view::SettingsView,
+    uninstaller: uninstaller_view::UninstallerView,
     /// Estado do pop-up flutuante de tarefas.
     tasks_popup: TasksPopup,
     /// Ultima leitura do painel de protecao (cooldown de 60 s).
@@ -67,6 +70,8 @@ pub struct App {
     protection_loading: bool,
     /// Quantidade de tarefas vista no ultimo frame (para abrir o pop-up sozinho).
     last_task_count: usize,
+    /// Estado da tela cheia (F11 alterna; o app abre em tela cheia).
+    fullscreen: bool,
 }
 
 impl App {
@@ -99,8 +104,10 @@ impl App {
         games.preload(&cfg);
         updates.preload(&cfg);
         let mut settings = settings_view::SettingsView::new(&cfg);
+        let mut uninstaller = uninstaller_view::UninstallerView::default();
         // Deteccao de caminhos (Tron/Hydra/pastas) ja na abertura, em background.
         settings.preload(&cfg);
+        uninstaller.preload();
         let mut app = Self {
             tab: Tab::Tron,
             last_tab: Tab::Tron,
@@ -116,6 +123,7 @@ impl App {
             games,
             updates,
             settings,
+            uninstaller,
             tasks_popup: TasksPopup::default(),
             protection: Vec::new(),
             protection_heavy: None,
@@ -123,6 +131,7 @@ impl App {
             protection_task: None,
             protection_loading: false,
             last_task_count: 0,
+            fullscreen: true,
         };
         // As tarefas de preload ja contam como "tarefas em andamento": o pop-up
         // nao abre sozinho na abertura do app (evita cobrir a tela).
@@ -151,6 +160,7 @@ impl App {
         out.extend(self.games.task_summaries());
         out.extend(self.updates.task_summaries());
         out.extend(self.settings.task_summaries());
+        out.extend(self.uninstaller.task_summaries());
         out
     }
 
@@ -162,6 +172,7 @@ impl App {
         let _ = self.games.cancel_task(id);
         let _ = self.updates.cancel_task(id);
         let _ = self.settings.cancel_task(id);
+        let _ = self.uninstaller.cancel_task(id);
         true
     }
 
@@ -172,6 +183,7 @@ impl App {
             || self.games.busy()
             || self.updates.busy()
             || self.settings.busy()
+            || self.uninstaller.busy()
     }
 
     fn busy_views(&self) -> Vec<&'static str> {
@@ -194,6 +206,9 @@ impl App {
         if self.settings.busy() {
             v.push("Configurações");
         }
+        if self.uninstaller.busy() {
+            v.push("Aplicativos");
+        }
         v
     }
 
@@ -206,12 +221,21 @@ impl App {
             Tab::Jogos => self.games.refresh_if_changed(&mut self.cfg),
             Tab::Atualizacoes => self.updates.refresh_if_changed(&mut self.cfg),
             Tab::Config => self.settings.refresh_if_changed(&mut self.cfg),
+            Tab::Desinstalador => self.uninstaller.preload(),
         }
     }
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // F11 alterna tela cheia (borderless fullscreen) x janela.
+        if ctx.input(|i| i.key_pressed(egui::Key::F11)) {
+            self.fullscreen = !self.fullscreen;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
+        }
+        // A Central de Atualizacoes roda em background mesmo fora da aba:
+        // verifica o resultado, aplica auto-atualizacao e componentes.
+        self.updates.poll_background(&self.cfg, &mut self.toasts);
         // Tarefas ativas: se uma tarefa nova comecou, o pop-up abre sozinho
         // (as tarefas de preload ja estavam contando, entao a abertura do app
         // nao cobre a tela).
@@ -379,6 +403,14 @@ impl eframe::App for App {
                 nav(
                     ui,
                     &mut self.tab,
+                    Tab::Desinstalador,
+                    Icon::Gear,
+                    "Aplicativos",
+                    self.uninstaller.busy(),
+                );
+                nav(
+                    ui,
+                    &mut self.tab,
                     Tab::Config,
                     Icon::Gear,
                     "Configurações",
@@ -500,6 +532,7 @@ impl eframe::App for App {
                 Tab::Jogos => self.games.ui(ui, ctx, &mut self.cfg, &mut self.toasts),
                 Tab::Atualizacoes => self.updates.ui(ui, ctx, &mut self.cfg, &mut self.toasts),
                 Tab::Config => self.settings.ui(ui, ctx, &mut self.cfg, &mut self.toasts),
+                Tab::Desinstalador => self.uninstaller.ui(ui, &mut self.toasts),
             });
 
         self.toasts.ui(ctx);
@@ -728,6 +761,7 @@ fn nav(ui: &mut egui::Ui, tab: &mut Tab, this: Tab, icon: Icon, label: &str, bus
         Tab::Jogos => "Jogos do Hydra: biblioteca, restos, verificação profunda e monitoramento de rede.",
         Tab::Atualizacoes => "Central de atualizações: verifica ferramentas e integrações e gera relatório.",
         Tab::Config => "Configurações: chaves do VirusTotal, caminhos, cota e privacidade.",
+        Tab::Desinstalador => "Aplicativos Win32 instalados e detalhes; inventário somente de leitura nesta etapa.",
     };
     if widgets::nav_item(ui, icon, label, selected, busy)
         .on_hover_text(tip)

@@ -1,8 +1,8 @@
 # 06 — Estado atual, relatórios e preview (20/12/2026)
 
 ## Versão
-- **v1.1.0-beta.1** no GitHub (`main`, prerelease) — app local v1.1.0.
-- Hash do exe instalado localmente: `fa1bb337b28d7c85398dd9dcf4354c467f220a07f8c456b0bef2f63de7f73455`.
+- Branch de implementação proposto: `feature/overhaul-revo-v1.3`, versão `1.3.0-beta.1` (não publicada).
+- **v1.1.0-beta.1** no GitHub (`main`, prerelease).
 - Versão estável anterior: v1.0.0 (`adee483`). Preview branch histórica: `preview/melhorias-1.1` (mesmo conteúdo, merge fast-forward na `main`).
 
 ## O que está pronto (resumo)
@@ -28,6 +28,7 @@
 
 ## Relatórios
 - `relatorios/2026-12-20-beta-v1.1.0.md` — relatório de release beta (o que entrou, hash, limitações).
+- `relatorios/2026-12-20-overhaul-v1.3-beta.1.md` — escopo real desta proposta, segurança, pesquisa, validação e pendências.
 - `docs/preview/2026-12-19-analise-brainstorm-v1.1.md` — análise/brainstorm original (bugs + 24 ideias).
 - `docs/preview/2026-12-19-escopo-v1.1.md` — escopo/decisões.
 - `docs/preview/2026-12-20-estado-implementacao-v1.1.md` — estado pós-implementação.

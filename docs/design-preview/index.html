@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PC Sentinel — Preview simulado do design (v1.1.0-beta)</title>
+<title>PC Sentinel — Preview simulado do design (v1.3.0-beta.1)</title>
 <style>
 :root{--bg:#0b1118;--panel:#101821;--card:#131d28;--card2:#152231;--line:#243446;--accent:#2f6fed;--text:#e6edf5;--sec:#9fb1c4;--muted:#7f93a8;--ok:#36c784;--warn:#e7b85c;--err:#e35d6a}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
@@ -37,8 +37,8 @@ code{background:#0c141d;border:1px solid var(--line);border-radius:4px;padding:1
 </style>
 </head>
 <body>
-<div class="note">PREVIEW SIMULADO DO DESIGN (não funcional) — v1.1.0-beta · cores, cartões, listas, switches e textos baseados no app real. Para o app de verdade: <code>pc-sentinel.exe</code>.</div>
-<header class="top"><div class="logo"></div><span class="brand">PC Sentinel</span><span class="ver">v1.1.0</span><span class="tag">· cockpit local pt-BR</span><div class="spacer"></div><button class="btn primary" onclick="toggleTasks(true)">Tarefas (1)</button><span class="badge b-ok">● Administrador</span></header>
+<div class="note">PREVIEW SIMULADO DO DESIGN (não funcional) — proposta v1.3.0-beta.1 · a tela de aplicativos é somente leitura nesta etapa.</div>
+<header class="top"><div class="logo"></div><span class="brand">PC Sentinel</span><span class="ver">v1.3.0-beta.1</span><span class="tag">· cockpit local pt-BR</span><div class="spacer"></div><button class="btn primary" onclick="toggleTasks(true)">Tarefas (1)</button><span class="badge b-ok">● Administrador</span></header>
 <div class="protect"><strong style="color:var(--muted)">Proteção:</strong><span class="badge b-warn">● Defender: assinaturas há 6 dias</span><span class="badge b-mut">● Tron: parado</span><span class="badge b-err">● Jogos: Ameaça — exemplo</span><span class="badge b-warn">● Atualizações: 6 disponíveis</span><span class="badge b-mut">● Sistema: não verificado</span></div>
 <div class="layout">
 <nav class="nav"><h6>NAVEGAÇÃO</h6>
@@ -48,6 +48,7 @@ code{background:#0c141d;border:1px solid var(--line);border-radius:4px;padding:1
 <button data-tab="games" onclick="showTab(this)">🎮 Jogos</button>
 <button data-tab="upd" onclick="showTab(this)">⇅ Atualizações</button>
 <button data-tab="cfg" onclick="showTab(this)">⚙ Configurações</button>
+<button data-tab="uninstall" onclick="showTab(this)">▤ Aplicativos</button>
 </nav>
 <main class="main">
 <section class="tabpane on" id="tab-tron">
@@ -109,6 +110,15 @@ code{background:#0c141d;border:1px solid var(--line);border-radius:4px;padding:1
 <div class="card"><h3>TronScript — caminho</h3><div class="row"><div><div class="t">Detecção automática</div><div class="d">Procura o TronScript nas pastas padrão</div></div><div class="sw on"></div></div><span class="badge b-ok">● detectado</span><p class="kv">Detectado automaticamente: <b>C:\…\tron</b> (v12.0.8)</p><p class="muted">Para informar um caminho manual, desligue a detecção automática; aí o campo e “Alterar…” são habilitados.</p></div>
 <div class="card"><h3>Sons</h3><div class="row"><div><div class="t">Tocar som ao concluir ações</div><div class="d">Aviso sonoro no fim de tarefas e ações</div></div><div class="sw on"></div></div><p class="kv">Sucesso: <b>Asterisk</b> · Erro: <b>Exclamation</b> · WAV: <b>(opcional)</b> <button class="btn small">Escolher arquivo…</button> <button class="btn small">Testar</button></p></div>
 <div class="card"><h3>Atualizações do app</h3><div class="row"><div><div class="t">Incluir versões beta (pré-lançamentos)</div><div class="d">Canal de atualização do próprio PC Sentinel</div></div><div class="sw"></div></div></div>
+</section>
+<section class="tabpane" id="tab-uninstall">
+<h2>Aplicativos</h2><p class="sub">Inventário de aplicativos Win32 registrados. Nenhuma alteração será feita nesta tela.</p>
+<div class="card"><h3>Aplicativos instalados <span class="badge b-mut">somente leitura</span></h3>
+<div class="startup-tools"><input class="startup-search" aria-label="Buscar aplicativo por nome, editor ou versão" placeholder="Buscar nome, editor ou versão"><button class="btn">Atualizar inventário</button><span class="muted">Leitura em segundo plano</span></div>
+<div class="listbox"><div class="lhead"><span>Resultados (exemplo)</span><span class="muted">HKCU / HKLM · 32/64 bits</span></div>
+<div class="lrow"><span class="grow"><b>Aplicativo de exemplo</b><br><span class="muted">Editor · versão 2.4.1</span></span><span class="badge b-mut">Usuário</span><span class="badge b-ok">Win32</span></div>
+<div class="lrow"><span class="grow"><b>Utilitário de exemplo</b><br><span class="muted">Publicador · tamanho estimado 128 MB</span></span><span class="badge b-mut">Máquina</span><span class="badge b-ok">Win32</span></div>
+</div><p class="muted">Comandos oficiais aparecem somente nos detalhes; o inventário nunca os executa. Desinstalação e remoção de restos ainda não estão disponíveis.</p></div>
 </section>
 </main></div>
 <div class="taskpop" id="taskpop"><h4>Tarefas</h4><div style="display:flex;gap:6px;justify-content:center"><button class="btn small">Minimizar</button><label class="muted"><input type="checkbox"> manter na tela</label><button class="btn small" onclick="toggleTasks(false)">Fechar</button></div><div class="task"><div style="display:flex;justify-content:space-between"><b>Verificando jogo…</b><span class="muted">12s · Jogos</span></div><div class="bar"><i></i></div><div class="muted" style="margin-top:4px">Em paralelo: Assinaturas 50/220 · Heurísticas · VirusTotal · Defender</div></div></div>

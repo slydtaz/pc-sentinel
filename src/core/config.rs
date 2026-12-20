@@ -50,6 +50,10 @@ pub fn defaults() -> Map<String, Value> {
     m.insert("sound_enabled".into(), json!(true));
     m.insert("sound_success".into(), json!("Asterisk"));
     m.insert("sound_error".into(), json!("Exclamation"));
+    // Atualizacoes do proprio app e da central.
+    m.insert("auto_check_updates".into(), json!(true));
+    m.insert("auto_update_app".into(), json!(false));
+    m.insert("auto_update_app_confirmed".into(), json!(false));
     // Canal de atualizacao do proprio app: "false" = estavel, "true" = inclui beta.
     m.insert("update_beta_channel".into(), json!(false));
     // Detecao automatica de caminhos (v1.1).
@@ -515,6 +519,8 @@ mod tests {
         assert_eq!(cfg.get_i64("vt_daily_budget"), 450);
         assert_eq!(cfg.get_str("tron_profile").as_deref(), Some("padrão"));
         assert!(!cfg.get_bool("vt_allow_upload"));
+        assert!(!defaults()["auto_update_app"].as_bool().unwrap());
+        assert!(!defaults()["auto_update_app_confirmed"].as_bool().unwrap());
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub mod startup;
 pub mod tasks;
 pub mod tron;
 pub mod tron_update;
+pub mod uninstaller;
 pub mod updates;
 pub mod virustotal;
 pub mod windows_tools;
