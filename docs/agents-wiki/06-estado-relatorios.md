@@ -10,7 +10,7 @@
 - Hydra: Neo + Electron + portátil; bancos por flavor; biblioteca unificada sem duplicatas; biblioteca em linhas expansíveis + grupo “Jogos da biblioteca não instalados (N)”; listas em caixas (`list_box`).
 - Jogos/scan: até 4 scans simultâneos; etapas independentes em paralelo; progresso agregado; cancelamento sem relatório parcial; páginas/abas de resultado por verificação; resultado anterior limpo ao iniciar scan; VT Sim/Não explícito; **detecção isolada do VT = baixo risco/provável FP**; remoção de arquivos perigosos (quarentena, jogo+perigosos, desinstalar); relatórios sempre em `scans.db` + `data/reports`.
 - VT: multi-chave (até 8, DPAPI), 4/min por chave, espera cancelável quando todas Busy, fallback 401/403/429/rede, taxa combinada na UI, orçamento por chave.
-- Booster: switches reversíveis com recibo; **tooltips ricos** (`tweak_help`: para que serve, o que perde, recomendação, risco, admin, reboot, reversível); gerenciador de inicialização reversível; sync/cadeado nos toggles; UWP em lote. O cartão de saúde também salva referência local e gera comparação Markdown antes/depois; campos ausentes permanecem indisponíveis e falhas de consulta ao Defender não são mostradas como proteção desligada.
+- Booster: switches reversíveis com recibo; **tooltips ricos** (`tweak_help`: para que serve, o que perde, recomendação, risco, admin, reboot, reversível); gerenciador de inicialização reversível com busca por nome/comando/escopo/origem, filtro de estado, contagem e estado vazio distinto; sync/cadeado nos toggles; UWP em lote. O cartão de saúde também salva referência local e gera comparação Markdown antes/depois; campos ausentes permanecem indisponíveis e falhas de consulta ao Defender não são mostradas como proteção desligada.
 - Windows: limpeza com classificação “em uso/protegidos (normal)” x “falhas reais”; SMART; eventos críticos; Defender com badge >3 dias, ações admin bloqueadas sem elevação, erros curtos sem ANSI.
 - Central: tabela que cabe na largura; itens Hydra por linhagem (Neo 5.x / Electron 4.x) via lista de releases; auto-update do PC Sentinel (release/beta, SHA-256, backup/restart); card “Atualizar componentes” (Tron + assinaturas Defender; Hydra excluído).
 - Configurações: caminhos com detecção automática em toggle + status detectado/não encontrado + seletor nativo (fallback manual); sons customizáveis (Windows/WAV) corrigidos; canal beta.
@@ -18,8 +18,8 @@
 - Design preview: `docs/design-preview/index.html`.
 
 ## Limitações / pendências conhecidas
-- A validação da comparação de saúde está sendo executada no PR #2 pelo workflow Windows. Não declarar os gates aprovados até o CI terminar para o SHA mais recente da branch.
-- Validação visual humana das últimas mudanças (páginas de resultado, grupo de não instalados, caixas de lista, maximizar/foreground, toggles de caminho, Central “Atualizar componentes”) ainda é recomendada.
+- O PR #2 inclui comparação de saúde e busca/filtros locais no gerenciador de inicialização. A validação de CI deve ser consultada para o SHA mais recente da branch antes de declarar os gates aprovados.
+- Validação visual humana das últimas mudanças (comparação de saúde, filtro de inicialização, páginas de resultado, grupo de não instalados, maximizar/foreground e seletor de caminhos) ainda é recomendada.
 - Download real do Tron pelo app (~431 MB) não foi exercitado ponta a ponta no app (core e extração 7-Zip validados por fora; rede até bmrf.org pode ser lenta).
 - Seletor nativo WinForms não foi aberto em teste automatizado (só parse/planejamento); teste manual recomendado.
 - Auto-update do PC Sentinel só pode ser testado ponta a ponta com release publicado com assets `pc-sentinel.exe` + `SHA256SUMS.txt` (beta atual já serve para teste real em outra máquina/versão).
