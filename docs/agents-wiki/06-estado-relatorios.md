@@ -1,7 +1,8 @@
 # 06 — Estado atual, relatórios e preview (20/12/2026)
 
 ## Versão
-- Branch em andamento: `feature/scanner-fp-v1.3.0-beta.2`, candidato `1.3.0-beta.2`, PR #4 draft aberto; CI Windows passou no SHA `19c54292c93336470eb58e070322a44828a4f8d2`.
+- Beta anterior: `feature/scanner-fp-v1.3.0-beta.2`, PR #4 draft; CI Windows passou no SHA `5aefe58ad6c21fab2bbff1bf47ae3fe429363623`.
+- Próximo candidato local: `feature/persistencia-vt-v1.3.0-beta.3`, `1.3.0-beta.3`; persistência/migração de dados e recuperação de chaves VT em implementação, ainda sem CI/PR.
 - Branch de implementação proposto: `feature/overhaul-revo-v1.3`, versão `1.3.0-beta.1` (não publicada).
 - **v1.1.0-beta.1** no GitHub (`main`, prerelease).
 - Versão estável anterior: v1.0.0 (`adee483`). Preview branch histórica: `preview/melhorias-1.1` (mesmo conteúdo, merge fast-forward na `main`).
@@ -28,6 +29,7 @@
 - Ideias ainda não implementadas: agendamento via Task Scheduler/CLI, histórico/restauração da quarentena nativa do Defender, timeline gráfica de execuções, EOL por produto extra, etc. O comparador local de saúde do Booster saiu do backlog e está incluído nesta implementação.
 
 ## Relatórios
+- `relatorios/2026-12-20-persistencia-vt-beta-1.3.0-beta.3.md` — caminho estável de dados, preservação/migração de configurações e segredos, UX de estado DPAPI e validação.
 - `relatorios/2026-12-20-scanner-fp-ui-ux-beta-1.3.0-beta.2.md` — correções do scanner e da hierarquia dos resultados; validações registradas ao concluir.
 - `relatorios/2026-12-20-beta-v1.1.0.md` — relatório de release beta (o que entrou, hash, limitações).
 - `relatorios/2026-12-20-overhaul-v1.3-beta.1.md` — escopo real desta proposta, segurança, pesquisa, validação e pendências.
@@ -36,3 +38,4 @@
 - `docs/preview/2026-12-20-estado-implementacao-v1.1.md` — estado pós-implementação.
 - `docs/preview/2026-12-20-correcoes-revisor.md` — correções do revisor.
 - `docs/prompts/PROMPT-MESTRE-ChatGPT.md` — prompt para missões amplas no ChatGPT.
+

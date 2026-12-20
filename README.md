@@ -377,11 +377,11 @@ src/
 
 ### Dados gerados
 
-Tudo fica ao lado do executável, na pasta `data/` (ou em `PCSENTINEL_DATA_DIR`):
+Os dados ficam em `%LOCALAPPDATA%\PCSentinel\data` para sobreviver à troca do executável e à atualização/reinstalação em outra pasta. Na primeira abertura, dados de `data/` legado ao lado do app ou na raiz de desenvolvimento são migrados com backup e sem apagar a origem. `PCSENTINEL_DATA_DIR` continua disponível para testes e uso portátil; quando definido, a migração automática de dados reais é desativada.
 
 | Caminho | Conteúdo |
 |---|---|
-| `data/config.json` | Configurações (chaves do VirusTotal protegidas por DPAPI, em texto cifrado). |
+| `config.json` | Configurações (chaves do VirusTotal protegidas por DPAPI, em texto cifrado). |
 | `data/scans.db` | SQLite: cache do VirusTotal, histórico de scans e falsos positivos aceitos. |
 | `data/backups/<recibo>/journal.json` | Recibo de cada tweak aplicado (base da reversão). |
 | `data/reports/` | Relatórios de scan em `.json` e `.md`. |
@@ -393,7 +393,7 @@ Tudo fica ao lado do executável, na pasta `data/` (ou em `PCSENTINEL_DATA_DIR`)
 | `data/updates/` | Downloads da auto-atualização (verificados por SHA-256) e o script de aplicação. |
 
 Variáveis de ambiente úteis: `PCSENTINEL_ROOT` (raiz da app) e `PCSENTINEL_DATA_DIR`
-(pasta de dados).
+(sobrescreve o diretório canônico de dados). DPAPI permite recuperar a chave apenas no mesmo usuário Windows e máquina; se o blob ficar ilegível, Configurações mantém a entrada e permite digitar a chave novamente com o mesmo ID/cota. Não exporte blobs DPAPI como se fossem portáveis.
 
 ---
 
@@ -580,5 +580,6 @@ Questões de segurança: [SECURITY.md](SECURITY.md). Código de conduta:
 - **Preview simulado do design (v1.1.0-beta):** `docs/design-preview/index.html` — abre em qualquer navegador, sem servidor; simulação visual não funcional do app atual.
 - **Wiki para agentes:** `docs/agents-wiki/README.md` — arquitetura, design system, regras de segurança, integrações, build/testes/release, estado/relatórios e backlog de ideias. Copilot/agentes também leem `AGENTS.md` e `.github/copilot-instructions.md`.
 - **Prompt mestre (ChatGPT):** `docs/prompts/PROMPT-MESTRE-ChatGPT.md` — missão ampla com pesquisa de plugins, duas branches (ideias cruas + implementação) e PRs.
-- **Release publicada:** `v1.1.0-beta.1`. `v1.2.0-beta.1` é o candidato da branch `beta/testes-v1.2`; a branch `feature/scanner-fp-v1.3.0-beta.2` propõe `v1.3.0-beta.2`. Nenhum release novo foi publicado.
+- **Release publicada:** `v1.1.0-beta.1`. `v1.2.0-beta.1` é o candidato da branch `beta/testes-v1.2`; `feature/scanner-fp-v1.3.0-beta.2` propõe `v1.3.0-beta.2`; o próximo candidato `feature/persistencia-vt-v1.3.0-beta.3` propõe `v1.3.0-beta.3`. Nenhum release novo foi publicado.
 - Frase padrão para agentes: “leia a wiki para agentes e faça PRs com as alterações que eu estou para pedir”.
+

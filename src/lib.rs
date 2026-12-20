@@ -25,3 +25,4 @@ pub fn run() -> eframe::Result {
         Box::new(|cc| Ok(Box::new(ui::App::new(cc)))),
     )
 }
+

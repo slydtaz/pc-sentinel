@@ -44,3 +44,4 @@
 ## Acessibilidade/ergonomia
 - Alvos de clique confortáveis; contraste alto; foco visível do egui; evitar tooltips que cubram controles; estados vazios claros; não esconder ações importantes em paredes de texto.
 - Preferir `hint`/tooltip a blocos longos; `CollapsingState`/`collapsible_row` para grupos.
+

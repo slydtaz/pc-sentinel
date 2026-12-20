@@ -68,8 +68,6 @@ pub struct App {
     protection_task: Option<widgets::TaskSlot<protection::ProtectionSnapshot>>,
     /// Ha uma coleta em andamento?
     protection_loading: bool,
-    /// Quantidade de tarefas vista no ultimo frame (para abrir o pop-up sozinho).
-    last_task_count: usize,
     /// Estado da tela cheia (F11 alterna; o app abre em tela cheia).
     fullscreen: bool,
 }
@@ -130,12 +128,8 @@ impl App {
             protection_at: None,
             protection_task: None,
             protection_loading: false,
-            last_task_count: 0,
             fullscreen: false,
         };
-        // As tarefas de preload ja contam como "tarefas em andamento": o pop-up
-        // nao abre sozinho na abertura do app (evita cobrir a tela).
-        app.last_task_count = app.task_summaries().len();
         // Auto-elevacao (UAC) opcional; PCSENTINEL_NO_ELEVATE=1 desliga (util em testes manuais).
         if !app.admin
             && app.cfg.get_bool("auto_elevate")
@@ -236,15 +230,8 @@ impl eframe::App for App {
         // A Central de Atualizacoes roda em background mesmo fora da aba:
         // verifica o resultado, aplica auto-atualizacao e componentes.
         self.updates.poll_background(&self.cfg, &mut self.toasts);
-        // Tarefas ativas: se uma tarefa nova comecou, o pop-up abre sozinho
-        // (as tarefas de preload ja estavam contando, entao a abertura do app
-        // nao cobre a tela).
-        let n_tasks = self.task_summaries().len();
-        if n_tasks > self.last_task_count && n_tasks > 0 {
-            self.tasks_popup.open = true;
-            self.tasks_popup.minimized = false;
-        }
-        self.last_task_count = n_tasks;
+        // A lista de tarefas abre apenas pelo botao do topo. Isso evita que
+        // preloads concorrentes cubram a tela ou reabram o popup inesperadamente.
 
         // Auto-atualizacao: o helper ja foi disparado — fecha o app sem perguntar
         // (o app foi substituido pelo executavel novo).
@@ -784,3 +771,4 @@ fn short_path(s: &str, max: usize) -> String {
         format!("…{tail}")
     }
 }
+

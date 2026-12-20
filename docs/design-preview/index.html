@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PC Sentinel — Preview simulado do design (v1.3.0-beta.2)</title>
+<title>PC Sentinel — Preview simulado do design (v1.3.0-beta.3)</title>
 <style>
 :root{--bg:#0b1118;--panel:#101821;--card:#131d28;--card2:#152231;--line:#243446;--accent:#2f6fed;--text:#e6edf5;--sec:#9fb1c4;--muted:#7f93a8;--ok:#36c784;--warn:#e7b85c;--err:#e35d6a}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
@@ -37,8 +37,8 @@ code{background:#0c141d;border:1px solid var(--line);border-radius:4px;padding:1
 </style>
 </head>
 <body>
-<div class="note">PREVIEW SIMULADO DO DESIGN (não funcional) — proposta v1.3.0-beta.2 · a janela mantém os controles do Windows; F11 ativa tela cheia.</div>
-<header class="top"><div class="logo"></div><span class="brand">PC Sentinel</span><span class="ver">v1.3.0-beta.2</span><span class="tag">· cockpit local pt-BR</span><div class="spacer"></div><button class="btn primary" onclick="toggleTasks(true)">Tarefas (1)</button><span class="badge b-ok">● Administrador</span></header>
+<div class="note">PREVIEW SIMULADO DO DESIGN (não funcional) — proposta v1.3.0-beta.3 · a janela mantém os controles do Windows; F11 ativa tela cheia.</div>
+<header class="top"><div class="logo"></div><span class="brand">PC Sentinel</span><span class="ver">v1.3.0-beta.3</span><span class="tag">· cockpit local pt-BR</span><div class="spacer"></div><button class="btn primary" onclick="toggleTasks(true)">Tarefas (1)</button><span class="badge b-ok">● Administrador</span></header>
 <div class="protect"><strong style="color:var(--muted)">Proteção:</strong><span class="badge b-warn">● Defender: assinaturas há 6 dias</span><span class="badge b-mut">● Tron: parado</span><span class="badge b-err">● Jogos: Ameaça — exemplo</span><span class="badge b-warn">● Atualizações: 6 disponíveis</span><span class="badge b-mut">● Sistema: não verificado</span></div>
 <div class="layout">
 <nav class="nav"><h6>ÁREAS</h6>
@@ -108,7 +108,7 @@ code{background:#0c141d;border:1px solid var(--line);border-radius:4px;padding:1
 <section class="tabpane" id="tab-cfg">
 <h2>Configurações</h2><p class="sub">Tudo fica nesta máquina. Segredos protegidos com DPAPI; nada é enviado sem ação explícita.</p>
 <div class="card"><h3>TronScript — caminho</h3><div class="row"><div><div class="t">Detecção automática</div><div class="d">Procura o TronScript nas pastas padrão</div></div><div class="sw on"></div></div><span class="badge b-ok">● detectado</span><p class="kv">Detectado automaticamente: <b>C:\…\tron</b> (v12.0.8)</p><p class="muted">Para informar um caminho manual, desligue a detecção automática; aí o campo e “Alterar…” são habilitados.</p></div>
-<div class="card"><h3>Sons</h3><div class="row"><div><div class="t">Tocar som ao concluir ações</div><div class="d">Aviso sonoro no fim de tarefas e ações</div></div><div class="sw on"></div></div><p class="kv">Sucesso: <b>Asterisk</b> · Erro: <b>Exclamation</b> · WAV: <b>(opcional)</b> <button class="btn small">Escolher arquivo…</button> <button class="btn small">Testar</button></p></div>
+<div class="card"><h3>VirusTotal</h3><p><span class="badge b-err">Chave legível — re-digite</span> · conta principal</p><div class="row"><input type="password" placeholder="Digite novamente a chave" aria-label="Digite novamente a chave"><button class="btn">Salvar chave novamente</button></div><p class="muted">ID e cota mantidos; blobs DPAPI só abrem no mesmo usuário Windows e máquina.</p></div><div class="card"><h3>Dados e relatórios</h3><p class="kv">Pasta: <b>%LOCALAPPDATA%\PCSentinel\data</b></p><p class="muted">Migração legada verificada · override de teste disponível</p></div><div class="card"><h3>Sons</h3><div class="row"><div><div class="t">Tocar som ao concluir ações</div><div class="d">Aviso sonoro no fim de tarefas e ações</div></div><div class="sw on"></div></div><p class="kv">Sucesso: <b>Asterisk</b> · Erro: <b>Exclamation</b> · WAV: <b>(opcional)</b> <button class="btn small">Escolher arquivo…</button> <button class="btn small">Testar</button></p></div>
 <div class="card"><h3>Atualizações do app</h3><div class="row"><div><div class="t">Incluir versões beta (pré-lançamentos)</div><div class="d">Canal de atualização do próprio PC Sentinel</div></div><div class="sw"></div></div></div>
 </section>
 <section class="tabpane" id="tab-uninstall">
@@ -129,3 +129,4 @@ function toggleTasks(open){document.getElementById('taskpop').style.display=open
 </script>
 </body>
 </html>
+

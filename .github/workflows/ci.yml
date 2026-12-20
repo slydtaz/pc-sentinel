@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, beta/testes-v1.2]
   pull_request:
-    branches: [main, beta/testes-v1.2, feature/overhaul-revo-v1.3]
+    branches: [main, beta/testes-v1.2, feature/overhaul-revo-v1.3, feature/scanner-fp-v1.3.0-beta.2]
 
 permissions:
   contents: read
@@ -67,7 +67,8 @@ jobs:
         if: github.ref == 'refs/heads/beta/testes-v1.2'
         uses: actions/upload-artifact@v4
         with:
-          name: pc-sentinel-v1.3.0-beta.2
+          name: pc-sentinel-v1.3.0-beta.3
           path: release-assets/*
           if-no-files-found: error
           retention-days: 14
+

@@ -1615,7 +1615,10 @@ pub fn profiles_load() -> Vec<(String, Selection)> {
         .map(|(n, s)| (n.to_string(), s))
         .collect();
     if let Ok(text) = std::fs::read_to_string(profiles_path()) {
-        if let Ok(extra) = serde_json::from_str::<BTreeMap<String, Selection>>(&text) {
+        let extra = serde_json::from_str::<ProfilesFile>(&text)
+            .map(|file| file.profiles)
+            .or_else(|_| serde_json::from_str::<BTreeMap<String, Selection>>(&text).map(|p| p));
+        if let Ok(extra) = extra {
             for (k, v) in extra {
                 // Perfis embutidos sao autoritativos: um custom com o mesmo nome e ignorado.
                 if out.iter().any(|(n, _)| *n == k) {
@@ -1655,9 +1658,25 @@ fn profiles_save_to(path: &Path, profiles: &[(String, Selection)]) -> Result<(),
         .filter(|(n, _)| !builtin.contains(n))
         .map(|(n, s)| (n.clone(), s.clone()))
         .collect();
-    let data = serde_json::to_string_pretty(&custom).map_err(|e| e.to_string())?;
+    let data = serde_json::to_string_pretty(&ProfilesFile {
+        schema: 1,
+        profiles: custom,
+    })
+    .map_err(|e| e.to_string())?;
     let _guard = write_lock().lock().ok();
     write_atomic(path, data.as_bytes())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ProfilesFile {
+    #[serde(default = "profiles_schema")]
+    schema: u32,
+    #[serde(default)]
+    profiles: BTreeMap<String, Selection>,
+}
+
+fn profiles_schema() -> u32 {
+    1
 }
 
 pub fn profile_command_preview(info: &TronInfo, selected: &Selection) -> String {
@@ -2376,11 +2395,12 @@ mod tests {
             ("meu".to_string(), custom),
         ];
         profiles_save_to(&arquivo, &perfis).unwrap();
-        let salvo: BTreeMap<String, Selection> =
+        let salvo: ProfilesFile =
             serde_json::from_str(&std::fs::read_to_string(&arquivo).unwrap()).unwrap();
-        assert!(salvo.contains_key("meu"));
+        assert_eq!(salvo.schema, 1);
+        assert!(salvo.profiles.contains_key("meu"));
         assert!(
-            !salvo.contains_key("padrão"),
+            !salvo.profiles.contains_key("padrão"),
             "perfil embutido nao pode ser gravado"
         );
         // Nenhum arquivo temporario sobrou.
@@ -3367,3 +3387,4 @@ pub fn pick_live_run(history: &[Value], is_alive: &dyn Fn(u32) -> bool) -> Optio
     }
     None
 }
+

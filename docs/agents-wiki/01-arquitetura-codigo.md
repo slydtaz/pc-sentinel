@@ -3,10 +3,10 @@
 ## Stack
 - Rust (MSRV 1.80), `eframe`/`egui` **0.31.1** (glow, default_fonts), `serde`, `serde_json`, `ureq 2.12`, `rusqlite 0.32` (bundled), `chrono`, `winreg 0.52`, `windows-sys 0.59`, `winresource` (build).
 - Binário Windows GUI (`windows_subsystem = "windows"`); sem serviço/daemon; local-first.
-- Dados em `data/` (via `paths::data_dir()`): `config.json` (segredos VT em DPAPI), `secrets` via DPAPI, `backups/` (recibos), `logs/sentinel.log`, `reports/`, `scans.db` (SQLite: cache VT, histórico/relatórios de scan, FPs aceitos), `updates/`, `vt_usage.json`, `updates_last.json`, `tron_profiles.json`, `tron_runs.json`, `cache/`.
+- Dados canônicos em `%LOCALAPPDATA%\PCSentinel\data` (via `paths::data_dir()`; override `PCSENTINEL_DATA_DIR`): `config.json` (segredos VT em DPAPI), `backups/` (recibos), `logs/sentinel.log`, `reports/`, `scans.db` (SQLite: cache VT, histórico/relatórios de scan, FPs aceitos), `updates/`, `vt_usage.json`, `updates_last.json`, `tron_profiles.json`, `tron_runs.json`, `cache/`. Dados legados ao lado do exe/raiz dev migram no startup com backup sem remover a origem.
 
 ## Módulos `src/core/`
-- `config.rs` — config JSON com defaults; `vt_keys` (até 8) + DPAPI (`vt_add_key`/`vt_remove_key`), flags de UI/automação (`*_auto_detect`, `hydra_games_auto_dirs`, `sound_*`, `update_beta_channel`, etc.).
+- `config.rs` — config JSON schema 2 com defaults aditivos; `vt_keys` (até 8) + DPAPI (`vt_add_key`/`vt_remove_key`), estado DPAPI ilegível preservado para reentrada pelo mesmo ID, flags de UI/automação (`*_auto_detect`, `hydra_games_auto_dirs`, `sound_*`, `update_beta_channel`, etc.).
 - `paths.rs` — diretórios, `APP_VERSION = env!("CARGO_PKG_VERSION")`, caminhos de dados/relatórios/updates.
 - `proc.rs` — execução de PowerShell (`ps_exe`: PowerShell 7 se existir, senão 5.1), `winps_exe()` (5.1 para cmdlets antigos), `CREATE_NO_WINDOW` para auxiliares, registro/kill de filhos, `strip_ansi`, erros curtos (sem ANSI/verbose), streaming/cancelamento, `run_ps_json`.
 - `tasks.rs` — `TaskCtx` (cancel/log), `spawn_task`.
@@ -39,3 +39,4 @@
 - Nomes de código consistentes com o módulo; UI/documentação em pt-BR com acentos.
 - Erros para UI curtos e amigáveis; logs sem segredos; sem `unwrap()` em I/O de UI.
 - Novos recursos: lógica pura testável em `core`, UI fina em `ui`; testes inline `#[cfg(test)]`.
+

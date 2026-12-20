@@ -45,6 +45,8 @@ pub struct SettingsView {
     key_task: Option<TaskSlot<Vec<KeyTest>>>,
     /// Ultimo resultado por chave: id -> (status, detalhe).
     key_states: HashMap<String, (String, String)>,
+    reentry_inputs: HashMap<String, String>,
+    include_dpapi_backup: bool,
     budget: String,
     cap: String,
     tron_path: String,
@@ -92,6 +94,8 @@ impl SettingsView {
             label_input: String::new(),
             key_task: None,
             key_states: HashMap::new(),
+            reentry_inputs: HashMap::new(),
+            include_dpapi_backup: false,
             budget: cfg.get_i64("vt_daily_budget").to_string(),
             cap: cfg.get_i64("vt_scan_cap").to_string(),
             tron_path: cfg.get_str("tron_path").unwrap_or_default(),
@@ -370,6 +374,39 @@ impl SettingsView {
                     self.hydra_dirs = dirs.join("\n");
                     cfg.set("hydra_games_dirs", json!(dirs));
                     toasts.ok(format!("Pasta de jogos adicionada: {caminho}"));
+                }
+                "backup-export" | "backup-export-dpapi" => {
+                    let filename = format!(
+                        "pc-sentinel-config-{}.json",
+                        chrono::Local::now().format("%Y%m%d-%H%M%S")
+                    );
+                    let path = std::path::PathBuf::from(&caminho).join(filename);
+                    let include = id == "backup-export-dpapi";
+                    match cfg.export_backup_to(&path, include) {
+                        Ok(()) => toasts.ok(format!(
+                            "Backup de configuração exportado: {}",
+                            path.display()
+                        )),
+                        Err(e) => toasts.err(format!("Falha ao exportar backup: {e}")),
+                    }
+                }
+                "backup-import" => {
+                    match Config::import_backup_from(std::path::Path::new(&caminho), cfg) {
+                        Ok(imported) => {
+                            *cfg = imported;
+                            match cfg.save() {
+                                Ok(()) => {
+                                    *self = SettingsView::new(cfg);
+                                    toasts.ok(
+                                        "Configuração restaurada; confira a situação das chaves VT",
+                                    );
+                                }
+                                Err(e) => toasts
+                                    .err(format!("Falha ao salvar configuração restaurada: {e}")),
+                            }
+                        }
+                        Err(e) => toasts.err(format!("Não foi possível importar o backup: {e}")),
+                    }
                 }
                 _ => {}
             }
@@ -962,6 +999,23 @@ impl SettingsView {
             widgets::card(ui, "Dados e relatórios", |ui| {
                 widgets::kv(ui, "Dados:", &paths::data_dir().display().to_string());
                 widgets::kv(ui, "Config:", &paths::config_path().display().to_string());
+                ui.label(RichText::new(paths::migration_status()).color(MUTED).size(11.5));
+                ui.add_space(6.0);
+                ui.checkbox(&mut self.include_dpapi_backup, "Incluir blobs DPAPI cifrados no backup");
+                if self.include_dpapi_backup {
+                    widgets::hint(ui, "Os blobs permanecem cifrados e só podem ser decifrados no mesmo usuário Windows e na mesma máquina. Nunca exportamos a chave em texto claro.");
+                } else {
+                    widgets::hint(ui, "Por padrão, o backup omite as chaves do VirusTotal. Configurações e metadados de chaves são exportados.");
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Exportar backup da configuração").clicked() {
+                        let id = if self.include_dpapi_backup { "backup-export-dpapi" } else { "backup-export" };
+                        self.start_picker(id, true, "", "Escolha a pasta para salvar o backup");
+                    }
+                    if ui.button("Importar backup da configuração").clicked() {
+                        self.start_picker("backup-import", false, "JSON (*.json)|*.json", "Escolha um backup do PC Sentinel");
+                    }
+                });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     if ui.button("Abrir dados").on_hover_text("Abre a pasta de dados do PC Sentinel no Explorador.").clicked() {
@@ -1020,13 +1074,11 @@ impl SettingsView {
             for meta in &keys {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&meta.label).strong().size(13.0));
-                    let secret = cfg.vt_key_secret(&meta.id);
-                    if secret.trim().is_empty() {
-                        ui.label(RichText::new("sem valor").color(WARN).size(12.0));
-                    } else {
-                        ui.label(
-                            RichText::new(config::mask_secret(&secret)).color(MUTED).size(12.0),
-                        );
+                    let secret_read = cfg.vt_key_read(&meta.id);
+                    match &secret_read {
+                        config::SecretRead::Missing => { ui.label(RichText::new("sem valor").color(WARN).size(12.0)); }
+                        config::SecretRead::Readable(secret) => { ui.label(RichText::new(config::mask_secret(secret)).color(MUTED).size(12.0)); }
+                        config::SecretRead::Unreadable => { ui.label(RichText::new("ilegível — re-digite").color(ERR).size(12.0)); }
                     }
                     let status = self.key_states.get(&meta.id).map(|(s, _)| s.clone());
                     key_badge(ui, status.as_deref());
@@ -1034,7 +1086,7 @@ impl SettingsView {
                         widgets::badge(ui, "desabilitada", MUTED);
                     }
                     if ui
-                        .add_enabled(self.key_task.is_none(), egui::Button::new("Testar"))
+                        .add_enabled(self.key_task.is_none() && matches!(&secret_read, config::SecretRead::Readable(_)), egui::Button::new("Testar"))
                         .on_hover_text(
                             "Faz uma única chamada autenticada /users/current com ESTA chave. Não gasta a cota diária; o resultado aparece no selo ao lado.",
                         )
@@ -1061,10 +1113,46 @@ impl SettingsView {
                 if let Some((_, detail)) = self.key_states.get(&meta.id) {
                     ui.label(RichText::new(detail.clone()).color(MUTED).size(11.5));
                 }
+                if matches!(
+                    &secret_read,
+                    config::SecretRead::Unreadable | config::SecretRead::Missing
+                ) {
+                    ui.horizontal_wrapped(|ui| {
+                        let input = self.reentry_inputs.entry(meta.id.clone()).or_default();
+                        ui.add(
+                            egui::TextEdit::singleline(input)
+                                .password(true)
+                                .desired_width(260.0)
+                                .hint_text("Digite novamente a chave"),
+                        );
+                        if ui
+                            .add_enabled(
+                                self.key_task.is_none() && !input.trim().is_empty(),
+                                egui::Button::new("Salvar chave novamente"),
+                            )
+                            .clicked()
+                        {
+                            match cfg.vt_replace_key_secret(&meta.id, input) {
+                                Ok(()) => match cfg.save() {
+                                    Ok(()) => {
+                                        input.clear();
+                                        self.key_states.remove(&meta.id);
+                                        toasts.ok("Chave protegida novamente; cota preservada");
+                                    }
+                                    Err(e) => {
+                                        toasts.err(format!("Falha ao salvar configuração: {e}"))
+                                    }
+                                },
+                                Err(e) => toasts.err(e),
+                            }
+                        }
+                    });
+                }
                 ui.add_space(2.0);
             }
 
             ui.add_space(6.0);
+            ui.label(RichText::new("Chaves ilegíveis permanecem listadas até serem substituídas ou removidas. O id e o estado de cota são preservados ao digitar a chave novamente.").color(MUTED).size(11.5));
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
@@ -1263,3 +1351,4 @@ fn open(path: &std::path::Path, toasts: &mut Toasts) {
         toasts.err(format!("Não foi possível abrir {}: {e}", path.display()));
     }
 }
+

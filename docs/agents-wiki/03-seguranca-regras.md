@@ -28,6 +28,8 @@
 
 ## VirusTotal / segredos
 - Chaves só em DPAPI (`secrets["vt_key_<id>"]`, até 8); nunca em `config.json` puro, logs, relatórios, toasts ou UI. UI mostra só rótulo/estado.
+- Migração de config deve preservar o mapa inteiro `secrets`, inclusive entradas desconhecidas; merge de diretórios conserva a união e deixa vencer o arquivo mais recente em IDs conflitantes. Blob DPAPI ilegível permanece guardado e aparece como “ilegível — re-digite”; reentrar substitui o mesmo ID sem zerar a cota em `vt_usage.json`.
+- Backup exportado não inclui segredos DPAPI por padrão. Um blob DPAPI só é recuperável no mesmo usuário Windows e máquina; importação em outro contexto pede que a chave seja digitada novamente.
 - Máscara/redação em erros; nada de imprimir segredo.
 - Consulta por hash SHA-256; upload de arquivo (≤32 MB) só com opt-in explícito e confirmação; nunca enviar conteúdo sem isso.
 - Respeitar rate limit (4 req/min por chave), orçamento diário por chave, teto por scan, `Retry-After`/429, 401/403 e fallback de chaves. Com várias chaves, esperar slot livre de forma **cancelável**; não martelar o servidor.
@@ -64,3 +66,4 @@
 - O inventário lê apenas os metadados de exibição nas chaves de desinstalação HKCU/HKLM em visões de registro 32/64 bits; não lê nem executa `UninstallString`.
 - A view atual é somente leitura. Não adicione remoção de aplicativo/restos sem revisão explícita de cada candidato, canonicalização, rejeição de reparse points, quarentena/recibo restaurável e confirmação digitada (`APAGAR` para exclusão permanente; `CONFIRMAR` e admin para HKLM).
 - Não trate `EstimatedSize`, nome, publisher ou `InstallLocation` como prova isolada de propriedade de um arquivo. Não remova diretórios genéricos, caminhos de sistema ou itens que possam pertencer a outros programas.
+

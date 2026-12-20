@@ -23,3 +23,4 @@ Branch: `beta/testes-v1.2` (worktree local de teste). Sem merge na `main` e sem 
 
 ## Validação local
 - A validação anterior foi registrada no checkout de teste, mas não foi reexecutada aqui; os gates desta proposta estão detalhados em `2026-12-20-overhaul-v1.3-beta.1.md`. Dados locais em `data\` foram preservados.
+

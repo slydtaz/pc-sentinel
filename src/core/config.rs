@@ -10,6 +10,14 @@ pub const VT_MAX_KEYS: usize = 8;
 
 /// Nome legado do segredo do VirusTotal (configuracao antiga: uma unica chave).
 pub const VT_LEGACY_SECRET: &str = "vt_api_key";
+pub const CONFIG_SCHEMA: u64 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretRead {
+    Missing,
+    Readable(String),
+    Unreadable,
+}
 
 /// Metadados de uma chave do VirusTotal.
 ///
@@ -34,7 +42,7 @@ fn vt_key_enabled_default() -> bool {
 
 pub fn defaults() -> Map<String, Value> {
     let mut m = Map::new();
-    m.insert("schema".into(), json!(1));
+    m.insert("schema".into(), json!(CONFIG_SCHEMA));
     m.insert("tron_path".into(), Value::Null);
     m.insert("hydra_games_dirs".into(), json!([]));
     m.insert("vt_daily_budget".into(), json!(450));
@@ -193,6 +201,13 @@ impl Config {
         // Migracao em memoria: a chave unica legada vira a chave "k1" da lista.
         // O arquivo so e reescrito no proximo `save`.
         cfg.migrate_vt_keys();
+        let schema = cfg
+            .data
+            .get("schema")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .max(CONFIG_SCHEMA);
+        cfg.data.insert("schema".into(), json!(schema));
         cfg
     }
 
@@ -229,6 +244,62 @@ impl Config {
             e.to_string()
         })?;
         Ok(())
+    }
+
+    /// Exporta um backup JSON somente de configuração. Segredos DPAPI são
+    /// omitidos por padrão; quando incluídos, continuam cifrados e vinculados
+    /// ao usuário Windows e à máquina de origem.
+    pub fn export_backup_to(&self, path: &Path, include_dpapi_secrets: bool) -> Result<(), String> {
+        let mut data = self.data.clone();
+        if !include_dpapi_secrets {
+            data.remove("secrets");
+        }
+        let backup = json!({ "format": "pc-sentinel-config-backup", "schema": 1, "config": data });
+        let text = serde_json::to_vec_pretty(&backup).map_err(|e| e.to_string())?;
+        let parent = path.parent().ok_or("caminho do backup sem pasta")?;
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        // create_new impede sobrescrever silenciosamente um backup existente.
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+            .map_err(|e| e.to_string())?;
+        use std::io::Write;
+        file.write_all(&text).map_err(|e| e.to_string())
+    }
+
+    /// Importa um backup validado. Segredos omitidos mantêm os segredos locais;
+    /// blobs exportados só são usáveis quando DPAPI reconhecer o contexto.
+    pub fn import_backup_from(path: &Path, current: &Config) -> Result<Config, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("ler backup: {e}"))?;
+        let backup: Value =
+            serde_json::from_str(&text).map_err(|_| "Backup JSON inválido.".to_string())?;
+        if backup.get("format").and_then(Value::as_str) != Some("pc-sentinel-config-backup") {
+            return Err("Este arquivo não é um backup de configuração do PC Sentinel.".into());
+        }
+        let mut imported = backup
+            .get("config")
+            .and_then(Value::as_object)
+            .cloned()
+            .ok_or("Backup sem configuração válida.")?;
+        let mut secrets = current
+            .data
+            .get("secrets")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        for (key, value) in imported
+            .get("secrets")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+        {
+            secrets.insert(key.clone(), value.clone());
+        }
+        if !secrets.is_empty() {
+            imported.insert("secrets".into(), Value::Object(secrets));
+        }
+        Ok(Config::new(Some(imported), Some(current.path.clone())))
     }
 
     pub fn get(&self, key: &str) -> Value {
@@ -325,6 +396,13 @@ impl Config {
     // -------------------- Segredos (internos) --------------------
 
     fn secret_raw(&self, name: &str) -> String {
+        match self.secret_read(name) {
+            SecretRead::Readable(value) => value,
+            SecretRead::Missing | SecretRead::Unreadable => String::new(),
+        }
+    }
+
+    fn secret_read(&self, name: &str) -> SecretRead {
         let token = self
             .data
             .get("secrets")
@@ -332,15 +410,17 @@ impl Config {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         if token.is_empty() {
-            return String::new();
+            return SecretRead::Missing;
         }
-        dpapi_unprotect(token).unwrap_or_default()
+        dpapi_unprotect(token)
+            .map(SecretRead::Readable)
+            .unwrap_or(SecretRead::Unreadable)
     }
 
     fn set_secret_raw(&mut self, name: &str, value: &str) -> Result<(), String> {
         let secrets = self.data.entry("secrets").or_insert_with(|| json!({}));
         if !secrets.is_object() {
-            *secrets = json!({});
+            return Err("O bloco de segredos da configuração está inválido; foi preservado para recuperação.".into());
         }
         let obj = secrets.as_object_mut().expect("secrets e objeto");
         if value.is_empty() {
@@ -393,6 +473,23 @@ impl Config {
     /// Segredo (texto puro) de uma chave especifica.
     pub fn vt_key_secret(&self, id: &str) -> String {
         self.secret_raw(&Self::vt_secret_name(id))
+    }
+
+    pub fn vt_key_read(&self, id: &str) -> SecretRead {
+        self.secret_read(&Self::vt_secret_name(id))
+    }
+
+    /// Substitui o segredo de um id existente, inclusive quando o blob DPAPI
+    /// antigo não pode ser lido. Os metadados e o id (e portanto a cota) ficam.
+    pub fn vt_replace_key_secret(&mut self, id: &str, secret: &str) -> Result<(), String> {
+        if !self.vt_keys().iter().any(|key| key.id == id) {
+            return Err("Chave do VirusTotal não encontrada.".into());
+        }
+        let value = secret.trim();
+        if value.is_empty() {
+            return Err("A chave não pode ficar vazia.".into());
+        }
+        self.set_secret_raw(&Self::vt_secret_name(id), value)
     }
 
     /// Segredo da primeira chave habilitada que tenha valor (vazio se nenhuma).
@@ -481,6 +578,29 @@ impl Config {
         if !self.vt_keys().is_empty() {
             return;
         }
+        let legacy_token = self
+            .data
+            .get("secrets")
+            .and_then(|v| v.get(VT_LEGACY_SECRET))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if let Some(token) =
+            legacy_token.filter(|t| t.starts_with("dpapi:") || t.starts_with("b64:"))
+        {
+            let id = "k1".to_string();
+            let secrets = self.data.entry("secrets").or_insert_with(|| json!({}));
+            if let Some(map) = secrets.as_object_mut() {
+                map.entry(Self::vt_secret_name(&id)).or_insert(json!(token));
+                map.remove(VT_LEGACY_SECRET);
+                self.set_vt_keys(&[VtKeyMeta {
+                    id,
+                    label: "Chave 1".into(),
+                    enabled: true,
+                }]);
+                return;
+            }
+        }
         let legacy = self.secret_raw(VT_LEGACY_SECRET);
         if legacy.trim().is_empty() {
             return;
@@ -541,6 +661,159 @@ mod tests {
     }
 
     #[test]
+    fn upgrade_schema_preserva_multiplas_chaves_e_todos_os_secrets() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcs-schema-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut secrets = Map::new();
+        secrets.insert(
+            "vt_key_k1".into(),
+            json!(dpapi_protect("principal-1").unwrap()),
+        );
+        secrets.insert(
+            "vt_key_k2".into(),
+            json!(dpapi_protect("principal-2").unwrap()),
+        );
+        secrets.insert("future_plugin_token".into(), json!("opaque:keep-me"));
+        let old = json!({"schema": 1, "vt_keys": [{"id":"k1","label":"Ativa","enabled":true},{"id":"k2","label":"Pausa","enabled":false}], "secrets":secrets, "first_run":false, "tron_profile":"Meu perfil", "sound_enabled":false, "sound_success":"Windows Notify", "update_beta_channel":true, "hydra_games_dirs":["C:/Jogos"], "vt_daily_budget":333});
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        let mut cfg = Config::load(Some(&path));
+        assert_eq!(cfg.get_i64("schema") as u64, CONFIG_SCHEMA);
+        assert_eq!(cfg.vt_key_secret("k1"), "principal-1");
+        assert_eq!(cfg.vt_key_secret("k2"), "principal-2");
+        assert!(cfg.vt_keys()[0].enabled && !cfg.vt_keys()[1].enabled);
+        assert_eq!(cfg.get_str("tron_profile").as_deref(), Some("Meu perfil"));
+        assert!(!cfg.get_bool("sound_enabled"));
+        assert!(cfg.get_bool("update_beta_channel"));
+        assert_eq!(cfg.get_i64("vt_daily_budget"), 333);
+        assert_eq!(cfg.get_string_list("hydra_games_dirs"), vec!["C:/Jogos"]);
+        assert_eq!(cfg.get("secrets")["future_plugin_token"], "opaque:keep-me");
+        cfg.save().unwrap();
+        let reloaded = Config::load(Some(&path));
+        assert_eq!(reloaded.vt_key_secret("k1"), "principal-1");
+        assert_eq!(reloaded.vt_key_secret("k2"), "principal-2");
+        assert_eq!(
+            reloaded.get_str("tron_profile").as_deref(),
+            Some("Meu perfil")
+        );
+        assert!(!reloaded.get_bool("sound_enabled"));
+        assert!(reloaded.get_bool("update_beta_channel"));
+        assert_eq!(
+            reloaded.get("secrets")["future_plugin_token"],
+            "opaque:keep-me"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn segredo_dpapi_ilegivel_permanece_recuperavel_sem_trocar_id() {
+        let mut data = defaults();
+        data.insert(
+            "vt_keys".into(),
+            json!([{"id":"k7","label":"Conta","enabled":true}]),
+        );
+        data.insert(
+            "secrets".into(),
+            json!({"vt_key_k7":"dpapi:bm90LWEtZHBhcGktYmxvYg==","plugin_secret":"keep"}),
+        );
+        let mut cfg = Config::new(
+            Some(data),
+            Some(std::env::temp_dir().join("pcs-invalid-dpapi-config.json")),
+        );
+        assert_eq!(cfg.vt_key_read("k7"), SecretRead::Unreadable);
+        cfg.vt_replace_key_secret("k7", "chave-reinserida").unwrap();
+        assert_eq!(cfg.vt_keys()[0].id, "k7");
+        assert_eq!(cfg.vt_key_secret("k7"), "chave-reinserida");
+        assert_eq!(cfg.get("secrets")["plugin_secret"], "keep");
+    }
+
+    #[test]
+    fn backup_padrao_omite_segredos_e_importacao_preserva_secrets_locais() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcs-backup-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("backup.json");
+        let mut source = Config::new(None, Some(dir.join("source.json")));
+        let id = source.vt_add_key("Conta", "segredo-backup").unwrap();
+        source.set("first_run", json!(false));
+        source.export_backup_to(&path, false).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("dpapi:"));
+        assert!(!text.contains("segredo-backup"));
+        let mut current = Config::new(None, Some(dir.join("current.json")));
+        current.vt_add_key("Local", "segredo-local").unwrap();
+        let imported = Config::import_backup_from(&path, &current).unwrap();
+        assert_eq!(imported.get_bool("first_run"), false);
+        assert_eq!(imported.vt_key_secret("k1"), "segredo-local");
+        assert_eq!(imported.vt_keys()[0].id, id);
+        assert!(
+            source.export_backup_to(&path, false).is_err(),
+            "backup existente nao pode ser sobrescrito"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn backup_com_dpapi_inclui_somente_blob_cifrado() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcs-backup-dpapi-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut cfg = Config::new(None, Some(dir.join("config.json")));
+        cfg.vt_add_key("Conta", "segredo-nao-claro").unwrap();
+        let path = dir.join("with-dpapi.json");
+        cfg.export_backup_to(&path, true).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("dpapi:") || text.contains("b64:"));
+        assert!(!text.contains("segredo-nao-claro"));
+        let current = Config::new(None, Some(dir.join("current.json")));
+        let imported = Config::import_backup_from(&path, &current).unwrap();
+        assert_eq!(imported.vt_key_secret("k1"), "segredo-nao-claro");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn chave_vt_e_cota_fazem_roundtrip_ao_migrar_data_legado() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcs-data-migrate-vt-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let legacy = dir.join("programa");
+        let canonical = dir.join("localappdata/PCSentinel/data");
+        std::fs::create_dir_all(legacy.join("data")).unwrap();
+        let raw = json!({"schema":1,"vt_keys":[{"id":"k4","label":"Conta","enabled":true}],"secrets":{"vt_key_k4":dpapi_protect("chave-legada-roundtrip").unwrap()}});
+        std::fs::write(
+            legacy.join("data/config.json"),
+            serde_json::to_vec(&raw).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            legacy.join("data/vt_usage.json"),
+            r#"{"schema":2,"keys":{"k4":{"day":"2026-12-20","used":73}}}"#,
+        )
+        .unwrap();
+        crate::core::paths::migrate_legacy_data_to(&canonical, &[legacy.clone()]).unwrap();
+        let migrated = Config::load(Some(&canonical.join("config.json")));
+        assert_eq!(migrated.vt_key_secret("k4"), "chave-legada-roundtrip");
+        let usage: Value =
+            serde_json::from_slice(&std::fs::read(canonical.join("vt_usage.json")).unwrap())
+                .unwrap();
+        assert_eq!(usage["keys"]["k4"]["used"], 73);
+        assert!(legacy.join("data/config.json").exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn mask_secret_masks() {
         assert_eq!(mask_secret(""), "");
         assert_eq!(mask_secret("abc"), "***");
@@ -578,6 +851,32 @@ mod tests {
         let raw = serde_json::to_string(&cfg.data).unwrap();
         assert!(!raw.contains("chave-legada-abc"), "segredo em texto puro");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chave_legada_com_dpapi_invalido_vira_item_recuperavel_sem_descartar_blob() {
+        let dir = std::env::temp_dir().join(format!(
+            "pcs-legacy-invalid-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let blob = "dpapi:bm90LWEtZHBhcGktYmxvYg==";
+        std::fs::write(
+            &path,
+            format!("{{\"secrets\":{{\"vt_api_key\":\"{blob}\",\"unknown\":\"keep\"}}}}"),
+        )
+        .unwrap();
+        let mut cfg = Config::load(Some(&path));
+        assert_eq!(cfg.vt_keys().len(), 1);
+        assert_eq!(cfg.vt_key_read("k1"), SecretRead::Unreadable);
+        assert_eq!(cfg.get("secrets")["vt_key_k1"], blob);
+        assert_eq!(cfg.get("secrets")["unknown"], "keep");
+        cfg.vt_replace_key_secret("k1", "nova-chave").unwrap();
+        assert_eq!(cfg.vt_key_secret("k1"), "nova-chave");
+        assert_eq!(cfg.vt_keys()[0].id, "k1");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -675,3 +974,4 @@ mod tests {
         assert!(raw.contains("vt_key_k1"), "o segredo fica em vt_key_<id>");
     }
 }
+

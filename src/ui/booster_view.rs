@@ -393,7 +393,8 @@ impl BoosterView {
                     );
                     ui.add_space(6.0);
                     if startup_items.is_empty() {
-                        widgets::hint(ui, "Nenhum item de inicialização foi encontrado.");
+                        ui.label(RichText::new("Nenhum item foi lido nas fontes Run e pastas de Inicialização acessíveis.").color(WARN).size(12.5));
+                        widgets::hint(ui, "A lista não inclui todas as tarefas agendadas ou serviços. Se o Windows negar acesso, o resultado pode ficar incompleto; um estado vazio não confirma que o sistema não tenha programas de inicialização.");
                     } else {
                         let total = startup_items.len();
                         let ativos = startup_items.iter().filter(|i| i.enabled).count();
@@ -1819,3 +1820,4 @@ mod tests {
         assert!(corto.ends_with('…'));
     }
 }
+

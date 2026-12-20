@@ -32,3 +32,4 @@ CI Windows passou no [workflow #64](https://github.com/slydtaz/pc-sentinel/actio
 ## Próximos passos
 
 Revisar a aparência em execução antes de gerar qualquer artefato beta. O PR continua draft e não há artifact de teste para baixar nesta branch. Não foi feito merge, release nem instalação local.
+

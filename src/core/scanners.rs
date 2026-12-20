@@ -1072,6 +1072,16 @@ pub fn open_db(db_path: &Path) -> Result<Connection, String> {
         );",
     )
     .map_err(|e| format!("sqlite schema: {e}"))?;
+    // Schema migrations are additive. Version 1 records the existing tables;
+    // older databases receive the same CREATE IF NOT EXISTS migration once.
+    if conn
+        .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+        .unwrap_or(0)
+        < 1
+    {
+        conn.pragma_update(None, "user_version", 1u32)
+            .map_err(|e| format!("sqlite schema version: {e}"))?;
+    }
     Ok(conn)
 }
 
@@ -2213,6 +2223,33 @@ pub fn run_game_scan(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migracao_sqlite_versionada_preserva_historico_e_e_idempotente() {
+        let root = std::env::temp_dir().join(format!(
+            "pcs-sqlite-schema-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = root.join("scans.db");
+        let conn = open_db(&db).unwrap();
+        conn.execute("INSERT INTO scans (id,target_name,target_path,kind,started_at,finished_at,verdict,summary,report_json) VALUES ('old','Jogo','C:/jogo','game','2026-01-01','2026-01-01','Limpo','histórico','{}')", []).unwrap();
+        drop(conn);
+        let conn = open_db(&db).unwrap();
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 1);
+        let count: u32 = conn
+            .query_row("SELECT count(*) FROM scans WHERE id='old'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(root);
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn tmp(tag: &str) -> PathBuf {
@@ -2932,3 +2969,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+

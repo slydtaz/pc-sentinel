@@ -2184,3 +2184,4 @@ curl -F file=@%TEMP%\ld https://discord.com/api/webhooks/123/abc
         let _ = std::fs::remove_dir_all(&root);
     }
 }
+
