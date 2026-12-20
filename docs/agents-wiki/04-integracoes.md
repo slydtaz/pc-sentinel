@@ -33,7 +33,7 @@
 ## Caminhos e sons
 - Caminhos: configs `tron_auto_detect`, `hydra_auto_detect`, `hydra_games_auto_dirs` (default true) + `tron_path`, `hydra_manual_path`, `hydra_games_dirs`. Configurações mostra status detectado/não encontrado em background; com auto ON campos manuais ficam desabilitados; OFF habilita campo + “Alterar…” (seletor nativo WinForms via PowerShell em thread; `parse_picker_output` testado; fallback manual).
 - Sons: `sound.rs` + card “Sons” (switch, sucesso/erro com eventos `PlaySoundW` do Windows ou WAV próprio; Testar/Parar; Salvar). `play_completion` é chamado ao concluir tarefas (não em cancelamento); reprodução usa WinMM fora do frame, WAV passa por validação RIFF/WAVE e a interrupção chama a mesma API nativa. Falha só gera log curto.
-- Desinstalador: `uninstaller.rs` enumera o registro HKCU/HKLM nas visões nativa, 32 e 64 bits e converte os valores para um inventário ordenado. A view de `uninstaller_view.rs` é somente leitura; não executa comandos de desinstalação nem altera registro/arquivos. UWP e remoção de restos não estão implementados.
+- Inventário de aplicativos: `uninstaller.rs` enumera metadados do registro HKCU/HKLM nas visões 32 e 64 bits e converte os valores para uma lista ordenada. A view de `uninstaller_view.rs` é somente leitura; não lê comandos de desinstalação nem altera registro/arquivos. UWP e remoção de restos não estão implementados.
 - Sync/lock: `SyncState` + `switch_with_sync` no Booster e Configurações; active toggle = spinner/“sincronizando…”, demais = cadeado + tooltip.
 
 ## Dependências / fontes
