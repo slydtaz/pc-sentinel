@@ -6,23 +6,30 @@ mod tests {
 
     #[test]
     fn rejeita_erro_de_coleta_em_vez_de_salvar_snapshot_vazio() {
-        let err = from_health_json(&json!({"error": "Defender indisponível"}), "2026-12-20T12:00:00-03:00".to_string())
-            .unwrap_err();
+        let err = from_health_json(
+            &json!({"error": "Defender indisponível"}),
+            "2026-12-20T12:00:00-03:00".to_string(),
+        )
+        .unwrap_err();
         assert!(err.contains("Defender indisponível"));
     }
 
     #[test]
     fn metricas_ausentes_permanecem_indisponiveis() {
-        let snapshot = from_health_json(&json!({
-            "ram_total_mb": 8192,
-            "ram_free_mb": 4096,
-            "disk_free_gb": 100.0,
-            "disk_used_gb": 200.0,
-            "startup_count": 12,
-            "defender_on": null,
-            "pending_reboot": false,
-            "uptime_seconds": 3600
-        }), "2026-12-20T12:00:00-03:00".to_string()).unwrap();
+        let snapshot = from_health_json(
+            &json!({
+                "ram_total_mb": 8192,
+                "ram_free_mb": 4096,
+                "disk_free_gb": 100.0,
+                "disk_used_gb": 200.0,
+                "startup_count": 12,
+                "defender_on": null,
+                "pending_reboot": false,
+                "uptime_seconds": 3600
+            }),
+            "2026-12-20T12:00:00-03:00".to_string(),
+        )
+        .unwrap();
 
         assert_eq!(snapshot.ram_total_mb, Some(8192));
         assert_eq!(snapshot.defender_on, None);
@@ -87,10 +94,23 @@ mod tests {
         let unknown_path = dir.join("unknown.json");
         std::fs::write(
             &unknown_path,
-            r#"{"schema_version":999,"captured_at":"2026-12-20","ram_total_mb":null}"#,
+            r#"{
+                "schema_version": 999,
+                "captured_at": "2026-12-20",
+                "ram_total_mb": null,
+                "ram_free_mb": null,
+                "disk_free_gb": null,
+                "disk_used_gb": null,
+                "startup_count": null,
+                "defender_on": null,
+                "pending_reboot": null,
+                "uptime_seconds": null
+            }"#,
         )
         .unwrap();
-        assert!(load_reference(&unknown_path).unwrap_err().contains("versão"));
+        assert!(load_reference(&unknown_path)
+            .unwrap_err()
+            .contains("versão"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
