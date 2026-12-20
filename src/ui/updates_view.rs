@@ -238,7 +238,10 @@ impl UpdatesView {
 
         // Auto-atualizacao: so roda com a opcao ligada e quando o relatorio aponta
         // versao mais nova do proprio PC Sentinel. Tenta uma vez por versao.
-        if cfg.get_bool("auto_update_app") && self.update_task.is_none() {
+        if cfg.get_bool("auto_update_app")
+            && cfg.get_bool("auto_update_app_confirmed")
+            && self.update_task.is_none()
+        {
             let versao = self
                 .report
                 .as_ref()
