@@ -226,6 +226,24 @@ fn read_approved(key_path: &str, value_name: &str) -> Option<Vec<u8>> {
     None
 }
 
+/// Verifica se um item corresponde aos filtros locais da lista de inicialização.
+pub fn matches_filter(item: &StartupItem, query: &str, enabled: Option<bool>) -> bool {
+    if enabled.is_some_and(|state| item.enabled != state) {
+        return false;
+    }
+
+    let query = query.trim().to_lowercase();
+    query.is_empty()
+        || [
+            item.name.as_str(),
+            item.command.as_str(),
+            item.scope.label(),
+            item.source.as_str(),
+        ]
+        .iter()
+        .any(|field| field.to_lowercase().contains(&query))
+}
+
 /// Lista os programas de inicializacao (leitura; nunca escreve).
 pub fn list() -> Vec<StartupItem> {
     let mut out: Vec<StartupItem> = Vec::new();
@@ -416,6 +434,27 @@ mod tests {
         let (exe3, args3) = parse_command_line("  ");
         assert!(exe3.is_empty());
         assert!(args3.is_empty());
+    }
+
+    #[test]
+    fn filtro_de_inicializacao_busca_nome_comando_escopo_e_estado() {
+        let item = StartupItem {
+            id: "hkcu:Run:Editor".into(),
+            scope: StartupScope::Usuario,
+            name: "Editor".into(),
+            command: r#""C:\Apps\Editor\editor.exe" --background"#.into(),
+            enabled: true,
+            source: KEY_RUN_HKCU.into(),
+            value_name: "Editor".into(),
+            can_toggle: true,
+        };
+
+        assert!(matches_filter(&item, "edit", None));
+        assert!(matches_filter(&item, "EDITOR.EXE", Some(true)));
+        assert!(matches_filter(&item, "usuário", None));
+        assert!(matches_filter(&item, "software\\microsoft\\windows", None));
+        assert!(!matches_filter(&item, "editor", Some(false)));
+        assert!(matches_filter(&item, "  ", Some(true)));
     }
 
     #[test]
