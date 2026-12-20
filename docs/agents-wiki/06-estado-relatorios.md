@@ -1,7 +1,7 @@
 # 06 — Estado atual, relatórios e preview (20/12/2026)
 
 ## Versão
-- Branch em andamento: `feature/scanner-fp-v1.3.0-beta.2`, candidato `1.3.0-beta.2` (validação pendente).
+- Branch em andamento: `feature/scanner-fp-v1.3.0-beta.2`, candidato `1.3.0-beta.2`, PR #4 draft aberto; CI Windows passou no SHA `19c54292c93336470eb58e070322a44828a4f8d2`.
 - Branch de implementação proposto: `feature/overhaul-revo-v1.3`, versão `1.3.0-beta.1` (não publicada).
 - **v1.1.0-beta.1** no GitHub (`main`, prerelease).
 - Versão estável anterior: v1.0.0 (`adee483`). Preview branch histórica: `preview/melhorias-1.1` (mesmo conteúdo, merge fast-forward na `main`).

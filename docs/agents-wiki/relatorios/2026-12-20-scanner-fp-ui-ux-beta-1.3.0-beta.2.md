@@ -18,13 +18,17 @@ Data: 20/12/2026 · branch: `feature/scanner-fp-v1.3.0-beta.2` · base: `feature
 
 ## Validação
 
+CI Windows passou no [workflow #64](https://github.com/slydtaz/pc-sentinel/actions/runs/50672204901), SHA `19c54292c93336470eb58e070322a44828a4f8d2`:
+
 - `cargo fmt --all -- --check`: passou.
-- `git diff --check`: passou.
-- `cargo check --all-targets`: bloqueado antes de compilar o projeto: MSVC sem `link.exe`; tentativa GNU também bloqueada porque `ring` não encontra `gcc.exe`.
-- `cargo test --lib`: iniciado, bloqueado pelo mesmo linker ausente antes da execução dos testes.
-- `cargo clippy --all-targets` e `cargo build --release`: ainda pendentes neste registro; validar no CI Windows antes de considerar a beta pronta.
-- Auditoria visual: leitura do preview e do código fonte. Captura pelo navegador local foi recusada pela política para URLs `file:`; não foi contornada. A revisão final de aparência em execução continua pendente.
+- `cargo check --all-targets`: passou.
+- `cargo clippy --all-targets`: passou; reportou 39 avisos na lib e 57 nos testes, incluindo avisos repetidos já existentes.
+- `cargo test --lib`: passou, **270 passed; 0 failed**.
+- `cargo build --release`: passou.
+- `git diff --check`: passou localmente.
+- O ambiente local não tem `link.exe` nem `gcc.exe`; por isso os gates de compilação foram validados no runner Windows, não localmente.
+- Auditoria visual: leitura do preview e do código fonte. Captura pelo navegador local foi recusada pela política para URLs `file:`; não foi contornada. A revisão visual final da janela em execução continua pendente.
 
 ## Próximos passos
 
-Esperar os gates da CI Windows no SHA da branch/PR e revisar a aparência em execução antes de gerar qualquer artefato beta. Não foi feito merge, release nem instalação local.
+Revisar a aparência em execução antes de gerar qualquer artefato beta. O PR continua draft e não há artifact de teste para baixar nesta branch. Não foi feito merge, release nem instalação local.
