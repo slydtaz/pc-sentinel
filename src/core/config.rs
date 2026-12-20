@@ -519,6 +519,8 @@ mod tests {
         assert_eq!(cfg.get_i64("vt_daily_budget"), 450);
         assert_eq!(cfg.get_str("tron_profile").as_deref(), Some("padrão"));
         assert!(!cfg.get_bool("vt_allow_upload"));
+        assert!(!defaults()["auto_update_app"].as_bool().unwrap());
+        assert!(!defaults()["auto_update_app_confirmed"].as_bool().unwrap());
     }
 
     #[test]
