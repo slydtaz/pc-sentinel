@@ -81,3 +81,16 @@ O workflow agora executa `cargo check --all-targets` como gate separado, além d
 ## 7. Estado de entrega
 
 PR #2 está aberta em rascunho para revisão humana. Não foi feito merge, não houve alteração direta em `main` e nenhuma release foi publicada.
+
+
+## 8. Extensão de UX no gerenciador de inicialização
+
+Além da comparação de saúde, esta revisão implementa a fatia de baixo risco I13/I14 do backlog: busca por nome, comando, escopo e origem; filtro de habilitados/desabilitados; contagens; e estado vazio explícito quando não há correspondências. A lógica de filtragem é pura e tem teste unitário para cada campo, estado e consulta com espaços.
+
+A tela só filtra os itens apresentados. As ações de habilitar/desabilitar continuam nos controles existentes, preservando o comportamento de confirmação e recibo. O valor `Run` não é apagado; itens de máquina continuam exigindo admin e a palavra `CONFIRMAR`. O mock visual em `docs/design-preview/index.html` foi alinhado para mostrar os novos controles.
+
+O relatório de ideias foi ampliado com oito melhorias e oito funcionalidades futuras (I13–I20, N19–N26). Itens ainda não implementados estão identificados como backlog, com esforço, risco e evidência, e não são apresentados como parte do PR.
+
+### CI para a revisão atual
+
+O workflow Windows do SHA atual da branch, `68759158c0f5307dd551c0d05c2872f378097734`, é o run [50649229593](https://github.com/slydtaz/pc-sentinel/actions/runs/50649229593) e estava **em andamento** quando este relatório foi atualizado. Os resultados aprovados na seção 5 pertencem ao commit `efd47dd2`; não devem ser atribuídos ao SHA mais recente. Atualizar esta seção após a conclusão do run.
