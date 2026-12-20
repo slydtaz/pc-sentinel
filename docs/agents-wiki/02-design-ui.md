@@ -20,7 +20,7 @@
 - `TaskSlot<T>`: tarefa em background com `label`, `ctx`, `progress`, `poll`, `cancel`, `running()` (`!ctx.is_done()`). `task_panel` mostra spinner/tempo/barra/etapa/Cancelar.
 - `TaskSummary` + pop-up global em `ui/mod.rs`: tarefas de todas as views; arrastável, fixável (“manter na tela”), minimizar/expandir, Cancelar por tarefa; botão “Tarefas (N)” no topo.
 - `Toasts` (ok/err; tocam som de conclusão via `sound::play_completion`), `LogView` (monospace, limite de linhas).
-- Desinstalador: busca por nome/editor/versão, lista rolável com contagem e painel de detalhes; rótulo visível de “somente leitura” enquanto não existir fluxo de desinstalação/quarentena validado.
+- Aplicativos: busca por nome/editor/versão, lista rolável com contagem e painel de detalhes; rótulo visível de “somente leitura” enquanto não existir fluxo de desinstalação/quarentena validado.
 - `selectable_labels=false` global: textos estáticos não são selecionáveis/interativos.
 
 ## Padrões de conteúdo
@@ -39,7 +39,7 @@
 - Resultados: “Resultados das verificações” em **páginas/abas** (uma por scan; jogo + veredito + hora); ao iniciar novo scan o resultado anterior é limpo; scans simultâneos (até 4) ganham páginas independentes.
 - Painéis de tarefas dos scans ficam fixos acima da rolagem, com barra/etapa/tempo/Cancelar; pop-up global replica.
 - Preview simulado: `docs/design-preview/index.html` (manter atualizado quando o design mudar).
-- Desinstalador: não oferecer botões de remoção até o fluxo incluir revisão de candidatos, validação anti-reparse, recibos/quarentena e confirmação digitada.
+- Aplicativos: não oferecer botões de remoção até o fluxo incluir revisão de candidatos, validação anti-reparse, recibos/quarentena e confirmação digitada.
 
 ## Acessibilidade/ergonomia
 - Alvos de clique confortáveis; contraste alto; foco visível do egui; evitar tooltips que cubram controles; estados vazios claros; não esconder ações importantes em paredes de texto.
