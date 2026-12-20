@@ -1115,7 +1115,8 @@ impl WindowsView {
                 self.task = Some(TaskSlot::spawn("Limpando temporários", move |ctx, _p| {
                     ctx.log(format!("Apagando {} categoria(s)...", ids2.len()));
                     let r = windows_tools::clean_temp(&ids2, false);
-                    let benign = r.details.iter().filter(|d| clean_failure_benign(d)).count() as u64;
+                    let benign =
+                        r.details.iter().filter(|d| clean_failure_benign(d)).count() as u64;
                     let reais = r.failed.saturating_sub(benign);
                     ctx.log(format!(
                         "Liberados: {} | apagados: {} | em uso/protegidos: {} | falhas reais: {}",
