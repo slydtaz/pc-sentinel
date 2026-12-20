@@ -207,7 +207,7 @@ impl App {
             v.push("Configurações");
         }
         if self.uninstaller.busy() {
-            v.push("Desinstalador");
+            v.push("Aplicativos");
         }
         v
     }
@@ -405,7 +405,7 @@ impl eframe::App for App {
                     &mut self.tab,
                     Tab::Desinstalador,
                     Icon::Gear,
-                    "Desinstalador",
+                    "Aplicativos",
                     self.uninstaller.busy(),
                 );
                 nav(
