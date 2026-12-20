@@ -543,17 +543,18 @@ impl BoosterView {
             return;
         }
         let path = paths::reports_dir().join("booster-reference.json");
-        self.task = Some(TaskSlot::spawn("Registrar referência da saúde", move |tctx, _p| {
-            tctx.log("Coletando a saúde atual do sistema…");
-            let raw = booster::health();
-            let snapshot = health_snapshots::from_health_json(
-                &raw,
-                chrono::Local::now().to_rfc3339(),
-            )?;
-            health_snapshots::save_reference(&path, &snapshot)?;
-            tctx.log("Referência local salva.");
-            Ok(BoosterTask::HealthReferenceSaved { snapshot })
-        }));
+        self.task = Some(TaskSlot::spawn(
+            "Registrar referência da saúde",
+            move |tctx, _p| {
+                tctx.log("Coletando a saúde atual do sistema…");
+                let raw = booster::health();
+                let snapshot =
+                    health_snapshots::from_health_json(&raw, chrono::Local::now().to_rfc3339())?;
+                health_snapshots::save_reference(&path, &snapshot)?;
+                tctx.log("Referência local salva.");
+                Ok(BoosterTask::HealthReferenceSaved { snapshot })
+            },
+        ));
     }
 
     fn start_health_comparison(&mut self) {
@@ -563,26 +564,27 @@ impl BoosterView {
         let Some(before) = self.health_reference.clone() else {
             return;
         };
-        self.task = Some(TaskSlot::spawn("Comparar saúde do sistema", move |tctx, _p| {
-            tctx.log("Coletando uma nova amostra de saúde…");
-            let raw = booster::health();
-            let after = health_snapshots::from_health_json(
-                &raw,
-                chrono::Local::now().to_rfc3339(),
-            )?;
-            let path = health_snapshots::write_comparison_report(
-                &paths::reports_dir(),
-                &before,
-                &after,
-            )?;
-            let report_name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or_else(|| "Nome do relatório inválido".to_string())?
-                .to_string();
-            tctx.log(format!("Relatório salvo: {report_name}"));
-            Ok(BoosterTask::HealthCompared { report_name })
-        }));
+        self.task = Some(TaskSlot::spawn(
+            "Comparar saúde do sistema",
+            move |tctx, _p| {
+                tctx.log("Coletando uma nova amostra de saúde…");
+                let raw = booster::health();
+                let after =
+                    health_snapshots::from_health_json(&raw, chrono::Local::now().to_rfc3339())?;
+                let path = health_snapshots::write_comparison_report(
+                    &paths::reports_dir(),
+                    &before,
+                    &after,
+                )?;
+                let report_name = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| "Nome do relatório inválido".to_string())?
+                    .to_string();
+                tctx.log(format!("Relatório salvo: {report_name}"));
+                Ok(BoosterTask::HealthCompared { report_name })
+            },
+        ));
     }
 
     /// Detecta todos os tweaks + saude do sistema + recibos em background.
