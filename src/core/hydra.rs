@@ -1157,31 +1157,36 @@ mod tests {
     }
 
     #[test]
-    fn real_hydra_detect_and_library_readonly() {
-        let Some(h) = detect() else {
-            return;
-        };
-        assert!(h.exe.exists());
-        let cfg = crate::core::config::Config::new(
-            None,
-            Some(std::env::temp_dir().join("pcs-hydra-cfg.json")),
-        );
-        let games = read_library(&h, &cfg);
-        if games.is_empty() {
-            return;
-        }
-        assert!(
-            games.iter().any(|g| g.installed),
-            "nenhum jogo instalado detectado"
-        );
-        let titles: Vec<String> = games.iter().map(|g| g.title.to_lowercase()).collect();
-        assert!(
-            titles.iter().any(|t| t.contains("ultrakill")
-                || t.contains("undertale")
-                || t.contains("plague")),
-            "titulos: {:?}",
-            &titles[..titles.len().min(8)]
-        );
+    fn snapshot_hydra_fixture_is_readonly_and_uses_cache_temporario() {
+        let root = tmp("snapshot");
+        let db_dir = root.join("hydra-db");
+        let cache_dir = root.join("cache");
+        let games_dir = root.join("games");
+        std::fs::create_dir_all(&db_dir).unwrap();
+        std::fs::create_dir_all(games_dir.join("Jogo")).unwrap();
+        let exe = games_dir.join("Jogo").join("jogo.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+
+        let game = serde_json::json!({
+            "title": "Jogo de teste",
+            "objectId": "123",
+            "shop": "steam",
+            "executablePath": exe.to_string_lossy()
+        });
+        let mut data = b"!games!steam:123".to_vec();
+        data.extend_from_slice(game.to_string().as_bytes());
+        let source = db_dir.join("000003.ldb");
+        std::fs::write(&source, &data).unwrap();
+
+        let snapshots = snapshot_db(&db_dir, &cache_dir);
+        assert_eq!(snapshots.len(), 1);
+        assert_eq!(std::fs::read(&source).unwrap(), data);
+        assert_eq!(std::fs::read(&snapshots[0]).unwrap(), data);
+        let games = read_library_snapshot(&snapshots, &[games_dir], None);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].title, "Jogo de teste");
+        assert!(games[0].installed);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

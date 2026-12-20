@@ -40,15 +40,27 @@ pub fn app_root() -> PathBuf {
 }
 
 pub fn data_dir() -> PathBuf {
-    if let Ok(v) = std::env::var("PCSENTINEL_DATA_DIR") {
-        if !v.trim().is_empty() {
-            return PathBuf::from(v);
+    #[cfg(test)]
+    {
+        std::env::temp_dir().join(format!(
+            "pc-sentinel-tests-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ))
+    }
+
+    #[cfg(not(test))]
+    {
+        if let Ok(v) = std::env::var("PCSENTINEL_DATA_DIR") {
+            if !v.trim().is_empty() {
+                return PathBuf::from(v);
+            }
         }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+            return PathBuf::from(local).join("PCSentinel").join("data");
+        }
+        app_root().join("data")
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        return PathBuf::from(local).join("PCSentinel").join("data");
-    }
-    app_root().join("data")
 }
 
 /// Copia dados das versões que gravavam ao lado do executável ou do projeto.

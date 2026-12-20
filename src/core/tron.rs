@@ -2381,7 +2381,8 @@ mod tests {
         let mut alterado = preset("padrão");
         alterado.insert("SKIP_DEBLOAT".into(), true);
         let perfis = vec![("padrão".to_string(), alterado)];
-        let err = profiles_save(&perfis).unwrap_err();
+        let path = tmp_root("profiles-reject").join("tron_profiles.json");
+        let err = profiles_save_to(&path, &perfis).unwrap_err();
         assert!(err.contains("embutido"), "erro inesperado: {err}");
 
         // Salvar um custom com o nome de um embutido tambem e recusado.
@@ -2391,15 +2392,16 @@ mod tests {
             ("padrão".to_string(), igual),
             ("meu".to_string(), Selection::new()),
         ];
-        assert!(profiles_save(&perfis).is_err());
+        assert!(profiles_save_to(&path, &perfis).is_err());
     }
 
     #[test]
     fn profiles_parse_aceita_formato_legado_e_versionado() {
-        let legado = r#"{"meu":{"SKIP_DEBLOAT":true},"profiles":{"SKIP_DEBLOAT":false}}"#;
+        let legado = r#"{"meu":{"SKIP_DEBLOAT":true},"profiles":{"SKIP_DEBLOAT":false},"schema":{"SKIP_DEBLOAT":true}}"#;
         let perfis = profiles_parse(legado).expect("formato legado deve ser lido");
         assert!(perfis.contains_key("meu"));
         assert!(perfis.contains_key("profiles"));
+        assert!(perfis.contains_key("schema"));
         assert_eq!(perfis["meu"].get("SKIP_DEBLOAT"), Some(&true));
 
         let versionado = serde_json::to_string(&ProfilesFile {
