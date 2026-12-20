@@ -140,3 +140,47 @@ O branch de implementação correspondente será feature/saude-comparativa-v1.2,
 5. Executar o pipeline Windows da PR. Sem ambiente local de Windows/Rust, nenhum resultado de build ou teste será declarado aprovado antes de vir do CI.
 
 **Limites:** sem novas crates; sem telemetria; sem rede na captura/comparação; sem caminhos pessoais no relatório; sem alterar main, fazer merge ou publicar release.
+
+
+## 10. Extensão da proposta e novas oportunidades
+
+Esta extensão separa a melhoria visível já incluída no PR #2 das possibilidades que ainda precisam de desenho e validação. As estimativas continuam qualitativas; itens com impacto em estado do Windows exigem revisão específica das regras de segurança.
+
+### Melhorias adicionais de produto e UX
+
+| ID | Proposta e problema | Público / impacto | Esforço / risco | Evidência e localização |
+|---|---|---|---|---|
+| I13 | No gerenciador de inicialização, combinar busca por nome, comando, escopo e origem com filtro de habilitado/desabilitado e contagem do resultado. | Quem tem muitas entradas; encontra um item sem percorrer a lista inteira. **Implementado no PR #2** como filtro local de leitura. | P / baixo | `src/core/startup.rs::matches_filter`, `src/ui/booster_view.rs`; proposta I02. |
+| I14 | Distinguir lista realmente vazia de busca sem resultados e oferecer limpar filtros. | Todos; evita confundir “nada instalado” com “consulta não encontrou correspondência”. **Implementado no PR #2**. | P / baixo | Estado de `Programas de inicialização` em `src/ui/booster_view.rs`; egui TextEdit/controles existentes. |
+| I15 | Em comparação de saúde, exibir lado a lado valor inicial, atual, unidade, delta e disponibilidade; sinalizar campos desconhecidos sem inferir zero. | Usuários que comparam medições; torna a interpretação verificável. | M / baixo | `src/core/booster.rs`, relatório em `data/reports` e UI do Booster; B02/B03 e I01/N01. |
+| I16 | Mostrar horário da coleta e idade de cada medição na tela de comparação, com atualização explícita e cancelável. | Usuários que deixam o app aberto; reduz confusão entre dado atual e cache antigo. | M / médio | Cooldowns e atualização nas views existentes; não duplicar consulta pesada por frame. |
+| I17 | Agrupar visualmente itens de inicialização por escopo (usuário/máquina/pasta) e explicar quais têm ação reversível disponível. | Usuários menos experientes; dá contexto a diferenças de privilégio. | M / médio | `StartupScope` e `startup_row`; regra de confirmação para escopo máquina em `03-seguranca-regras.md`. |
+| I18 | Dar aos filtros e contadores nomes acessíveis e manter navegação por teclado/foco após limpar filtro ou mudar estado. | Usuários de teclado e leitor de tela; reduz barreiras sem mudar permissões. | M / baixo | egui 0.31.1 AccessKit docs; controles de `booster_view.rs`. |
+| I19 | Adicionar ordenação estável por nome, escopo e estado, mantendo a ordem original como opção. | Usuários com listas grandes; facilita inspeção e comparação entre sessões. | M / baixo | `src/core/startup.rs`; ordenar cópia de exibição sem alterar os dados do registro. |
+| I20 | Mostrar origem e limitações de uma métrica no detalhe “Como ler”, incluindo “não coletada” e motivo conhecido. | Usuários que investigam saúde; reduz leituras equivocadas dos indicadores. | M / baixo | `HealthSnapshot`, cartão Booster e modelo de métricas opcionais. |
+
+### Funcionalidades novas de verdade
+
+| ID | Proposta e problema | Público / impacto | Esforço / risco | Evidência e localização |
+|---|---|---|---|---|
+| N19 | Guardar vários snapshots locais com rótulo opcional (por exemplo, “antes da limpeza”) e selecionar dois para comparação. | Usuários que acompanham mudanças em mais de uma etapa; amplia N01. | M / médio | Persistência local já usada pelo relatório de saúde; definir limite e política de retenção antes de implementar. |
+| N20 | Exportar um pacote de diagnóstico redigido, com prévia dos arquivos/campos e confirmação antes de gravar. | Contribuidores e suporte; facilita reproduzir falhas sem expor dados pessoais. | G / alto | N02, `src/core/log.rs` e `paths::reports_dir()`; revisão de privacidade necessária para todo campo incluído. |
+| N21 | Criar timeline local que combine execuções do Tron, scans e snapshots, com filtros e links para relatórios existentes. | Usuários que investigam regressões; relaciona eventos sem declarar causalidade. | G / médio | Tron, scans e Booster já mantêm relatórios locais em formatos distintos; exige modelo unificado sem duplicar logs. |
+| N22 | Adicionar um modo de auditoria somente leitura, aplicado no core às ações mutáveis e visível no shell. | Técnicos e usuários cautelosos; reduz alterações acidentais durante inspeção. | G / alto | N15; ações distribuídas em `src/core` e `src/ui`; ocultar botões sozinho não é controle suficiente. |
+| N23 | Anexar publisher e estado da assinatura Authenticode à linha de inicialização, como informação com limitações claras. | Usuários que investigam software desconhecido; melhora contexto sem tratar assinatura como veredito. | G / médio | N07 e `src/core/startup.rs`; usar caminho canônico, lidar com reparse points/TOCTOU e não bloquear execução automaticamente. |
+| N24 | Criar um resumo de mudanças do Booster que liste ações, recibos disponíveis e reinicialização pendente em ordem temporal local. | Usuários que precisam desfazer ou entender mudanças; conecta tweak a recibo correspondente. | M / médio | `src/core/safety.rs`, `src/core/booster.rs`, recibos em `data/backups`; não alterar formato de recibos existentes. |
+| N25 | Gerar comparação da inicialização entre duas datas, marcando entradas novas/removidas/alteradas sem aplicar mudanças. | Usuários que investigam lentidão de boot; oferece histórico explicável. | G / médio | `startup.rs` e N19; comandos podem conter caminhos locais e precisam de redação/exportação segura. |
+| N26 | Permitir exportar apenas a tabela atual de inicialização para CSV/Markdown com prévia e opção de omitir comandos/caminhos. | Usuários avançados; facilita auditoria e suporte com controle sobre dados sensíveis. | M / médio | Lista de inicialização read-only e N20; caminhos podem revelar nome de usuário e software instalado. |
+
+### Priorização revisada
+
+1. **I13/I14 (PR #2):** busca, filtros, contagem e estado vazio claro; pequeno escopo, baixo risco, verificação unitária do predicado.
+2. **I15 (PR #2):** apresentação honesta da comparação e tratamento desconhecido preservado.
+3. **I18:** acessibilidade de foco e rótulos da nova UI; requer inspeção visual/teclado em Windows.
+4. **N19:** múltiplos snapshots; validar retenção e compatibilidade dos arquivos antes de aumentar persistência.
+5. **N20:** pacote de diagnóstico; só avançar após especificar lista permitida e revisar redação.
+6. **N22:** modo somente leitura; requer defesa no core e testes de que todas as mutações são bloqueadas.
+7. **N23:** publisher de inicialização; primeiro threat model para links/reparse points e TOCTOU.
+8. **N21/N25:** timelines e comparação histórica; benefícios claros, mas dependem de modelo e política de privacidade.
+
+A implementação atual cobre a fatia de UX de I13/I14 no PR #2. N19–N26 permanecem ideias, sem alegação de implementação; confirmação digitada, recibos, UAC e proteção do valor `Run` seguem como invariantes para qualquer continuação.
