@@ -106,8 +106,16 @@ impl TronView {
 
     pub fn busy(&self) -> bool {
         self.tron_alive
-            || self.update_task.as_ref().map(|s| s.running()).unwrap_or(false)
-            || self.release_task.as_ref().map(|s| s.running()).unwrap_or(false)
+            || self
+                .update_task
+                .as_ref()
+                .map(|s| s.running())
+                .unwrap_or(false)
+            || self
+                .release_task
+                .as_ref()
+                .map(|s| s.running())
+                .unwrap_or(false)
     }
 
     /// Snapshot das tarefas desta view para o pop-up global de tarefas.
