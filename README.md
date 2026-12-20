@@ -69,7 +69,7 @@ Os componentes de terceiros continuam sendo usados sob as próprias licenças.
   detectado, com **toggle de detecção automática** e botão **Alterar…** (seletor nativo).
 - **Sons customizáveis** — aviso sonoro opcional ao concluir ações (sons do Windows ou
   um `.wav` seu), ligado/desligado em Configurações.
-- **Inventário de aplicativos** — a nova área Desinstalador lista programas Win32 do registro,
+- **Inventário de aplicativos** — a nova área Aplicativos lista programas Win32 do registro,
   com busca e detalhes. Nesta versão, a tela é somente leitura; desinstalação e quarentena de
   restos ainda não estão disponíveis.
 - **Toggles com progresso** — enquanto uma opção está sendo aplicada, o interruptor dela
