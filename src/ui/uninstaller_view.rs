@@ -53,7 +53,7 @@ impl UninstallerView {
             .map(|task| {
                 vec![widgets::TaskSummary {
                     id: "uninstaller-inventory".into(),
-                    view: "Desinstalador",
+                    view: "Aplicativos",
                     label: task.label.clone(),
                     elapsed_secs: task.elapsed_secs(),
                     progress: task.progress(),
@@ -78,7 +78,7 @@ impl UninstallerView {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-        ui.heading("Desinstalador");
+        ui.heading("Aplicativos");
         ui.add_space(8.0);
         widgets::card(ui, "Aplicativos instalados", |ui| {
             ui.label(RichText::new("Inventário Win32 do registro (usuário e máquina, visões de 32/64 bits). Esta tela é somente leitura.").color(MUTED));
