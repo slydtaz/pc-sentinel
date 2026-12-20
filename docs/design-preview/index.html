@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>PC Sentinel — Preview simulado do design (v1.3.0-beta.1)</title>
+<title>PC Sentinel — Preview simulado do design (v1.3.0-beta.2)</title>
 <style>
 :root{--bg:#0b1118;--panel:#101821;--card:#131d28;--card2:#152231;--line:#243446;--accent:#2f6fed;--text:#e6edf5;--sec:#9fb1c4;--muted:#7f93a8;--ok:#36c784;--warn:#e7b85c;--err:#e35d6a}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
@@ -37,11 +37,11 @@ code{background:#0c141d;border:1px solid var(--line);border-radius:4px;padding:1
 </style>
 </head>
 <body>
-<div class="note">PREVIEW SIMULADO DO DESIGN (não funcional) — proposta v1.3.0-beta.1 · a tela de aplicativos é somente leitura nesta etapa.</div>
-<header class="top"><div class="logo"></div><span class="brand">PC Sentinel</span><span class="ver">v1.3.0-beta.1</span><span class="tag">· cockpit local pt-BR</span><div class="spacer"></div><button class="btn primary" onclick="toggleTasks(true)">Tarefas (1)</button><span class="badge b-ok">● Administrador</span></header>
+<div class="note">PREVIEW SIMULADO DO DESIGN (não funcional) — proposta v1.3.0-beta.2 · a janela mantém os controles do Windows; F11 ativa tela cheia.</div>
+<header class="top"><div class="logo"></div><span class="brand">PC Sentinel</span><span class="ver">v1.3.0-beta.2</span><span class="tag">· cockpit local pt-BR</span><div class="spacer"></div><button class="btn primary" onclick="toggleTasks(true)">Tarefas (1)</button><span class="badge b-ok">● Administrador</span></header>
 <div class="protect"><strong style="color:var(--muted)">Proteção:</strong><span class="badge b-warn">● Defender: assinaturas há 6 dias</span><span class="badge b-mut">● Tron: parado</span><span class="badge b-err">● Jogos: Ameaça — exemplo</span><span class="badge b-warn">● Atualizações: 6 disponíveis</span><span class="badge b-mut">● Sistema: não verificado</span></div>
 <div class="layout">
-<nav class="nav"><h6>NAVEGAÇÃO</h6>
+<nav class="nav"><h6>ÁREAS</h6>
 <button class="on" data-tab="tron" onclick="showTab(this)">⚙ Tron</button>
 <button data-tab="win" onclick="showTab(this)">🛡 Windows <span class="dot"></span></button>
 <button data-tab="booster" onclick="showTab(this)">⚡ Booster</button>
@@ -98,7 +98,7 @@ code{background:#0c141d;border:1px solid var(--line);border-radius:4px;padding:1
 </div>
 <div class="listbox"><div class="lhead"><span>▸ Jogos da biblioteca não instalados (20)</span><span class="muted">recolhido · clique para expandir</span></div></div>
 </div>
-<div class="card"><h3>Resultados das verificações</h3><button class="btn small primary">Plague Inc: Evolved · Limpo</button> <button class="btn small">ULTRAKILL · Suspeito</button><p class="sub" style="margin-top:8px">Cada verificação vira uma página; ao iniciar um novo scan o resultado anterior é limpo. Detecção isolada no VT (1–2 engines) = baixo risco/provável falso positivo, não “Ameaça”.</p></div>
+<div class="card"><h3>Resultados das verificações</h3><button class="btn small primary">Plague Inc: Evolved · Limpo</button> <button class="btn small">ULTRAKILL · Informativo</button><p class="sub" style="margin-top:8px">O resumo mostra o veredito, a cobertura e a quantidade de achados antes dos detalhes.</p><div class="grid"><span class="badge b-mut">188 arquivos</span><span class="badge b-acc">188 hashes</span><span class="badge b-ok">VirusTotal: 188/188</span><span class="badge b-ok">Defender executado</span><span class="badge b-warn">4 achados</span></div><p class="kv"><b>ULTRAKILL</b> · Informativo<br>DLLs pontuadas não são dupla extensão. Um PE com assinatura válida, mas extensão incomum, continua listado como baixo risco.<br>Regras de persistência e execução remota de binários assinados continuam visíveis como informativas.</p><details><summary>Detalhes do scan · inventário, data, duração</summary><p class="sub">Informações completas do inventário</p></details><details><summary>VirusTotal e cobertura</summary><p class="sub">Consultas, fila, cota e resultados por hash</p></details><details><summary>Microsoft Defender</summary><p class="sub">Resultado local e estado da verificação</p></details><details><summary>Dependências e ativação</summary><p class="sub">Imports, URLs, scripts e indicadores encontrados</p></details><details><summary>Rede observada durante o scan</summary><p class="sub">Eventos observados durante este scan</p></details><details><summary>Arquivos e ações do relatório</summary><p class="sub">Abrir pasta de relatórios · limpar resultado</p></details></div>
 </section>
 <section class="tabpane" id="tab-upd">
 <h2>Atualizações</h2><p class="sub">Verifica Tron, Hydra, Defender, Windows, VirusTotal, Rust, PowerShell e o PC Sentinel.</p>

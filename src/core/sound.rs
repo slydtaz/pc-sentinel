@@ -298,7 +298,7 @@ mod tests {
         // Nome invalido (comando) e recusado.
         assert!(plan(&SoundKind::Windows("x; calc".into())).is_err());
         assert!(plan(&SoundKind::None).is_err());
-        let mut wav_bytes = b"RIFF\\x26\\x00\\x00\\x00WAVEfmt \\x10\\x00\\x00\\x00\\x01\\x00\\x01\\x00\\x40\\x1f\\x00\\x00\\x80\\x3e\\x00\\x00\\x02\\x00\\x10\\x00data\\x02\\x00\\x00\\x00\\x00\\x00".to_vec();
+        let mut wav_bytes = b"RIFF\x26\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x40\x1f\x00\x00\x80\x3e\x00\x00\x02\x00\x10\x00data\x02\x00\x00\x00\x00\x00".to_vec();
         wav_bytes[4] = 0xff;
         let bad = std::env::temp_dir().join(format!("pcs-bad-som-{}.wav", std::process::id()));
         std::fs::write(&bad, wav_bytes).unwrap();

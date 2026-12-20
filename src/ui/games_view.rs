@@ -1832,7 +1832,6 @@ impl GamesView {
                 };
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&rep.target_name).strong().size(15.0));
-                    widgets::badge(ui, rep.verdict.label(), rep.verdict.color());
                     ui.label(
                         RichText::new(rep.verdict.label())
                             .strong()
@@ -1840,17 +1839,50 @@ impl GamesView {
                             .color(rep.verdict.color()),
                     );
                 });
-                widgets::kv(ui, "ID:", &rep.id);
-                widgets::kv(ui, "Alvo:", &rep.target_path);
-                widgets::kv(ui, "Tipo:", &rep.kind);
-                widgets::kv(ui, "Início:", &rep.started_at);
-                widgets::kv(ui, "Fim:", &rep.finished_at);
-                widgets::kv(
-                    ui,
-                    "Duração:",
-                    &format!("{:.1} s", rep.duration_ms as f64 / 1000.0),
-                );
                 ui.label(RichText::new(&rep.verdict_reason).color(TEXT).size(13.0));
+                ui.horizontal_wrapped(|ui| {
+                    widgets::badge(
+                        ui,
+                        &format!("{} arquivos", rep.inventory.total_files),
+                        MUTED,
+                    );
+                    widgets::badge(
+                        ui,
+                        &format!("{} hashes", rep.inventory.hashed_files),
+                        ACCENT,
+                    );
+                    let vt_coverage = if !rep.vt_enabled {
+                        ("VirusTotal desativado".to_string(), MUTED)
+                    } else if !rep.vt_key_present {
+                        ("VirusTotal sem chave".to_string(), WARN)
+                    } else {
+                        (
+                            format!("VirusTotal: {}/{}", rep.vt_checked, rep.vt_queue),
+                            if rep.vt_checked >= rep.vt_queue && rep.vt_pending_quota == 0 {
+                                OK
+                            } else {
+                                WARN
+                            },
+                        )
+                    };
+                    widgets::badge(ui, &vt_coverage.0, vt_coverage.1);
+                    if let Some(defender) = &rep.defender {
+                        widgets::badge(
+                            ui,
+                            if defender.ran {
+                                "Defender executado"
+                            } else {
+                                "Defender não executado"
+                            },
+                            if defender.ran { OK } else { MUTED },
+                        );
+                    }
+                    widgets::badge(
+                        ui,
+                        format!("{} achados", rep.findings.len()).as_str(),
+                        if rep.findings.is_empty() { OK } else { WARN },
+                    );
+                });
                 if rep.verdict == Verdict::Inconclusivo {
                     widgets::hint(
                         ui,
@@ -1863,45 +1895,60 @@ impl GamesView {
                 }
                 ui.add_space(6.0);
 
-                ui.label(RichText::new("Inventário").strong().size(13.5));
-                render_inventory(ui, &rep.inventory);
-                ui.add_space(6.0);
+                egui::CollapsingHeader::new("Detalhes do scan")
+                    .id_salt(("scan-metadata", &rep.id))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        widgets::kv(ui, "ID:", &rep.id);
+                        widgets::kv(ui, "Alvo:", &rep.target_path);
+                        widgets::kv(ui, "Tipo:", &rep.kind);
+                        widgets::kv(ui, "Início:", &rep.started_at);
+                        widgets::kv(ui, "Fim:", &rep.finished_at);
+                        widgets::kv(
+                            ui,
+                            "Duração:",
+                            &format!("{:.1} s", rep.duration_ms as f64 / 1000.0),
+                        );
+                        ui.label(RichText::new("Inventário").strong().size(13.5));
+                        render_inventory(ui, &rep.inventory);
+                    });
 
-                ui.label(RichText::new("VirusTotal").strong().size(13.5));
-                if rep.vt_key_present {
-                    widgets::badge(ui, "chave configurada", OK);
-                } else {
-                    widgets::badge(ui, "chave ausente", WARN);
-                }
-                widgets::kv(ui, "Consultados:", &rep.vt_checked.to_string());
-                widgets::kv(ui, "Fila do scan:", &rep.vt_queue.to_string());
-                if rep.vt_pending_quota > 0 {
-                    widgets::badge(
-                        ui,
-                        &format!(
-                            "{} consultas pendentes por cota — rode de novo amanhã",
-                            rep.vt_pending_quota
-                        ),
-                        WARN,
-                    );
-                }
-                if !rep.vt_errors.is_empty() {
-                    widgets::badge(
-                        ui,
-                        &format!("{} erro(s) do VirusTotal", rep.vt_errors.len()),
-                        WARN,
-                    );
-                    for e in rep.vt_errors.iter().take(5) {
-                        ui.label(RichText::new(format!("• {e}")).color(WARN).size(11.5));
-                    }
-                }
-                render_vt_results(ui, &rep.vt_results);
-                ui.add_space(6.0);
+                egui::CollapsingHeader::new("VirusTotal e cobertura")
+                    .id_salt(("scan-vt", &rep.id))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        if rep.vt_key_present {
+                            widgets::badge(ui, "chave configurada", OK);
+                        } else {
+                            widgets::badge(ui, "chave ausente", WARN);
+                        }
+                        widgets::kv(ui, "Consultados:", &rep.vt_checked.to_string());
+                        widgets::kv(ui, "Fila do scan:", &rep.vt_queue.to_string());
+                        if rep.vt_pending_quota > 0 {
+                            widgets::badge(
+                                ui,
+                                &format!("{} consultas pendentes por cota", rep.vt_pending_quota),
+                                WARN,
+                            );
+                        }
+                        if !rep.vt_errors.is_empty() {
+                            widgets::badge(
+                                ui,
+                                &format!("{} erro(s) do VirusTotal", rep.vt_errors.len()),
+                                WARN,
+                            );
+                            for e in rep.vt_errors.iter().take(5) {
+                                ui.label(RichText::new(format!("• {e}")).color(WARN).size(11.5));
+                            }
+                        }
+                        render_vt_results(ui, &rep.vt_results);
+                    });
 
                 if let Some(d) = &rep.defender {
-                    ui.label(RichText::new("Microsoft Defender").strong().size(13.5));
-                    render_defender(ui, d);
-                    ui.add_space(6.0);
+                    egui::CollapsingHeader::new("Microsoft Defender")
+                        .id_salt(("scan-defender", &rep.id))
+                        .default_open(false)
+                        .show(ui, |ui| render_defender(ui, d));
                 }
 
                 ui.label(
@@ -1913,43 +1960,39 @@ impl GamesView {
                 ui.add_space(6.0);
 
                 if let Some(dep) = &rep.dependencies {
-                    ui.label(RichText::new("Dependências e ativação").strong().size(13.5));
-                    render_dependencies(ui, dep);
-                    ui.add_space(6.0);
+                    egui::CollapsingHeader::new("Dependências e ativação")
+                        .id_salt(("scan-dependencies", &rep.id))
+                        .default_open(false)
+                        .show(ui, |ui| render_dependencies(ui, dep));
                 }
 
                 if let Some(net) = &rep.network {
-                    ui.label(RichText::new("Rede observada no scan").strong().size(13.5));
-                    render_network(ui, net, "games-net-grid-scan");
-                    ui.add_space(6.0);
+                    egui::CollapsingHeader::new("Rede observada durante o scan")
+                        .id_salt(("scan-network", &rep.id))
+                        .default_open(false)
+                        .show(ui, |ui| render_network(ui, net, "games-net-grid-scan"));
                 }
 
-                ui.label(RichText::new("Arquivos do relatório").strong().size(13.5));
-                let mut has_files = false;
-                if let Some((json, md)) = &report_paths {
-                    if let Some(j) = json {
-                        widgets::mono(ui, j);
-                        has_files = true;
-                    }
-                    if let Some(m) = md {
-                        widgets::mono(ui, m);
-                        has_files = true;
-                    }
-                }
-                if !has_files {
-                    widgets::hint(ui, "Este relatório veio do histórico (o arquivo JSON/MD fica na pasta de relatórios).");
-                }
-                if let Some(err) = &persist_error {
-                    widgets::badge(ui, &format!("Falha ao salvar o relatório: {err}"), ERR);
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Abrir pasta de relatórios").clicked() {
-                        open_reports = true;
-                    }
-                    if ui.button("Limpar resultado").clicked() {
-                        clear_result = true;
-                    }
-                });
+                egui::CollapsingHeader::new("Arquivos e ações do relatório")
+                    .id_salt(("scan-report-files", &rep.id))
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        let mut has_files = false;
+                        if let Some((json, md)) = &report_paths {
+                            if let Some(j) = json { widgets::mono(ui, j); has_files = true; }
+                            if let Some(m) = md { widgets::mono(ui, m); has_files = true; }
+                        }
+                        if !has_files {
+                            widgets::hint(ui, "O relatório veio do histórico. Os arquivos JSON e Markdown ficam na pasta de relatórios.");
+                        }
+                        if let Some(err) = &persist_error {
+                            widgets::badge(ui, &format!("Falha ao salvar o relatório: {err}"), ERR);
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("Abrir pasta de relatórios").clicked() { open_reports = true; }
+                            if ui.button("Limpar resultado").clicked() { clear_result = true; }
+                        });
+                    });
             });
         }
         if let Some((key, title)) = fp_click {

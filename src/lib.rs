@@ -13,9 +13,9 @@ pub fn run() -> eframe::Result {
             .with_min_inner_size([980.0, 640.0])
             .with_title("PC Sentinel")
             .with_icon(std::sync::Arc::new(icon))
-            // Abre em tela cheia (borderless fullscreen) e em primeiro plano.
-            // F11 dentro do app alterna tela cheia/janela.
-            .with_fullscreen(true)
+            // Abre maximizado com barra de título e controles do Windows.
+            // F11 alterna para tela cheia quando o usuário quiser.
+            .with_maximized(true)
             .with_active(true),
         ..Default::default()
     };

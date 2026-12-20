@@ -549,13 +549,20 @@ pub fn is_activator_name(name: &str) -> bool {
 const DECOY_EXTS: &[&str] = &[
     "pdf", "jpg", "jpeg", "png", "gif", "bmp", "webp", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
     "txt", "rtf", "csv", "mp3", "mp4", "avi", "mkv", "mov", "wav", "wmv", "flv", "zip", "rar",
-    "7z", "iso", "img", "lnk", "url", "html", "htm", "xml", "json", "ini", "log", "reg", "exe",
-    "dll", "scr",
+    "7z", "iso", "img", "lnk", "url", "html", "htm", "ini", "log", "reg",
 ];
+
+fn has_bidi_control(name: &str) -> bool {
+    name.chars()
+        .any(|c| matches!(c as u32, 0x202A..=0x202E | 0x2066..=0x2069))
+}
 
 /// Dupla extensao: ex. "foto.jpg.exe" ou "doc.pdf.scr". Nomes legitimos com pontos
 /// ("My.Game.exe", "setup.x64.exe") NAO contam: o segmento anterior precisa ser uma extensao de isca.
 pub fn has_double_extension(name: &str) -> bool {
+    if has_bidi_control(name) {
+        return true;
+    }
     let parts: Vec<&str> = name.split('.').collect();
     if parts.len() < 3 {
         return false;
@@ -696,23 +703,6 @@ pub fn heuristic_findings_pre(entries: &[FileEntry]) -> Vec<Finding> {
             findings.push(Finding::new("heuristica", Severity::High, "double_ext", "Dupla extensão suspeita",
                 format!("O arquivo '{name}' usa extensão dupla para se disfarçar de documento/mídia."), Some(&e.path)).with_hash(&e.sha256));
         }
-        // 2. PE com extensao nao-PE
-        if e.is_pe && !is_pe_ext(&e.ext) {
-            findings.push(
-                Finding::new(
-                    "heuristica",
-                    Severity::High,
-                    "pe_hidden_ext",
-                    "Executável PE com extensão não-executável",
-                    format!(
-                        "'{name}' tem cabeçalho PE (executável Windows) mas extensão '.{}'.",
-                        e.ext
-                    ),
-                    Some(&e.path),
-                )
-                .with_hash(&e.sha256),
-            );
-        }
         // 3. .lnk suspeito
         if e.ext == "lnk" {
             if let Some((sev, detail)) = lnk_suspicion(&e.path) {
@@ -747,6 +737,26 @@ pub fn heuristic_findings_signature(entries: &[FileEntry]) -> Vec<Finding> {
             .unwrap_or("")
             .to_string();
         let lname = name.to_lowercase();
+        // Um PE renomeado continua visível. Uma cadeia Authenticode validada pelo
+        // Windows reduz o peso desta heurística isolada, sem neutralizar outros sinais.
+        if e.is_pe && !is_pe_ext(&e.ext) {
+            let signed_valid = e.signature.as_deref() == Some("Valid");
+            findings.push(
+                Finding::new(
+                    "heuristica",
+                    if signed_valid { Severity::Low } else { Severity::High },
+                    "pe_hidden_ext",
+                    "Executável PE com extensão não-executável",
+                    if signed_valid {
+                        format!("'{name}' contém cabeçalho PE e usa '.{}'. O Windows validou a assinatura Authenticode; o nome/extensão incomum continua visível como sinal de baixo risco.", e.ext)
+                    } else {
+                        format!("'{name}' tem cabeçalho PE (executável Windows) mas extensão '.{}'. Não há uma assinatura Authenticode válida confirmada.", e.ext)
+                    },
+                    Some(&e.path),
+                )
+                .with_hash(&e.sha256),
+            );
+        }
         // 4. executavel nao assinado fora de runtime conhecido
         if let Some(sig) = &e.signature {
             if e.is_pe
@@ -2233,9 +2243,17 @@ mod tests {
         assert!(is_pe_bytes(&fake_pe()));
         assert!(has_double_extension("foto.jpg.exe"));
         assert!(has_double_extension("documento.pdf.scr"));
+        assert!(has_double_extension("photo\u{202e}gpj.exe"));
         assert!(!has_double_extension("jogo.exe"));
         assert!(!has_double_extension("arquivo.tar.gz"));
         assert!(!has_double_extension("v1.2.exe"));
+        assert!(!has_double_extension("Newtonsoft.Json.dll"));
+        assert!(!has_double_extension(
+            "System.Runtime.Serialization.Xml.dll"
+        ));
+        assert!(!has_double_extension("System.Xml.dll"));
+        assert!(!has_double_extension("foo.bar.baz"));
+        assert!(!has_double_extension("jogo.data.win"));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2266,6 +2284,19 @@ mod tests {
         assert!(findings
             .iter()
             .any(|f| f.rule == "pe_hidden_ext" && f.severity == Severity::High));
+        let mut signed_entries = entries.clone();
+        let signed = signed_entries
+            .iter_mut()
+            .find(|e| e.rel == "foto.png")
+            .unwrap();
+        signed.signature = Some("Valid".into());
+        let signed_findings = heuristic_findings(&signed_entries);
+        let hidden = signed_findings
+            .iter()
+            .find(|f| f.rule == "pe_hidden_ext")
+            .unwrap();
+        assert_eq!(hidden.severity, Severity::Low);
+        assert!(hidden.detail.contains("validou a assinatura Authenticode"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

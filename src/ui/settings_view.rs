@@ -808,7 +808,10 @@ impl SettingsView {
                     "Baixar e instalar atualizações automaticamente",
                     "Auto-atualização do PC Sentinel (baixa, confere SHA-256 e reinicia)",
                     &mut auto_update,
-                    "Desligado por padrão. Ao habilitar, você autoriza atualizações futuras no canal escolhido; cada pacote é validado por SHA-256, faz backup e reinicia sozinho. Desligado: mostra o botão para confirmar cada atualização.",
+                    "Desligado por padrão. Ao ligar, você autoriza futuras atualizações no canal \
+                     escolhido: o app baixa do repositório oficial, confere o SHA-256, faz backup \
+                     e reinicia sozinho. \
+                     Desligado: só mostra o botão 'Baixar e atualizar' para você confirmar.",
                 );
                 if r_upd.changed() {
                     cfg.set("auto_update_app", json!(auto_update));

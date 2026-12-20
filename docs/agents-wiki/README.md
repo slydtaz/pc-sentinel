@@ -25,6 +25,7 @@
 7. Relate evidências, riscos e pendências; nada de segredos/caminhos pessoais.
 
 ## Versão atual
+- Branch de trabalho: `feature/scanner-fp-v1.3.0-beta.2`, candidato `1.3.0-beta.2`; revisão pendente. Não é release.
 - **v1.1.0-beta.1** (pré-release no GitHub). O app instalado localmente é v1.1.0.
 - `main` contém a v1.1.0-beta.1; versão estável anterior: v1.0.0 (tag/commit histórico).
 - Preview visual: `docs/design-preview/index.html` (GitHub Pages se habilitado em `/docs`, ou htmlpreview).
