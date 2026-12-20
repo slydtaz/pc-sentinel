@@ -29,7 +29,6 @@ pub struct InstalledApp {
     pub install_date: String,
     pub estimated_bytes: Option<u64>,
     pub install_location: String,
-    pub uninstall_command: String,
     pub scope: AppScope,
     pub system_component: bool,
 }
@@ -49,8 +48,6 @@ struct RegistryFixture {
     estimated_size_kb: Option<u64>,
     #[serde(default)]
     install_location: String,
-    #[serde(default)]
-    uninstall_string: String,
     scope: AppScope,
     #[serde(default)]
     system_component: bool,
@@ -71,7 +68,6 @@ pub fn parse_registry_fixtures(json: &str) -> Result<Vec<InstalledApp>, String> 
             install_date: row.install_date.trim().to_string(),
             estimated_bytes: row.estimated_size_kb.and_then(|kb| kb.checked_mul(1024)),
             install_location: row.install_location.trim().to_string(),
-            uninstall_command: row.uninstall_string.trim().to_string(),
             scope: row.scope,
             system_component: row.system_component,
         })
@@ -100,7 +96,7 @@ pub fn inventory() -> Result<Vec<InstalledApp>, String> {
         (HKEY_CURRENT_USER, AppScope::Usuario, "HKCU"),
         (HKEY_LOCAL_MACHINE, AppScope::Maquina, "HKLM"),
     ] {
-        for (view, _view_name) in [(KEY_WOW64_32KEY, "32"), (KEY_WOW64_64KEY, "64")] {
+        for (view, view_name) in [(KEY_WOW64_32KEY, "32"), (KEY_WOW64_64KEY, "64")] {
             let root = RegKey::predef(hive);
             let Ok(key) = root.open_subkey_with_flags(SUBKEY, KEY_READ | view) else {
                 continue;
@@ -117,20 +113,17 @@ pub fn inventory() -> Result<Vec<InstalledApp>, String> {
                 let version: String = app.get_value("DisplayVersion").unwrap_or_default();
                 let install_date: String = app.get_value("InstallDate").unwrap_or_default();
                 let install_location: String = app.get_value("InstallLocation").unwrap_or_default();
-                let uninstall_command: String =
-                    app.get_value("UninstallString").unwrap_or_default();
                 let estimated_kb: Option<u64> =
                     app.get_value::<u32, _>("EstimatedSize").ok().map(u64::from);
                 let system_component = app.get_value::<u32, _>("SystemComponent").unwrap_or(0) != 0;
                 rows.push(serde_json::json!({
-                    "id": format!("{hive_name}:{name}"),
+                    "id": format!("{hive_name}:{view_name}:{name}"),
                     "display_name": display_name,
                     "publisher": publisher,
                     "display_version": version,
                     "install_date": install_date,
                     "estimated_size_kb": estimated_kb,
                     "install_location": install_location,
-                    "uninstall_string": uninstall_command,
                     "scope": if scope == AppScope::Usuario { "usuario" } else { "maquina" },
                     "system_component": system_component
                 }));
@@ -156,12 +149,11 @@ mod tests {
         let apps = parse_registry_fixtures(r#"[
           {"id":"b","display_name":"Zeta","scope":"usuario","estimated_size_kb":2},
           {"id":"sem-nome","display_name":"  ","scope":"maquina"},
-          {"id":"a","display_name":"Alpha","publisher":"Editor","display_version":"1.2","scope":"maquina","uninstall_string":"msiexec /x {id}"}
+          {"id":"a","display_name":"Alpha","publisher":"Editor","display_version":"1.2","scope":"maquina"}
         ]"#).unwrap();
         assert_eq!(apps.len(), 2);
         assert_eq!(apps[0].name, "Alpha");
         assert_eq!(apps[0].scope, AppScope::Maquina);
-        assert_eq!(apps[0].uninstall_command, "msiexec /x {id}");
         assert_eq!(apps[1].estimated_bytes, Some(2048));
     }
 
