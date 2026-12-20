@@ -125,8 +125,16 @@ impl SettingsView {
 
     pub fn busy(&self) -> bool {
         self.key_task.as_ref().map(|s| s.running()).unwrap_or(false)
-            || self.detect_task.as_ref().map(|s| s.running()).unwrap_or(false)
-            || self.picker_task.as_ref().map(|s| s.running()).unwrap_or(false)
+            || self
+                .detect_task
+                .as_ref()
+                .map(|s| s.running())
+                .unwrap_or(false)
+            || self
+                .picker_task
+                .as_ref()
+                .map(|s| s.running())
+                .unwrap_or(false)
     }
 
     /// Tarefas desta view para o pop-up global.

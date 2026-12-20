@@ -3,6 +3,7 @@ pub mod config;
 pub mod dangerous;
 pub mod focus;
 pub mod game_deps;
+pub mod health_snapshots;
 pub mod hydra;
 pub mod hydra_cleanup;
 pub mod log;

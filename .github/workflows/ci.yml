@@ -41,6 +41,9 @@ jobs:
       - name: Formatação (rustfmt)
         run: cargo fmt --all -- --check
 
+      - name: Check (all targets)
+        run: cargo check --all-targets
+
       - name: Lint (clippy)
         # Sem `-D warnings`: o código atual ainda produz avisos de estilo (ex.: `too_many_arguments`).
         run: cargo clippy --all-targets

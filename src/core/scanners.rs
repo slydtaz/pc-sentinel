@@ -820,7 +820,8 @@ pub fn vt_findings(entries: &[FileEntry], vt_results: &[VTResult]) -> Vec<Findin
             // Detecção isolada (1–2 engines de muitos) é comum em builds não oficiais/
             // modificadas: o hash muda e heurísticas genéricas acusam falso positivo.
             // Só vira "Ameaça" com mais engines ou com o Defender.
-            let mut low_isolated = r.engines >= 10 && r.malicious > 0 && r.malicious <= 2 && r.suspicious <= 2;
+            let mut low_isolated =
+                r.engines >= 10 && r.malicious > 0 && r.malicious <= 2 && r.suspicious <= 2;
             if r.malicious == 0 && r.engines >= 10 && r.suspicious <= 2 {
                 low_isolated = true;
             }

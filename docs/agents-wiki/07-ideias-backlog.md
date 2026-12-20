@@ -6,13 +6,20 @@
 - Agendamento de manutenção (Task Scheduler + CLI `pc-sentinel.exe --task ...`) com tarefa reversível e confirmação.
 - Quarentena/restauração pela UI (lista manifestos, restaurar arquivo, abrir pasta).
 - Timeline/histórico visual de execuções do Tron e scans com desfecho, duração e filtros.
-- Antes/depois do Booster (snapshot de saúde + comparação honesta).
+- (Implementado no PR #2 em andamento) Antes/depois do Booster: snapshot local + comparação honesta da saúde do sistema.
 - Relatório consolidado da máquina (Markdown/JSON com Defender, discos, inicialização, Tron, scans, updates, sons/config — sem segredos).
 - Validação de atualização do Tron e auto-update do PC Sentinel ponta a ponta + rollback testado.
 - Testes de UI/smoke automatizados (captura/simulação) e ampliação de testes para novas funções.
 
+## Implementado nesta rodada
+- Comparação local da saúde do Booster: referência persistida, coleta posterior e relatório Markdown com diferenças observadas e aviso explícito de não causalidade.
+- Estado tri-state do Defender e métricas ausentes como indisponíveis, sem converter falha de consulta em falso “desativado”.
+- Busca e filtro somente leitura no gerenciador de inicialização; valores Run e fluxos de confirmação/recibo permanecem intactos.
+- Expansão do backlog: múltiplos snapshots, pacote de diagnóstico com prévia, timeline local, modo somente leitura no core, publisher Authenticode e exportação redigida — detalhes e riscos no relatório v1.2.
+
 ## UX/UI
 - Onboarding curto na primeira execução; dicas contextuais; atalhos de teclado (F5, Esc, Ctrl+Tab, Ctrl+F); tema claro/escuro; escala de fonte.
+- (Implementado no PR #2) Busca/filtros de inicialização por nome, comando, escopo, origem e estado, com contagem e estado vazio distinto; testar labels/foco e navegação por teclado em revisão visual.
 - Melhorar acessibilidade (labels de foco, contraste, navegação por teclado), estados de erro com “tentar de novo”, filtros/busca na biblioteca e no histórico de scans.
 - Página de detalhes do scan com seções colapsáveis e destaque para “provável falso positivo”.
 - Ajuda embutida “o que é o Tron?”, “o que é o Hydra?”, “o que o scan faz”, links oficiais.

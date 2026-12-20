@@ -150,6 +150,8 @@ reversível**, mas você é responsável por aquilo que executa.
 
 Catálogo de ajustes com detecção de estado ao vivo. Cada tweak reversível usa um **interruptor**: ligar aplica (com confirmação), desligar **restaura o estado anterior** pelo recibo ativo em `data/backups` — se o tweak foi aplicado fora do app (sem recibo), o interruptor fica bloqueado com aviso. UWP (irreversível) e ações sob demanda (limpar temporários/cache DNS) continuam com botão próprio, e a lista de recibos mantém o botão **Reverter**. Também há switches nas opções do Tron (agrupadas por etapa, com tooltips) e nas configurações.
 
+O cartão **Saúde do sistema** permite salvar uma referência local e comparar uma nova coleta de RAM, espaço em disco, itens de inicialização, estado do Defender, reinício pendente e tempo ligado. O relatório Markdown fica em `data/reports`; dados ausentes aparecem como **Não disponível**. A comparação é observacional: não prova que qualquer diferença foi causada pelo Booster. A captura é somente leitura e não usa rede.
+
 | Categoria | Exemplos |
 |---|---|
 | Interface | Menu de contexto instantâneo, mostrar extensões de arquivo, barra de tarefas à esquerda (Win11). |
@@ -495,7 +497,8 @@ validado de novo na hora da remoção e uma falha não impede os demais.
 
 ## Programas de inicialização (aba Booster)
 
-O card **Programas de inicialização** lista o que roda no boot do Windows:
+O card **Programas de inicialização** lista o que roda no boot do Windows. Para listas grandes, use a busca por nome, comando, escopo ou origem e filtre por todos, habilitados ou desabilitados; a interface mostra a contagem e diferencia uma busca sem resultados de uma lista vazia. Limpar o filtro restaura a lista completa.
+
 
 - `HKCU\...\Run` e `HKLM\...\Run` (64 e 32 bits) com o estado de
   `Explorer\StartupApproved\Run` (habilitado/desabilitado);
@@ -541,7 +544,7 @@ administrador e confirmação digitando `CONFIRMAR`.
 
 ## Limitações conhecidas
 
-- O app **não instala** Tron nem Hydra, e **não** faz download de nenhum componente.
+- O app não executa instaladores nem o EXE SFX baixado do Tron. A atualização opcional do Tron baixa o pacote da fonte oficial, valida SHA-256 e extrai em pasta gerenciada. Hydra e Hydra Neo não são baixados nem atualizados pelo PC Sentinel.
 - O veredito é tão confiável quanto a cobertura: sem Defender e sem VirusTotal, o
   resultado é "Inconclusivo", e isso é preferível a um falso "Limpo".
 - A detecção de dependências PE é estática: não executa o jogo para ver o que ele faz.
