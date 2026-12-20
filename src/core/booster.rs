@@ -440,6 +440,187 @@ pub fn find<'a>(cat: &'a [Tweak], id: &str) -> Option<&'a Tweak> {
     cat.iter().find(|t| t.id == id)
 }
 
+/// Explicacao detalhada de um tweak: (para que serve, o que se perde ao desligar/voltar, recomendacao).
+pub fn tweak_help(id: &str) -> (&'static str, &'static str, &'static str) {
+    match id {
+        "menu_delay" => (
+            "Define o atraso (em ms) para menus de contexto aparecerem; 0 = imediato.",
+            "Volta o pequeno atraso padrão dos menus; nenhuma função é perdida.",
+            "Baixo risco; útil para sensação de resposta.",
+        ),
+        "show_file_ext" => (
+            "Mostra as extensões dos arquivos no Explorador (.exe, .pdf, .jpg…).",
+            "As extensões ficam ocultas: você perde a proteção visual contra dupla extensão (foto.jpg.exe) e fica mais difícil saber o tipo real.",
+            "Recomendado manter ligado (mostrar extensões) por segurança.",
+        ),
+        "mouse_accel_off" => (
+            "Desliga a aceleração do ponteiro (MouseSpeed=0): movimento 1:1.",
+            "Volta a aceleração padrão do Windows; no desktop nada muda, mas a mira em jogos fica menos previsível.",
+            "Baixo risco; útil para jogos FPS; reversível.",
+        ),
+        "game_mode" => (
+            "Liga o Modo Jogo do Windows: prioriza o jogo e reduz interrupções em segundo plano.",
+            "O Windows deixa de aplicar prioridades do Modo Jogo; jogos podem sofrer mais com atualizações/gravações em segundo plano.",
+            "Baixo risco; mantenha ligado se você joga.",
+        ),
+        "game_dvr_off" => (
+            "Desliga a gravação de clipes do Game DVR (Xbox Game Bar).",
+            "A gravação em segundo plano volta a consumir CPU/GPU; você perde gravar clipes pelo Game Bar (use OBS se precisar).",
+            "Bom para desempenho; se usa gravação, deixe desligado.",
+        ),
+        "game_capture_off" => (
+            "Desliga a captura em segundo plano do Game Bar (tela/áudio).",
+            "A captura volta a rodar em segundo plano; atalhos de captura do Game Bar deixam de funcionar.",
+            "Bom para desempenho; mantenha se grava clipes.",
+        ),
+        "power_throttling_off" => (
+            "Desliga o Power Throttling (limitação de CPU para processos em segundo plano).",
+            "O Windows volta a limitar segundo plano para economizar bateria; em notebook reduz autonomia; em desktop o ganho costuma ser pequeno.",
+            "Use em desktop/na tomada; reversível.",
+        ),
+        "advertising_id_off" => (
+            "Desliga o ID de publicidade por usuário.",
+            "O Windows volta a usar um ID para anúncios em apps; não afeta programas nem atualizações.",
+            "Privacidade; baixo risco.",
+        ),
+        "feedback_off" => (
+            "Impede pedidos periódicos de feedback/avaliação do Windows.",
+            "O Windows volta a pedir feedback ocasionalmente; nada mais muda.",
+            "Baixo risco.",
+        ),
+        "telemetry_policy" => (
+            "Define AllowTelemetry=0 em HKLM\\Policies (nível mínimo de telemetria em edições compatíveis).",
+            "A telemetria volta ao padrão do Windows; em edições Home a política pode ser ignorada; nada é desinstalado.",
+            "Privacidade; baixo risco; reversível.",
+        ),
+        "long_paths" => (
+            "Habilita caminhos de arquivo acima de 260 caracteres (LongPathsEnabled).",
+            "Apps e arquivos com caminhos muito longos podem voltar a falhar ao abrir/copiar; exige reiniciar o Windows.",
+            "Mantenha ligado se usa caminhos longos; seguro.",
+        ),
+        "taskbar_left" => (
+            "Alinha os ícones da barra de tarefas do Windows 11 à esquerda.",
+            "Volta ao alinhamento central; é só estético e não afeta o Windows 10.",
+            "Preferência visual.",
+        ),
+        "svc_diagtrack" => (
+            "DiagTrack (Connected User Experiences and Telemetry): envia dados de diagnóstico/uso à Microsoft e alimenta recursos de experiência.",
+            "Deixa de enviar telemetria básica; você perde alguns recursos ligados a insights/experiência; jogos, rede e atualizações continuam normais.",
+            "Seguro desligar na maioria dos PCs domésticos; reversível.",
+        ),
+        "svc_sysmain" => (
+            "SysMain (Superfetch): pré-carrega programas e mantém cache na memória para abrir mais rápido.",
+            "Aberturas a frio podem ficar mais lentas em HDD; em SSD o ganho é discutível; você perde a pré-carga automática.",
+            "Pode desligar em SSD ou PC com pouca RAM; não desligue se notar lentidão em HDD.",
+        ),
+        "svc_wsearch" => (
+            "Windows Search (WSearch): indexa arquivos/e-mails para busca rápida no Explorador, menu Iniciar e Outlook.",
+            "A busca do Explorador/Iniciar fica lenta e pode ignorar arquivos recentes; o Outlook perde busca rápida; libera disco/CPU.",
+            "Só desligue se não usa a busca do Windows e quer economizar disco/CPU.",
+        ),
+        "svc_dmwappush" => (
+            "dmwappushservice (WAP Push): gerencia mensagens push baseadas em WAP (telemetria/gerenciamento).",
+            "Em PC doméstico nada é perdido; só não recebe esse tipo de mensagem de gerenciamento.",
+            "Seguro desligar em PC doméstico; reversível.",
+        ),
+        "svc_mapsbroker" => (
+            "MapsBroker (Downloaded Maps Manager): baixa e atualiza mapas offline do app Mapas.",
+            "Mapas offline não baixam/atualizam; mapas online continuam funcionando.",
+            "Seguro desligar se você não usa mapas offline.",
+        ),
+        "svc_fax" => (
+            "Fax: envia/recebe fax quando há modem de fax configurado.",
+            "Não envia nem recebe fax; em PC doméstico sem modem não perde nada.",
+            "Seguro desligar; reversível.",
+        ),
+        "svc_remote_registry" => (
+            "RemoteRegistry: permite que outra máquina leia/altere o registro do Windows remotamente.",
+            "Administração remota do registro por ferramentas de rede para de funcionar; aumenta a segurança; uso doméstico nada perde.",
+            "Recomendado desligar; reversível.",
+        ),
+        "svc_retaildemo" => (
+            "RetailDemo: modo de demonstração de loja (tela de demo/bloqueio).",
+            "O PC pode entrar em modo demo se alguém ativar; em uso doméstico nada é perdido.",
+            "Seguro desligar; reversível.",
+        ),
+        "power_high" => (
+            "Ativa o plano Alto Desempenho (CPU no máximo, menos economia agressiva).",
+            "Volta ao plano anterior (geralmente Equilibrado): perde um pouco de resposta máxima, mas ganha autonomia e menos calor em notebook.",
+            "Use em desktop ou na tomada; reversível pelo recibo.",
+        ),
+        "hibernate_off" => (
+            "Desliga a hibernação e libera o hiberfil.sys (espaço em disco do tamanho da RAM).",
+            "Ao desfazer, a hibernação volta e o hiberfil.sys ocupa espaço novamente; você recupera Hibernar e Início Rápido.",
+            "Desligue em SSD se falta espaço; se usa Hibernar/Início Rápido, não desligue.",
+        ),
+        "compactos" => (
+            "CompactOS comprime binários do Windows (economiza alguns GB, usa um pouco mais de CPU).",
+            "Ao desfazer, os binários são descompactados: libera CPU e consome mais disco.",
+            "Use se falta espaço; reversível.",
+        ),
+        "temp_clean" => (
+            "Apaga temporários do usuário (%TEMP%, miniaturas, cache de internet, dumps e cache DirectX).",
+            "Não é estado liga/desliga: executar agora não tem como desfazer. Apps fechados podem perder caches (recriados); arquivos pessoais não são tocados.",
+            "Execute quando quiser liberar espaço; seguro com apps fechados.",
+        ),
+        "dns_flush" => (
+            "Limpa o cache de DNS do Windows (ipconfig /flushdns).",
+            "Não se perde nada: a próxima navegação resolve os endereços de novo.",
+            "Pode executar sempre; útil contra IP antigo/erro de rede.",
+        ),
+        "uwp_weather" => (
+            "Pacote MSN Weather (Microsoft.BingWeather): app de previsão do tempo.",
+            "O app Clima é removido do seu usuário; pode reinstalar pela Microsoft Store; não afeta o sistema.",
+            "Seguro remover se não usa; irreversível pelo app (só Store).",
+        ),
+        "uwp_solitaire" => (
+            "Microsoft Solitaire Collection (jogo de cartas).",
+            "O jogo e o progresso local somem do usuário; reinstale pela Store se quiser; não afeta o sistema.",
+            "Seguro remover se não joga.",
+        ),
+        "uwp_gethelp" => (
+            "Get Help: app de ajuda da Microsoft.",
+            "O app de ajuda some; o suporte online da Microsoft continua pelo site; reinstalável pela Store.",
+            "Seguro remover.",
+        ),
+        "uwp_feedback" => (
+            "Hub de Feedback: app para enviar sugestões/problemas à Microsoft.",
+            "O app some; você não envia feedback por ele; nada mais muda; reinstalável pela Store.",
+            "Seguro remover.",
+        ),
+        "uwp_zune_video" => (
+            "Filmes e TV (Microsoft.ZuneVideo): compra/aluguel e reprodução de filmes e séries.",
+            "O app some; filmes comprados/baixados pela Store podem exigir reinstalar o app; players locais continuam funcionando.",
+            "Remova só se não usa o Filmes e TV da Microsoft; reinstalável.",
+        ),
+        "fx_transparency_off" => (
+            "Desliga transparência/efeitos acrílicos (EnableTransparency=0).",
+            "Ao desfazer, a transparência volta: visual mais bonito e um pouco mais de uso de GPU.",
+            "Útil em PC modesto; puramente visual.",
+        ),
+        "fx_anim_min" => (
+            "Desliga a animação de minimizar/maximizar janelas (MinAnimate=0).",
+            "As animações voltam: janelas parecem mais suaves, com leve custo de GPU; pode exigir logoff.",
+            "Baixo risco; útil em PC lento.",
+        ),
+        "fx_aero_peek_off" => (
+            "Desliga o Aero Peek (pré-visualização translúcida ao passar o mouse em Mostrar área de trabalho).",
+            "A pré-visualização volta; o botão Mostrar área de trabalho continua funcionando, só sem transparência.",
+            "Baixo risco; útil em GPU fraca.",
+        ),
+        "fx_taskbar_anim_off" => (
+            "Desliga animações da barra de tarefas (minimizar/restaurar/pré-visualizações).",
+            "As animações voltam; custo pequeno de CPU/GPU; pode exigir reiniciar o Explorer ou logoff.",
+            "Baixo risco; útil em PC lento.",
+        ),
+        _ => (
+            "Ajuste do Windows do catálogo do Booster.",
+            "Ao desfazer, o Windows volta ao comportamento anterior (o recibo guarda o estado).",
+            "Reversível pelo recibo.",
+        ),
+    }
+}
+
 fn ps_quote(s: &str) -> String {
     s.replace('\'', "''")
 }

@@ -112,23 +112,31 @@ pub fn plan(kind: &SoundKind) -> Result<SoundPlan, String> {
 /// Script PowerShell que toca o som (usado pelo `proc::run_ps`).
 pub fn script(plan: &SoundPlan) -> String {
     if let Some(wav) = &plan.wav {
-        // System.Media.SoundPlayer toca o WAV inteiro (PS 5.1 e PS7).
+        // PlaySync mantém o processo vivo até o fim do WAV (Play() retornava
+        // na hora e o PowerShell encerrava antes de o som tocar).
         return format!(
             "$ErrorActionPreference='Stop'\n\
+             Add-Type -AssemblyName System\n\
              $p = [System.IO.Path]::GetFullPath('{}')\n\
-             Add-Type -AssemblyName System.Windows.Forms\n\
              $snd = New-Object System.Media.SoundPlayer($p)\n\
-             $snd.Play()\n",
+             $snd.PlaySync()\n",
             wav.to_string_lossy().replace('\'', "''")
         );
     }
     let alias = plan.alias.clone().unwrap_or_else(|| "Asterisk".into());
-    // PlaySound da winmm: `SND_ALIAS (0x1100) | SND_ASYNC (0x1)`.
+    // SystemSounds funciona em Windows 10/11 e cai no Beep do console se o
+    // alias não existir. Start-Sleep mantém o processo vivo enquanto toca.
+    let prop = match alias.trim().to_ascii_lowercase().as_str() {
+        "exclamation" => "Exclamation",
+        "beep" => "Beep",
+        "hand" | "error" => "Hand",
+        "question" => "Question",
+        _ => "Asterisk",
+    };
     format!(
         "$ErrorActionPreference='Stop'\n\
-         Add-Type -Namespace PCSentinel -Name Winmm -MemberDefinition '[System.Runtime.InteropServices.DllImport(\"winmm.dll\")] public static extern bool PlaySound(string name, System.IntPtr hmod, uint flags);'\n\
-         [PCSentinel.Winmm]::PlaySound('{alias}', [System.IntPtr]::Zero, 0x1101) | Out-Null\n",
-        alias = alias.replace('\'', "''")
+         Add-Type -AssemblyName System\n\
+         try {{ [System.Media.SystemSounds]::{prop}.Play(); Start-Sleep -Milliseconds 900 }} catch {{ [Console]::Beep(880, 180) }}\n"
     )
 }
 
@@ -229,7 +237,7 @@ mod tests {
         assert_eq!(pl.alias.as_deref(), Some("Asterisk"));
         let s = script(&pl);
         assert!(s.contains("Asterisk"), "script: {s}");
-        assert!(s.contains("winmm"), "script: {s}");
+        assert!(s.contains("SystemSounds"), "script: {s}");
         // Nome invalido (comando) e recusado.
         assert!(plan(&SoundKind::Windows("x; calc".into())).is_err());
         assert!(plan(&SoundKind::None).is_err());

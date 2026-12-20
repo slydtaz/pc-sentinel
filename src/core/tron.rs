@@ -476,6 +476,47 @@ pub fn default_badge(var: &str, default: &str) -> String {
 ///
 /// O texto original em ingles so aparece na ultima linha, rotulado; nunca e o
 /// texto principal (era a reclamacao central do usuario na v1.0).
+/// O que o usuário perde ao pular/desligar (ou ao desfazer) cada opção do Tron.
+pub fn var_loss(var: &str) -> Option<&'static str> {
+    let n = normalize_var(var);
+    match n.as_str() {
+        "AUTORUN" => Some("Se desligar, nenhum recurso é perdido: só volta a mostrar boas-vindas/perguntas em vez de rodar sozinho."),
+        "AUTORUN_IN_SAFE_MODE" => Some("Se desligar, o Tron não reinicia sozinho em Modo de Segurança; você ganha segurança e previsibilidade, sem perder recursos."),
+        "DRY_RUN" => Some("Se desligar, o Tron volta a executar as ações de verdade; você perde só o modo de teste/simulação."),
+        "DEV_MODE" => Some("Se desligar, o Tron respeita a detecção de SO (mais seguro); só não roda em Windows não suportado."),
+        "EULA_ACCEPTED" => Some("Se desligar, só será preciso aceitar o termo de licença manualmente; nenhum recurso é perdido."),
+        "EMAIL_REPORT" => Some("Se desligar, o relatório não é enviado por e-mail; o log continua salvo localmente (nada mais é perdido)."),
+        "PRESERVE_METRO_APPS" => Some("Se desligar, apps OEM pré-instalados podem ser removidos no debloat; você perde apps de fábrica que talvez use (reinstaláveis pela Store)."),
+        "NO_PAUSE" => Some("Se desligar, o Tron para no final esperando uma tecla; você perde apenas a execução 100% automática."),
+        "AUTO_SHUTDOWN" => Some("Se desligar, o PC não desliga ao terminar; você mantém o PC ligado para conferir o resultado."),
+        "PRESERVE_POWER_SCHEME" => Some("Se desligar, o Tron reseta o plano de energia para o padrão do Windows; você perde seu plano personalizado (pode reaplicar depois)."),
+        "PRESERVE_MALWAREBYTES" => Some("Se desligar, o Malwarebytes instalado pelo Tron é removido ao final; você perde esse scanner extra (reinstalável)."),
+        "AUTO_REBOOT_DELAY" => Some("Se desligar, o PC não reinicia sozinho ao final; você perde apenas o reinício automático."),
+        "SKIP_ANTIVIRUS_SCANS" => Some("Se ligar (pular), você perde as varreduras extras de AdwCleaner, KVRT, Malwarebytes e SAV; o Windows Defender e o restante do Tron continuam."),
+        "SKIP_ADWCLEANER_SCAN" => Some("Se ligar, você perde a varredura de adware/barras de navegador do AdwCleaner."),
+        "SKIP_KASPERSKY_SCAN" => Some("Se ligar, você perde a varredura do Kaspersky Virus Removal Tool (útil contra malware resistente)."),
+        "SKIP_MBAM_INSTALL" => Some("Se ligar, você perde a instalação/varredura extra do Malwarebytes."),
+        "SKIP_APP_PATCHES" => Some("Se ligar, programas embutidos (ex.: 7-Zip) não recebem patch/atualização pelo Tron."),
+        "SKIP_COOKIE_CLEANUP" => Some("Se ligar, você mantém todos os cookies/logins; perde a limpeza de cookies, mas ganha conveniência."),
+        "SKIP_CUSTOM_SCRIPTS" => Some("Se ligar, seus .bat personalizados na pasta do Tron não rodam; você perde automações próprias."),
+        "SKIP_DEFRAG" => Some("Se ligar, você perde a desfragmentação/otimização de HDD (em SSD já é pulada automaticamente)."),
+        "SKIP_DEBLOAT" => Some("Se ligar, você perde a remoção de bloatware OEM; apps de fábrica continuam ocupando espaço."),
+        "SKIP_DEBLOAT_UPDATE" => Some("Se ligar, você perde a atualização das listas de debloat; a remoção usa a lista local e pode ser menos completa."),
+        "SKIP_DISM_CLEANUP" => Some("Se ligar, você perde a limpeza do WinSxS (DISM), que costuma liberar vários GB."),
+        "SKIP_EVENT_LOG_CLEAR" => Some("Se ligar, você perde o backup/limpeza dos logs de eventos do Windows; eles continuam ocupando espaço."),
+        "SKIP_ONEDRIVE_REMOVAL" => Some("Se ligar, você perde a remoção/desvinculação do OneDrive; ele continua instalado."),
+        "SKIP_PAGEFILE_RESET" => Some("Se ligar, o pagefile não volta para Windows gerencia; você mantém sua configuração atual."),
+        "SKIP_TELEMETRY_REMOVAL" => Some("Se ligar, a telemetria só é desligada (não removida); você perde a remoção mais agressiva dos componentes."),
+        "SKIP_WINDOWS_UPDATES" => Some("Se ligar, você perde as atualizações do Windows durante o Tron; é mais rápido, mas o sistema fica menos seguro até atualizar depois."),
+        "SKIP_WSUS_OFFLINE" => Some("Se ligar, você perde o pacote WSUS Offline da pasta; as atualizações online continuam sendo tentadas."),
+        "UPLOAD_DEBUG_LOGS" => Some("Se desligar, nada é enviado ao autor do Tron (melhor privacidade); você não perde recurso local."),
+        "UNICORN_POWER_MODE" => Some("Se desligar, o Tron segue o comportamento normal; ligado é só um easter egg sem ganho garantido."),
+        "VERBOSE" => Some("Se desligar, a saída volta ao normal; você perde detalhes extras, mas o Tron fica mais rápido."),
+        "SELF_DESTRUCT" => Some("Se desligar, a pasta do Tron permanece após a execução; ligado você perde a instalação do Tron ao final (os logs ficam)."),
+        _ => None,
+    }
+}
+
 pub fn option_tooltip(opt: &TronOption) -> String {
     let mut t = String::new();
     match var_help(&opt.var) {
@@ -490,6 +531,10 @@ pub fn option_tooltip(opt: &TronOption) -> String {
             if let Some(c) = h.caution {
                 t.push_str("\n\nCautela: ");
                 t.push_str(c);
+            }
+            if let Some(loss) = var_loss(&opt.var) {
+                t.push_str("\n\nO que você perde: ");
+                t.push_str(loss);
             }
         }
         None => {

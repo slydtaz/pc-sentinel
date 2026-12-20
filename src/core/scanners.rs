@@ -817,12 +817,19 @@ pub fn vt_findings(entries: &[FileEntry], vt_results: &[VTResult]) -> Vec<Findin
         };
         let crack = is_crack_fp_path(&e.rel);
         if r.malicious > 0 || r.suspicious > 0 {
-            let sev = if r.malicious > 0 {
-                if crack && r.malicious <= 3 {
-                    Severity::Info
-                } else {
-                    Severity::High
-                }
+            // Detecção isolada (1–2 engines de muitos) é comum em builds não oficiais/
+            // modificadas: o hash muda e heurísticas genéricas acusam falso positivo.
+            // Só vira "Ameaça" com mais engines ou com o Defender.
+            let mut low_isolated = r.engines >= 10 && r.malicious > 0 && r.malicious <= 2 && r.suspicious <= 2;
+            if r.malicious == 0 && r.engines >= 10 && r.suspicious <= 2 {
+                low_isolated = true;
+            }
+            let sev = if crack && r.malicious > 0 && r.malicious <= 3 {
+                Severity::Info
+            } else if low_isolated {
+                Severity::Low
+            } else if r.malicious > 0 {
+                Severity::High
             } else if crack && r.suspicious <= 3 {
                 Severity::Info
             } else {
@@ -830,14 +837,23 @@ pub fn vt_findings(entries: &[FileEntry], vt_results: &[VTResult]) -> Vec<Findin
             };
             let title = if crack && r.malicious > 0 && r.malicious <= 3 {
                 "Provável falso positivo de crack (informativo)"
+            } else if low_isolated && r.malicious > 0 {
+                "VirusTotal: detecção isolada (provável falso positivo)"
+            } else if low_isolated {
+                "VirusTotal: sinalização isolada (baixo risco)"
             } else if r.malicious > 0 {
                 "VirusTotal: detectado como malicioso"
             } else {
                 "VirusTotal: sinalizado como suspeito"
             };
+            let extra = if low_isolated {
+                " — detecção isolada de baixo risco; comum em builds não oficiais/modificadas (o hash muda) e não confirma ameaça sozinha. Confira origem/assinatura/Defender."
+            } else {
+                ""
+            };
             out.push(Finding::new("virustotal", sev, "vt_detection", title,
-                format!("{}: {} malicioso(s), {} suspeito(s) de {} engines. Link: https://www.virustotal.com/gui/file/{}",
-                    e.rel, r.malicious, r.suspicious, r.engines, e.sha256),
+                format!("{}: {} malicioso(s), {} suspeito(s) de {} engines{}. Link: https://www.virustotal.com/gui/file/{}",
+                    e.rel, r.malicious, r.suspicious, r.engines, extra, e.sha256),
                 Some(&e.path)).with_hash(&e.sha256));
         }
     }
@@ -918,6 +934,16 @@ pub fn compute_verdict(
         let mut reason = String::from("Nenhuma ameaça encontrada");
         if !defender_ran {
             reason.push_str(" (heurísticas + VirusTotal; Defender não executado)");
+        }
+        let low_isolated = findings
+            .iter()
+            .filter(|f| f.rule == "vt_detection" && f.severity == Severity::Low)
+            .count();
+        if low_isolated > 0 {
+            reason.push_str(&format!(
+                "; {} detecção(ões) isolada(s) no VirusTotal (baixo risco, provável falso positivo)",
+                low_isolated
+            ));
         }
         (Verdict::Limpo, reason)
     } else if vt_enabled && vt_key_present && vt_pending_quota > 0 {

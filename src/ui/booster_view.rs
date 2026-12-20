@@ -751,6 +751,35 @@ fn tweak_list_ui(ui: &mut egui::Ui, ctx: &TweakRows<'_>) -> Option<BoosterAction
     picked
 }
 
+/// Tooltip completo do tweak: o que faz, para que serve, o que se perde ao desligar/desfazer,
+/// recomendação, risco e reversibilidade.
+fn tweak_full_tip(t: &booster::Tweak) -> String {
+    let (purpose, loss, rec) = booster::tweak_help(t.id);
+    let uwp = matches!(t.action, booster::TweakAction::Uwp { .. });
+    let on_demand = matches!(
+        t.action,
+        booster::TweakAction::TempClean | booster::TweakAction::DnsFlush
+    );
+    let reversivel = if uwp {
+        "Não (UWP: reinstale pela Microsoft Store)"
+    } else if on_demand {
+        "Ação sob demanda: não há estado para desfazer"
+    } else {
+        "Sim, pelo recibo em data/backups"
+    };
+    format!(
+        "{}\n\nPara que serve: {}\nO que você perde ao desligar/desfazer: {}\nRecomendação: {}\nRisco: {}\nPrecisa de administrador: {}\nPrecisa reiniciar: {}\nRecuperável: {}",
+        t.desc,
+        purpose,
+        loss,
+        rec,
+        t.risk,
+        if t.needs_admin { "sim" } else { "não" },
+        if t.needs_reboot { "sim" } else { "não" },
+        reversivel
+    )
+}
+
 /// Mini-cartao de um tweak: titulo + badges a esquerda, controle a direita e estado detectado
 /// em selo compacto (o texto bruto do `detect` fica no tooltip do selo).
 fn tweak_row(
@@ -781,6 +810,7 @@ fn tweak_row(
         active_receipt(receipts, t.id)
     };
 
+    let full_tip = tweak_full_tip(t);
     let action = egui::Frame::new()
         .fill(CARD_HI)
         .stroke(egui::Stroke::new(1.0_f32, BORDER))
@@ -792,7 +822,8 @@ fn tweak_row(
 
             // ------------------------- titulo + controle -------------------------
             ui.horizontal(|ui| {
-                ui.label(RichText::new(t.title).strong().size(13.5).color(TEXT));
+                ui.label(RichText::new(t.title).strong().size(13.5).color(TEXT))
+                    .on_hover_text(&full_tip);
                 risk_badge(ui, t.risk);
                 if t.needs_admin {
                     widgets::badge(ui, "admin", WARN);
@@ -828,7 +859,7 @@ fn tweak_row(
             ui.horizontal(|ui| {
                 let curto = short_desc(t.desc, 92);
                 ui.label(RichText::new(&curto).size(11.5).color(TEXT_SEC))
-                    .on_hover_text(t.desc);
+                    .on_hover_text(&full_tip);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if state == Some(true) && receipt.is_none() && !uwp && !on_demand {
                         badge_tip(
@@ -884,7 +915,7 @@ fn tweak_control(
         let enabled = !busy && !locked && !removed && detected.is_some();
         if ui
             .add_enabled(enabled, widgets::danger_button("Remover"))
-            .on_hover_text(tip)
+            .on_hover_text(format!("{tip}\n\n{}", tweak_full_tip(t)))
             .clicked()
         {
             picked = Some(BoosterAction::Apply(t.id.to_string()));
@@ -943,7 +974,7 @@ fn tweak_control(
                     sync.is_syncing(t.id),
                     sync.is_locked(t.id),
                 )
-                .on_hover_text(tip);
+                .on_hover_text(format!("{tip}\n\n{}", tweak_full_tip(t)));
                 if resp.changed() && on {
                     picked = Some(BoosterAction::Apply(t.id.to_string()));
                 }
@@ -979,7 +1010,7 @@ fn tweak_control(
                     sync.is_syncing(t.id),
                     sync.is_locked(t.id),
                 )
-                .on_hover_text(tip);
+                .on_hover_text(format!("{tip}\n\n{}", tweak_full_tip(t)));
                 if resp.changed() && !on {
                     picked = Some(BoosterAction::TurnOff {
                         receipt_id: r.id.clone(),

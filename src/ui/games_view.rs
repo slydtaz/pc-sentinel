@@ -1656,16 +1656,18 @@ impl GamesView {
                 "Varre a pasta do jogo com o Defender",
                 &mut opts.run_defender,
                 "Roda o MpCmdRun.exe -Scan -ScanType 3 na pasta do jogo. É a etapa mais longa \
-                 (pode levar vários minutos em pastas grandes). Não precisa de rede.",
+                 (pode levar vários minutos em pastas grandes). Não precisa de rede.\n\
+                 Se desligar: você perde a varredura local do Defender na pasta do jogo (malware \
+                 conhecido pelo Defender só será visto se o VT/heurísticas apontarem).",
             );
             widgets::switch_row(
                 ui,
                 "Somente detectar (-DisableRemediation)",
                 "Recomendado: não remove nem põe em quarentena",
                 &mut opts.defender_detect_only,
-                "Mantém o Defender em modo somente detectar. Desmarque apenas se quiser \
-                 que o Defender REMEDEIE (remover/quartarenar) — nesse caso a confirmação \
-                 exige digitar CONFIRMAR.",
+                "Mantém o Defender em modo somente detectar (não apaga nem põe em quarentena). \
+                 Se desligar: o Defender roda sem -DisableRemediation e PODE remover/colocar em \
+                 quarentena arquivos do jogo; por isso a confirmação exige digitar CONFIRMAR.",
             );
             widgets::switch_row(
                 ui,
@@ -1675,8 +1677,10 @@ impl GamesView {
                 "SIM: consulta no VirusTotal o SHA-256 de cada arquivo de risco (só o HASH sai \
                  do PC — o conteúdo do jogo nunca é enviado; o upload é opcional e vem \
                  desligado). Consome cota do VirusTotal e usa internet.\n\
-                 NÃO: a etapa do VirusTotal é ignorada (nenhuma requisição, nenhuma cota) — \
-                 o scan continua com heurísticas, Defender e dependências.",
+                 NÃO: a etapa do VirusTotal é ignorada (nenhuma requisição, nenhuma cota) - \
+                 o scan continua com heurísticas, Defender e dependências. Se desligar (NÃO), \
+                 você perde a reputação na nuvem e detecções de antivírus que o Defender local \
+                 não conhece.",
             );
             widgets::switch_row(
                 ui,
@@ -1684,7 +1688,9 @@ impl GamesView {
                 "Imports de DLL, scripts, URLs e IPs",
                 &mut opts.run_deps,
                 "Analisa localmente os imports PE, DLLs ausentes, scripts/ativadores e \
-                 indicadores (URLs/IPs). Nada é executado e nada sai do PC.",
+                 indicadores (URLs/IPs). Nada é executado e nada sai do PC.\n\
+                 Se desligar: você perde a detecção de dependências faltando, ativadores/cracks, \
+                 scripts suspeitos e URLs/IPs embutidos (o jogo pode falhar ao abrir sem aviso).",
             );
             widgets::switch_row(
                 ui,
@@ -1693,7 +1699,9 @@ impl GamesView {
                 &mut opts.verify_authenticode,
                 "Consulta o certificado Authenticode dos .exe/.dll em lotes de 25, via \
                  PowerShell (somente leitura). Pode demorar em pastas com muitos executáveis, \
-                 mas o progresso e o cancelamento funcionam durante a etapa.",
+                 mas o progresso e o cancelamento funcionam durante a etapa.\n\
+                 Se desligar: você perde a validação de assinatura; executáveis modificados, \
+                 não assinados ou com certificado inválido deixam de ser sinalizados.",
             );
             ui.add_space(4.0);
             widgets::kv(

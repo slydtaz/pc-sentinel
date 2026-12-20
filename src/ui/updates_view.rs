@@ -4,7 +4,7 @@ use super::widgets::{
 };
 use crate::core::{
     config::Config,
-    hydra, paths, selfupdate,
+    hydra, paths, proc, selfupdate, tron_update, windows_tools,
     updates::{self, UpdatesReport},
 };
 use eframe::egui::{self, RichText};
@@ -27,6 +27,10 @@ pub struct UpdatesView {
     close_requested: bool,
     /// Um novo relatório foi carregado (o painel de protecao deve se atualizar).
     report_fresh: bool,
+    /// Atualizacao de componente seguro (TronScript / assinaturas do Defender).
+    comp_task: Option<TaskSlot<String>>,
+    comp_confirm: Option<ConfirmState>,
+    comp_action: Option<CompAction>,
 }
 
 /// Resultado da tarefa de auto-atualizacao.
@@ -34,6 +38,12 @@ enum UpdateOutcome {
     /// Aplicacao concluida: o helper foi disparado e o app deve fechar.
     /// Carrega o caminho do executador novo (informativo no log).
     Aplicado(#[allow(dead_code)] PathBuf),
+}
+
+#[derive(Clone, Copy)]
+enum CompAction {
+    Tron,
+    Defender,
 }
 
 impl UpdatesView {
@@ -50,6 +60,9 @@ impl UpdatesView {
             update_release: None,
             close_requested: false,
             report_fresh: false,
+            comp_task: None,
+            comp_confirm: None,
+            comp_action: None,
         }
     }
 
@@ -118,7 +131,36 @@ impl UpdatesView {
     }
 
     pub fn busy(&self) -> bool {
-        self.task.is_some() || self.update_task.is_some()
+        self.task.is_some() || self.update_task.is_some() || self.comp_task.is_some()
+    }
+
+    /// Inicia a atualizacao de um componente seguro (em background).
+    fn start_component(&mut self, action: CompAction) {
+        if self.comp_task.is_some() {
+            return;
+        }
+        self.comp_task = Some(match action {
+            CompAction::Tron => TaskSlot::spawn("Baixar e atualizar TronScript", |ctx, p| {
+                let mut log = |l: &str| ctx.log(l);
+                let rel = tron_update::fetch_latest_tron()?;
+                log(&format!("Fonte oficial: Tron v{} ({} bytes)", rel.version, rel.size));
+                let mut prog = |d: u64, t: u64, txt: &str| {
+                    widgets::set_progress(&p, d as usize, t as usize, txt.to_string());
+                };
+                let out = tron_update::install_latest_tron(&rel, Some(&ctx), &mut prog, &mut log)?;
+                Ok(format!(
+                    "Tron v{} instalado em {}",
+                    out.version,
+                    out.dest.display()
+                ))
+            }),
+            CompAction::Defender => {
+                TaskSlot::spawn("Atualizar assinaturas do Defender", |ctx, _p| {
+                    let mut log = |l: &str| ctx.log(l);
+                    windows_tools::defender_update_signatures(Some(&ctx), &mut log)
+                })
+            }
+        });
     }
 
     /// Tarefas desta view para o pop-up global.
@@ -144,6 +186,16 @@ impl UpdatesView {
                 cancellable: false,
             });
         }
+        if let Some(slot) = &self.comp_task {
+            out.push(widgets::TaskSummary {
+                id: "updates-comp".into(),
+                view: "Atualizações",
+                label: slot.label.clone(),
+                elapsed_secs: slot.elapsed_secs(),
+                progress: slot.progress(),
+                cancellable: true,
+            });
+        }
         out
     }
 
@@ -151,6 +203,12 @@ impl UpdatesView {
     pub fn cancel_task(&mut self, id: &str) -> bool {
         if id == "updates-main" {
             if let Some(slot) = &self.task {
+                slot.cancel();
+            }
+            return true;
+        }
+        if id == "updates-comp" {
+            if let Some(slot) = &self.comp_task {
                 slot.cancel();
             }
             return true;
@@ -296,6 +354,34 @@ impl UpdatesView {
             }
             ConfirmAnswer::Pending => {}
         }
+        // Confirmacao de atualizacao de componente seguro (Tron / Defender).
+        match widgets::confirm_with_id(ctx, &mut self.comp_confirm, "updates-comp-confirm") {
+            ConfirmAnswer::Confirmed => {
+                if let Some(action) = self.comp_action.take() {
+                    self.start_component(action);
+                }
+            }
+            ConfirmAnswer::Cancelled => self.comp_action = None,
+            ConfirmAnswer::Pending => {}
+        }
+        let mut comp_finished: Option<Result<String, String>> = None;
+        if let Some(slot) = &mut self.comp_task {
+            self.logs.extend(slot.drain_logs());
+            if let Some(r) = slot.poll() {
+                comp_finished = Some(r);
+            }
+        }
+        if let Some(res) = comp_finished {
+            if let Some(slot) = self.comp_task.take() {
+                self.logs.extend(slot.drain_logs());
+            }
+            crate::core::sound::play_completion(res.is_err());
+            match res {
+                Ok(msg) => toasts.ok(msg),
+                Err(e) if e == "cancelado" => toasts.ok("Atualização cancelada — nada foi alterado."),
+                Err(e) => toasts.err(format!("Falha ao atualizar componente: {e}")),
+            }
+        }
         // Tarefa de download/verificacao da atualizacao.
         let mut update_finished: Option<Result<UpdateOutcome, String>> = None;
         if let Some(slot) = &mut self.update_task {
@@ -315,6 +401,10 @@ impl UpdatesView {
             }
         }
         if let Some(slot) = &self.update_task {
+            widgets::task_panel(ui, slot);
+            ui.add_space(8.0);
+        }
+        if let Some(slot) = &self.comp_task {
             widgets::task_panel(ui, slot);
             ui.add_space(8.0);
         }
@@ -443,6 +533,83 @@ impl UpdatesView {
                     ui.add_space(10.0);
                 }
             }
+
+            // ---------- atualizar componentes seguros (exceto Hydra) ----------
+            let tron_new = self
+                .report
+                .as_ref()
+                .and_then(|r| {
+                    r.items
+                        .iter()
+                        .find(|i| i.id == "tron" && i.status == "atualizacao_disponivel")
+                        .map(|i| i.disponivel.clone())
+                })
+                .filter(|v| !v.is_empty());
+            let admin = proc::is_admin();
+            let busy_comp =
+                self.task.is_some() || self.update_task.is_some() || self.comp_task.is_some();
+            widgets::card(ui, "Atualizar componentes", |ui| {
+                widgets::hint(
+                    ui,
+                    "Atualizações seguras feitas pelo próprio app: TronScript (fonte oficial + \
+                     SHA-256), assinaturas do Defender e o PC Sentinel (card acima). Hydra/Hydra Neo \
+                     NÃO são baixados nem atualizados pelo app — atualize pelo próprio launcher. \
+                     PowerShell, Rust e Windows são apenas informativos (links).",
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let label = match &tron_new {
+                        Some(v) => format!("Baixar e atualizar Tron {v}"),
+                        None => "Baixar/atualizar Tron (última versão)".to_string(),
+                    };
+                    if ui
+                        .add_enabled(!busy_comp, widgets::primary_button(&label))
+                        .on_hover_text(
+                            "Busca a versão oficial em bmrf.org/repos/tron, baixa (~431 MB), \
+                             confere o SHA-256 e extrai com 7-Zip para uma pasta gerenciada do \
+                             PC Sentinel. O executável baixado nunca é executado e a instalação \
+                             antiga do usuário é preservada.",
+                        )
+                        .clicked()
+                    {
+                        self.comp_confirm = Some(ConfirmState::new(
+                            "Baixar e atualizar TronScript",
+                            "Vai consultar a fonte oficial (bmrf.org/repos/tron), baixar o pacote \
+                             (~431 MB) em data/updates, conferir o SHA-256 oficial, extrair com o \
+                             7-Zip e instalar em uma pasta gerenciada do PC Sentinel.\n\nO \
+                             executável baixado NÃO é executado e a instalação antiga do usuário \
+                             não é apagada.\n\nConfirmar?",
+                            "Baixar e atualizar",
+                            true,
+                        ));
+                        self.comp_action = Some(CompAction::Tron);
+                    }
+                    ui.add_space(6.0);
+                    let def_resp = ui.add_enabled(
+                        !busy_comp && admin,
+                        egui::Button::new("Atualizar assinaturas do Defender"),
+                    );
+                    let def_resp = if admin {
+                        def_resp.on_hover_text("Executa Update-MpSignature em segundo plano.")
+                    } else {
+                        def_resp.on_hover_text("Requer administrador (use Elevar agora).")
+                    };
+                    if def_resp.clicked() {
+                        self.comp_confirm = Some(ConfirmState::new(
+                            "Atualizar assinaturas do Defender",
+                            "Vai executar Update-MpSignature em segundo plano (requer \
+                             administrador). Confirmar?",
+                            "Atualizar assinaturas",
+                            false,
+                        ));
+                        self.comp_action = Some(CompAction::Defender);
+                    }
+                    if !admin {
+                        widgets::badge(ui, "Defender requer admin", WARN);
+                    }
+                });
+            });
+            ui.add_space(10.0);
 
             let Some(rep) = &self.report else {
                 widgets::card(ui, "Nenhuma verificação ainda", |ui| {
