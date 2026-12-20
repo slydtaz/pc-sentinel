@@ -2,8 +2,7 @@
 
 ## Versão
 - Branch de implementação proposto: `feature/overhaul-revo-v1.3`, versão `1.3.0-beta.1` (não publicada).
-- **v1.1.0-beta.1** no GitHub (`main`, prerelease) — app local v1.1.0.
-- Hash do exe instalado localmente: `fa1bb337b28d7c85398dd9dcf4354c467f220a07f8c456b0bef2f63de7f73455`.
+- **v1.1.0-beta.1** no GitHub (`main`, prerelease).
 - Versão estável anterior: v1.0.0 (`adee483`). Preview branch histórica: `preview/melhorias-1.1` (mesmo conteúdo, merge fast-forward na `main`).
 
 ## O que está pronto (resumo)
