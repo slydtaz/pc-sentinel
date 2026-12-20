@@ -4,8 +4,9 @@ use super::widgets::{
 };
 use crate::core::{
     config::Config,
-    hydra, paths, proc, selfupdate, tron_update, windows_tools,
+    hydra, paths, proc, selfupdate, tron_update,
     updates::{self, UpdatesReport},
+    windows_tools,
 };
 use eframe::egui::{self, RichText};
 use std::path::PathBuf;
