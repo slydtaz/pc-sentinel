@@ -1212,9 +1212,10 @@ pub fn health() -> Value {
     let script = r#"
 $os = Get-CimInstance Win32_OperatingSystem
 $disk = Get-PSDrive -Name ($env:SystemDrive.TrimEnd(':')) -ErrorAction SilentlyContinue
-$startup = @(Get-CimInstance Win32_StartupCommand -ErrorAction SilentlyContinue).Count
-$def = $false
-try { $def = [bool](Get-MpComputerStatus).RealTimeProtectionEnabled } catch {}
+$startup = $null
+try { $startup = @(Get-CimInstance Win32_StartupCommand -ErrorAction Stop).Count } catch {}
+$def = $null
+try { $def = [bool](Get-MpComputerStatus -ErrorAction Stop).RealTimeProtectionEnabled } catch { $def = $null }
 $pending = $false
 if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') { $pending = $true }
 if (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { $pending = $true }
@@ -1222,8 +1223,8 @@ $uptime = [int64]((Get-Date) - $os.LastBootUpTime).TotalSeconds
 [pscustomobject]@{
   ram_total_mb = [int64]($os.TotalVisibleMemorySize / 1024)
   ram_free_mb = [int64]($os.FreePhysicalMemory / 1024)
-  disk_free_gb = if ($disk) { [math]::Round($disk.Free / 1GB, 1) } else { 0 }
-  disk_used_gb = if ($disk) { [math]::Round($disk.Used / 1GB, 1) } else { 0 }
+  disk_free_gb = if ($disk) { [math]::Round($disk.Free / 1GB, 1) } else { $null }
+  disk_used_gb = if ($disk) { [math]::Round($disk.Used / 1GB, 1) } else { $null }
   startup_count = [int]$startup
   defender_on = $def
   pending_reboot = $pending
