@@ -237,7 +237,9 @@ fn write_atomically(path: &Path, data: &[u8]) -> Result<(), String> {
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
-                return Err(format!("Não foi possível criar arquivo temporário: {error}"));
+                return Err(format!(
+                    "Não foi possível criar arquivo temporário: {error}"
+                ));
             }
         }
     }
@@ -255,21 +257,15 @@ fn write_atomically(path: &Path, data: &[u8]) -> Result<(), String> {
 
     if let Err(error) = fs::rename(&temp_path, path) {
         let _ = fs::remove_file(&temp_path);
-        return Err(format!("Não foi possível substituir a referência anterior: {error}"));
+        return Err(format!(
+            "Não foi possível substituir a referência anterior: {error}"
+        ));
     }
     Ok(())
 }
 
-fn push_row(
-    report: &mut String,
-    label: &str,
-    before: String,
-    after: String,
-    delta: String,
-) {
-    report.push_str(&format!(
-        "| {label} | {before} | {after} | {delta} |\n"
-    ));
+fn push_row(report: &mut String, label: &str, before: String, after: String, delta: String) {
+    report.push_str(&format!("| {label} | {before} | {after} | {delta} |\n"));
 }
 
 fn display_option<T: Display>(value: Option<T>) -> String {
@@ -440,7 +436,9 @@ mod tests {
             r#"{"schema_version":999,"captured_at":"2026-12-20","ram_total_mb":null}"#,
         )
         .unwrap();
-        assert!(load_reference(&unknown_path).unwrap_err().contains("versão"));
+        assert!(load_reference(&unknown_path)
+            .unwrap_err()
+            .contains("versão"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
