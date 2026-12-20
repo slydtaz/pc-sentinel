@@ -93,4 +93,4 @@ O relatório de ideias foi ampliado com oito melhorias e oito funcionalidades fu
 
 ### CI para a revisão atual
 
-O workflow Windows do SHA atual da branch, `68759158c0f5307dd551c0d05c2872f378097734`, é o run [50649229593](https://github.com/slydtaz/pc-sentinel/actions/runs/50649229593) e estava **em andamento** quando este relatório foi atualizado. Os resultados aprovados na seção 5 pertencem ao commit `efd47dd2`; não devem ser atribuídos ao SHA mais recente. Atualizar esta seção após a conclusão do run.
+O workflow Windows do commit `8d20ac775662fe356785baf034a1ee9d8f312393` é o run [50649309965](https://github.com/slydtaz/pc-sentinel/actions/runs/50649309965), concluído com sucesso. `cargo fmt --all -- --check`, `cargo check --all-targets`, `cargo clippy --all-targets`, testes unitários e `cargo build --release` passaram. Este run validou a busca/filtros e as alterações de código até esse SHA. A atualização documental corrente deste relatório não altera código Rust.
