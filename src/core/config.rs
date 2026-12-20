@@ -52,7 +52,8 @@ pub fn defaults() -> Map<String, Value> {
     m.insert("sound_error".into(), json!("Exclamation"));
     // Atualizacoes do proprio app e da central.
     m.insert("auto_check_updates".into(), json!(true));
-    m.insert("auto_update_app".into(), json!(true));
+    m.insert("auto_update_app".into(), json!(false));
+    m.insert("auto_update_app_confirmed".into(), json!(false));
     // Canal de atualizacao do proprio app: "false" = estavel, "true" = inclui beta.
     m.insert("update_beta_channel".into(), json!(false));
     // Detecao automatica de caminhos (v1.1).
