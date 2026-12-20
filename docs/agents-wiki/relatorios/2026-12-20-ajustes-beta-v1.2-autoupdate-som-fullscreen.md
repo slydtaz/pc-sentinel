@@ -5,9 +5,9 @@ Branch: `beta/testes-v1.2` (worktree local de teste). Sem merge na `main` e sem 
 ## Auto-atualização do PC Sentinel
 - Novas opções em Configurações > Atualizações do app:
   - `auto_check_updates` (padrão `true`): verificar atualizações automaticamente ao abrir/quando o relatório fica velho.
-  - `auto_update_app` (padrão `true`): baixar e instalar automaticamente quando houver versão mais nova no canal escolhido.
+  - `auto_update_app` e `auto_update_app_confirmed` (padrão `false`): só baixar/instalar automaticamente depois de habilitação explícita no app.
   - `update_beta_channel` (já existente): incluir pré-lançamentos/beta.
-- `UpdatesView::poll_background` agora roda a cada frame pelo shell, mesmo fora da aba Atualizações: processa a checagem em segundo plano e, se `auto_update_app` estiver ligado e o relatório apontar versão nova do PC Sentinel, inicia a atualização automática uma vez por versão (busca releases, confere URL oficial + SHA-256, faz backup, agenda troca e reinicia).
+- `UpdatesView::poll_background` agora roda a cada frame pelo shell, mesmo fora da aba Atualizações: processa a checagem em segundo plano e, somente depois da habilitação explícita de auto-atualização, inicia a atualização uma vez por versão (busca releases, confere URL oficial + SHA-256, faz backup, agenda troca e reinicia). Configurações antigas sem o novo sinal de consentimento usam o fluxo manual.
 - Modo manual (desligando a auto-atualização) continua com botão + confirmação. A wiki de segurança foi atualizada para refletir o modo automático.
 
 ## Som
