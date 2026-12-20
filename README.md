@@ -575,5 +575,5 @@ Questões de segurança: [SECURITY.md](SECURITY.md). Código de conduta:
 - **Preview simulado do design (v1.1.0-beta):** `docs/design-preview/index.html` — abre em qualquer navegador, sem servidor; simulação visual não funcional do app atual.
 - **Wiki para agentes:** `docs/agents-wiki/README.md` — arquitetura, design system, regras de segurança, integrações, build/testes/release, estado/relatórios e backlog de ideias. Copilot/agentes também leem `AGENTS.md` e `.github/copilot-instructions.md`.
 - **Prompt mestre (ChatGPT):** `docs/prompts/PROMPT-MESTRE-ChatGPT.md` — missão ampla com pesquisa de plugins, duas branches (ideias cruas + implementação) e PRs.
-- **Release beta atual:** `v1.1.0-beta.1` (assets `pc-sentinel.exe` + `SHA256SUMS.txt`).
+- **Release publicada:** `v1.1.0-beta.1`. O candidato `v1.2.0-beta.1` está na branch `beta/testes-v1.2`; o executável de teste foi gerado no [workflow Windows #37](https://github.com/slydtaz/pc-sentinel/actions/runs/50651033522) como artifact temporário, ainda sem página de release.
 - Frase padrão para agentes: “leia a wiki para agentes e faça PRs com as alterações que eu estou para pedir”.
