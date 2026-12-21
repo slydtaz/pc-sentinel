@@ -7,6 +7,8 @@
 pub mod commands;
 pub mod dto;
 pub mod mapping;
+#[cfg(test)]
+mod tests;
 
 // Os comandos viram macros `#[macro_export]` (exigidos pelo `generate_handler!`).
 pub use commands::*;

@@ -346,6 +346,9 @@ pub async fn backup_import(app: AppHandle) -> CmdResult<SettingsSnapshot> {
     let imported = with_config(&app, |cfg| {
         let new_cfg = Config::import_backup_from(&path, cfg)?;
         new_cfg.save()?;
+        // A configuracao viva passa a ser a importada (o proximo snapshot ja
+        // reflete o backup, sem precisar reiniciar o app).
+        *cfg = new_cfg.clone();
         Ok(new_cfg)
     })?;
     blocking(move || Ok(build_settings(&imported))).await
@@ -1033,7 +1036,7 @@ pub fn app_elevate() -> CmdResult<bool> {
 ///
 /// O TronScript **nunca** e morto por aqui: ele roda em uma janela propria.
 #[tauri::command]
-pub fn app_close(app: AppHandle) -> CmdResult<()> {
+pub fn app_close(app: AppHandle) -> CmdResult<bool> {
     app.state::<AppState>()
         .close_confirmed
         .store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1041,7 +1044,7 @@ pub fn app_close(app: AppHandle) -> CmdResult<()> {
     if let Some(window) = app.get_webview_window("main") {
         window.destroy().map_err(|e| e.to_string())?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Resultado da alteracao de um item de inicializacao.
