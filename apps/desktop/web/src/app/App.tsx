@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { MotionConfig } from 'motion/react';
 import { ToastProvider, TooltipProvider } from '../components/ui';
 import { AppShell, type TabId } from '../components/shell/AppShell';
 import { SettingsProvider, TasksProvider, ThemeProvider } from './state';
@@ -48,6 +49,7 @@ export function App() {
   const isGallery = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('gallery') === '1';
   return (
     <ThemeProvider>
+      <MotionConfig reducedMotion="user">
       <ToastProvider>
         <TooltipProvider>
           {isGallery ? (
@@ -61,6 +63,7 @@ export function App() {
           )}
         </TooltipProvider>
       </ToastProvider>
+      </MotionConfig>
     </ThemeProvider>
   );
 }

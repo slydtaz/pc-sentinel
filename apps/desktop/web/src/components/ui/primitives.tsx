@@ -7,6 +7,7 @@ import * as TooltipPrimitive from '@radix-ui/react-tooltip';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { Check, ChevronDown, ChevronRight, CircleHelp, LoaderCircle } from 'lucide-react';
 import {
+  useId,
   useState,
   type ButtonHTMLAttributes,
   type HTMLAttributes,
@@ -50,7 +51,11 @@ export function Button({
       aria-busy={loading || undefined}
       {...props}
     >
-      {loading && <Spinner label="Carregando" />}
+      {loading && (
+        <span aria-hidden="true">
+          <Spinner label="" />
+        </span>
+      )}
       {children}
     </button>
   );
@@ -250,7 +255,8 @@ export function TextField({
   type = 'text',
   ...props
 }: InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string; error?: string }) {
-  const fieldId = id ?? `field-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+  const generatedId = useId();
+  const fieldId = id ?? generatedId;
   const hintId = `${fieldId}-hint`;
   return (
     <div className="ui-field">
@@ -293,7 +299,7 @@ export function SearchField({
   className?: string;
   onKeyDown?: KeyboardEventHandler<HTMLInputElement>;
 }) {
-  const id = `search-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+  const id = useId();
   return (
     <div className={cn('ui-search', className)}>
       <label htmlFor={id} className="sr-only">

@@ -374,10 +374,16 @@ export function Gallery() {
         <p>O popover de tarefas abre só por clique/atalho; nunca sozinho durante preloads.</p>
         <div className="gallery-specimen">
           <div className="row">
-            <button type="button" className="ui-task-pill is-active" onClick={() => setTasksOpen(true)} aria-expanded={tasksOpen}>
-              <Spinner label="Tarefa em andamento" /> Tarefas <span className="ui-task-count">1</span>
-            </button>
-            <TaskPopover open={tasksOpen} onOpenChange={setTasksOpen} tasks={[demoTask]} />
+            <TaskPopover
+              open={tasksOpen}
+              onOpenChange={setTasksOpen}
+              tasks={[demoTask]}
+              trigger={
+                <button type="button" className="ui-task-pill is-active" aria-expanded={tasksOpen}>
+                  <Spinner label="Tarefa em andamento" /> Tarefas <span className="ui-task-count">1</span>
+                </button>
+              }
+            />
             <span className="muted">Clique para abrir o popover de exemplo.</span>
           </div>
         </div>

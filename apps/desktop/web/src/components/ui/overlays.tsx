@@ -277,13 +277,16 @@ export function TaskPopover({
   open,
   onOpenChange,
   tasks,
+  trigger,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   tasks: TaskInfo[];
+  trigger?: ReactNode;
 }) {
   return (
     <PopoverPrimitive.Root open={open} onOpenChange={onOpenChange}>
+      {trigger && <PopoverPrimitive.Trigger asChild>{trigger}</PopoverPrimitive.Trigger>}
       <PopoverPrimitive.Portal>
         <PopoverPrimitive.Content className="ui-task-popover" align="end" sideOffset={8} collisionPadding={12}>
           <div className="ui-task-popover-head">
