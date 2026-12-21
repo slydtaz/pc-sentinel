@@ -18,6 +18,23 @@ cargo clippy --all-targets        # não introduzir warnings novos
 cargo test --lib                  # suíte unitária (mocks/fixtures/temp; sem rede real)
 cargo build --release             # gera target/release/pc-sentinel.exe
 ```
+
+## Gate do shell Tauri 2 (`src-tauri/`)
+- `src-tauri` é um **workspace separado** (`[workspace]` no próprio `Cargo.toml`): os gates acima do pacote raiz **não** o cobrem.
+- Reaproveita o `CARGO_TARGET_DIR` do root para não recompilar tudo:
+  ```powershell
+  $env:CARGO_TARGET_DIR = "C:\Users\MARY\PC-Sentinel\target"
+  # 1) o frontend precisa estar buildado (o dist nao e versionado)
+  cd apps/desktop/web; npm run build
+  # 2) build/shell Rust
+  cargo fmt --all -- --check --manifest-path src-tauri/Cargo.toml
+  cargo check --manifest-path src-tauri/Cargo.toml
+  cargo build --release --manifest-path src-tauri/Cargo.toml   # target/release/pc-sentinel-desktop.exe
+  ```
+- Toolchain: a máquina de desenvolvimento usa **GNU** (`stable-x86_64-pc-windows-gnu`); o `tauri-build` gera o recurso de ícone/versão com `windres` (mingw-w64) e copia o `WebView2Loader.dll` para `target/release/`.
+- `src-tauri/Cargo.lock` deve ser versionado junto (binário com versões fixadas: `tauri =2.12.5`, `tauri-build =2.7.4`).
+- Esta etapa **não** empacota instalador (`bundle.active = false`): não há `.msi`/`.exe` de instalação nem job de CI para Node/Tauri.
+
 - Última contagem conhecida: **260+ testes** (ver relatório de release em `relatorios/`). Algumas edições finais de UI foram validadas só com `cargo check` + `cargo build --release` por economia de tempo — rode a suíte completa no próximo PR.
 - Testes jamais tocam registro/rede/arquivos reais do usuário (exceto chave isolada `HKCU\Software\PCSentinelTest`). Onde precisar de rede, use servidor mock local (`TcpListener` em loopback).
 

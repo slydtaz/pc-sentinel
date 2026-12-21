@@ -35,6 +35,16 @@
 - Views: `tron_view.rs`, `windows_view.rs`, `booster_view.rs`, `games_view.rs`, `updates_view.rs`, `settings_view.rs`, `uninstaller_view.rs`. A aba Aplicativos carrega o inventário em background, filtra nome/editor/versão e mostra detalhes somente leitura.
 - Fluxo comum: tarefas em `TaskSlot<T>` drenam logs/poll no `ui()`; resultados aplicam toasts/som; preloads em background na abertura do app; tarefas concluídas de abas inativas não contam mais em `busy`/`task_summaries`.
 
+## `src-tauri/` (shell Tauri 2 — interface React)
+- **Segunda porta de entrada para o mesmo core**: `apps/desktop/web` (React/Vite) fala com `pc_sentinel::core` por comandos Tauri tipados. A UI egui (`src/ui`) continua intacta como fallback — nenhuma regra do `core` foi alterada.
+- `Cargo.toml` — workspace próprio (o pacote raiz `pc-sentinel` segue compilando igual), `tauri 2.12+`, `tauri-build`, `winreg` (leitura do registro), dependência de caminho `pc-sentinel = { path = ".." }`. Reusa `CARGO_TARGET_DIR` do root.
+- `tauri.conf.json` — `frontendDist: "../apps/desktop/web/dist"` (o build exige `npm run build` antes), janela `main` 1280×840, CSP restritiva (`default-src 'self'`, `object-src 'none'`), `bundle.active = false` (esta etapa não empacota instalador).
+- `capabilities/default.json` — permissões mínimas: `core:app:allow-version`, `core:event:default` e o mínimo de `core:window` (fechar/minimizar/maximizar/arrastar). **Sem** acesso a arquivo, rede, shell ou execução arbitrária pelo webview.
+- `src/lib.rs` — `paths::ensure_dirs()` + `Config::load(None)` no estado (`Mutex<Config>`); `CloseRequested` é interceptado (pede confirmação à interface) e `Destroyed` chama `proc::kill_all_children()` (o TronScript **nunca** é morto).
+- `src/commands.rs` — comandos Rust reais (`app_info`, `protection_snapshot`, `settings_get/save`, `vt_*`, `backup_export/import`, `apps_inventory`, `tron_snapshot/save_option/start`, `windows_snapshot/temp_analyze/temp_clean/run_tool`, `booster_*`, `startup_set_enabled`, `games_snapshot/scan_start`, `updates_snapshot/check`, `app_elevate/close/open_data_dir/play_sound`). Comandos pesados rodam em `spawn_blocking` para nunca travar a janela.
+- `src/dto.rs` / `src/mapping.rs` — contrato `camelCase` idêntico ao `apps/desktop/web/src/lib/ipc.ts`; **segredos nunca atravessam** (chave VT vira máscara + estado + cota).
+- Ícones: `src-tauri/icons/` reaproveita `assets/logo.*`.
+
 ## Convenções
 - Nomes de código consistentes com o módulo; UI/documentação em pt-BR com acentos.
 - Erros para UI curtos e amigáveis; logs sem segredos; sem `unwrap()` em I/O de UI.
