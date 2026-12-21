@@ -440,11 +440,17 @@ pub fn launch_apply_script(script_path: &Path) -> Result<(), String> {
         "-File",
     ]);
     cmd.arg(script_path);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-        cmd.creation_flags(0x00000008 | 0x00000200 | 0x08000000);
+        // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW.
+        // NAO usar DETACHED_PROCESS: no Windows PowerShell 5.1 ele inicia e sai
+        // com codigo 0 sem executar o script (testado nesta build do Windows),
+        // deixando o app fechar sem aplicar a atualizacao.
+        cmd.creation_flags(0x00000200 | 0x08000000);
     }
     cmd.spawn()
         .map(|_| ())
@@ -603,5 +609,33 @@ mod tests {
         assert!(txt.contains("backup"), "backup ausente: {txt}");
         assert!(txt.contains("Copy-Item"), "copia ausente: {txt}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regressao: o helper de aplicacao precisa realmente EXECUTAR o script.
+    /// Com DETACHED_PROCESS o PowerShell 5.1 saia com codigo 0 sem rodar nada.
+    #[cfg(windows)]
+    #[test]
+    fn launch_apply_script_executa_o_helper() {
+        let dir = std::env::temp_dir().join(format!("pcs-upd-launch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("executou.txt");
+        let script = dir.join("marcar.ps1");
+        let conteudo = format!(
+            "Set-Content -LiteralPath '{}' -Value 'ok'\n",
+            marker.to_string_lossy().replace('\'', "''")
+        );
+        std::fs::write(&script, conteudo).unwrap();
+        launch_apply_script(&script).unwrap();
+        let mut ok = false;
+        for _ in 0..80 {
+            if marker.exists() {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(ok, "o helper do PowerShell nao executou o script");
     }
 }
