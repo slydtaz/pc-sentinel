@@ -4,10 +4,11 @@ on:
   push:
     branches:
       - main
+      - feature/desktop-react-ui-v1.4.0-beta.1
       - beta/testes-v1.2
       - feature/persistencia-vt-v1.3.0-beta.3
   pull_request:
-    branches: [main, beta/testes-v1.2, feature/overhaul-revo-v1.3, feature/scanner-fp-v1.3.0-beta.2]
+    branches: [main, beta/testes-v1.2, feature/overhaul-revo-v1.3, feature/scanner-fp-v1.3.0-beta.2, feature/desktop-react-ui-v1.4.0-beta.1]
   workflow_dispatch:
 
 permissions:
@@ -22,6 +23,54 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
+  frontend:
+    name: Frontend React (Windows)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: apps/desktop/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/web/package-lock.json
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npx vitest run
+      - run: npx eslint .
+      - run: npx vite build
+
+  tauri:
+    name: Tauri desktop (MSVC)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: npm ci
+        working-directory: apps/desktop/web
+      - run: npm run build
+        working-directory: apps/desktop/web
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - run: cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+      - run: cargo build --release --manifest-path src-tauri/Cargo.toml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc-sentinel-desktop-${{ github.sha }}
+          path: src-tauri/target/release/pc-sentinel-desktop.exe
+          if-no-files-found: error
+          retention-days: 14
+
   build:
     name: Build, lint e testes (Windows)
     runs-on: windows-latest
