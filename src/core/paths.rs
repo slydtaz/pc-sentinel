@@ -299,14 +299,15 @@ pub fn ensure_dirs() {
         let result = migrate_legacy_data_to(&data_dir(), &legacy);
         let status = match result {
             Ok(n) if n == 0 => {
-                "Dados no diretório canônico; nenhuma migração pendente.".to_string()
+                "Dados no diretório definitivo; nenhuma migração necessária.".to_string()
             }
             Ok(n) => format!("Migração concluída: {n} arquivo(s) copiado(s)/mesclado(s)."),
             Err(e) => format!("Migração de dados pendente: {e}"),
         };
         let _ = MIGRATION_STATUS.set(status);
     } else {
-        let _ = MIGRATION_STATUS.set("Diretório temporário configurado por PCSENTINEL_DATA_DIR; migração automática ignorada.".into());
+        let _ = MIGRATION_STATUS
+            .set("Pasta de dados personalizada; migração automática não executada.".into());
     }
     for d in [
         data_dir(),

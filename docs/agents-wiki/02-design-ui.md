@@ -2,7 +2,7 @@
 
 ## Identidade visual (app real e `docs/design-preview/index.html`)
 - Tema escuro: fundo `BG` ~#0b1118, painéis/sidebar `PANEL` ~#101821, cartões `CARD`/`CARD_HI`, borda `BORDER` ~#243446, texto `TEXT`/`TEXT_SEC`, muted `MUTED`.
-- Acento azul `ACCENT` ~#2f6fed; status `OK` verde, `WARN` âmbar, `ERR` vermelho. Fontes padrão do egui; tamanhos ~11–15 (títulos 20).
+- Acento azul `ACCENT` ~#2f6fed; status `OK` verde, `WARN` âmbar, `ERR` vermelho. Fontes padrão do egui; texto de apoio a partir de 12,5 px (títulos 20).
 - Layout 1200×800 (min 980×640); janela abre maximizada com controles do Windows e foco (`ViewportBuilder::with_maximized` + foco Win32 em `src/core/focus.rs`/`lib.rs`). F11 alterna tela cheia a pedido do usuário.
 - Barra superior: logo/versão, “Tarefas (N)”, botão “Elevar agora” ou badge Administrador/Sem elevação.
 - Barra de proteção (TopBottomPanel): badges compactos Defender/Tron/Jogos/Atualizações/Sistema; coleta em background (nunca PowerShell na thread da UI; cooldown 60 s; placeholder “verificando…”).
@@ -21,6 +21,9 @@
 - `TaskSummary` + pop-up global em `ui/mod.rs`: tarefas de todas as views; arrastável, fixável (“manter na tela”), minimizar/expandir, Cancelar por tarefa; botão “Tarefas (N)” no topo.
 - `Toasts` (ok/err; tocam som de conclusão via `sound::play_completion`), `LogView` (monospace, limite de linhas).
 - Aplicativos: busca por nome/editor/versão, lista rolável com contagem e painel de detalhes; rótulo visível de “somente leitura” enquanto não existir fluxo de desinstalação/quarentena validado.
+- Configurações: agrupar os cartões sob “Integrações”, “Atualizações”, “Aparência e sons” e “Dados locais”; exibir caminhos em fonte monoespaçada truncada com tooltip para o caminho integral. Backup omite segredos por padrão; qualquer opção de incluir DPAPI deve dizer que só pode ser decifrada pelo mesmo usuário Windows e pela mesma máquina.
+- Programa de inicialização: busca sem rótulo redundante (nome acessível mantido), filtros com alvo mínimo de 32 px e um único aviso âmbar, sem hint duplicado, quando não há itens legíveis.
+- Preview: a barra superior e linhas de entrada devem quebrar; largura mínima de 980 px; não usar alturas mágicas calculadas. Manter foco visível, campos escuros e texto de apoio >=12,5 px. Resultados de scans usam abas/pílulas com seleção clara, veredito em badge e ações fora dos detalhes recolhíveis.
 - `selectable_labels=false` global: textos estáticos não são selecionáveis/interativos.
 
 ## Padrões de conteúdo

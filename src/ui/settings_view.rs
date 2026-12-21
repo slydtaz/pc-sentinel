@@ -433,6 +433,7 @@ impl SettingsView {
                 ui.add_space(8.0);
             }
 
+            section_heading(ui, "Integrações");
             self.vt_card(ui, cfg, toasts);
             ui.add_space(10.0);
 
@@ -463,12 +464,12 @@ impl SettingsView {
                 ui.horizontal(|ui| {
                     ui.label("Orçamento diário:");
                     ui.add(egui::TextEdit::singleline(&mut self.budget).desired_width(64.0));
-                    ui.label(RichText::new("consultas/dia por chave (padrão 450)").color(MUTED).size(12.0));
+                    ui.label(RichText::new("consultas/dia por chave (padrão 450)").color(MUTED).size(12.5));
                 });
                 ui.horizontal(|ui| {
                     ui.label("Teto por scan de jogo:");
                     ui.add(egui::TextEdit::singleline(&mut self.cap).desired_width(64.0));
-                    ui.label(RichText::new("consultas (padrão 250)").color(MUTED).size(12.0));
+                    ui.label(RichText::new("consultas (padrão 250)").color(MUTED).size(12.5));
                 });
                 widgets::switch_row(ui, "Permitir upload de arquivos até 32 MB (opt-in)", "Envia o conteúdo do arquivo ao VirusTotal quando o hash não é conhecido. Padrão: desligado — apenas hash SHA-256.", &mut self.allow_upload, "Só acontece se ligado aqui e confirmado no scan. Desligado: nada do conteúdo sai da máquina, só o hash.");
                 ui.add_space(4.0);
@@ -820,6 +821,7 @@ impl SettingsView {
             });
             ui.add_space(10.0);
 
+            section_heading(ui, "Atualizações");
             widgets::card(ui, "Atualizações do app", |ui| {
                 let mut auto_check = cfg.get_bool("auto_check_updates");
                 let r_check = widgets::switch_row(
@@ -885,6 +887,7 @@ impl SettingsView {
             });
             ui.add_space(10.0);
 
+            section_heading(ui, "Aparência e sons");
             widgets::card(ui, "Sons", |ui| {
                 let mut enabled = self.sound_enabled;
                 let r = widgets::switch_row(
@@ -996,10 +999,26 @@ impl SettingsView {
             });
             ui.add_space(10.0);
 
+            section_heading(ui, "Dados locais");
             widgets::card(ui, "Dados e relatórios", |ui| {
-                widgets::kv(ui, "Dados:", &paths::data_dir().display().to_string());
-                widgets::kv(ui, "Config:", &paths::config_path().display().to_string());
-                ui.label(RichText::new(paths::migration_status()).color(MUTED).size(11.5));
+                for (label, path) in [
+                    ("Dados:", paths::data_dir()),
+                    ("Config:", paths::config_path()),
+                ] {
+                    let path = path.display().to_string();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(label).color(MUTED).size(12.5));
+                        ui.add_sized(
+                            [ui.available_width(), 18.0],
+                            egui::Label::new(
+                                RichText::new(&path).size(12.5).monospace(),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&path);
+                    });
+                }
+                ui.label(RichText::new(paths::migration_status()).color(MUTED).size(12.5));
                 ui.add_space(6.0);
                 ui.checkbox(&mut self.include_dpapi_backup, "Incluir blobs DPAPI cifrados no backup");
                 if self.include_dpapi_backup {
@@ -1076,9 +1095,9 @@ impl SettingsView {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&meta.label).strong().size(13.0));
                     match &secret_read {
-                        config::SecretRead::Missing => { ui.label(RichText::new("sem valor").color(WARN).size(12.0)); }
-                        config::SecretRead::Readable(secret) => { ui.label(RichText::new(config::mask_secret(secret)).color(MUTED).size(12.0)); }
-                        config::SecretRead::Unreadable => { ui.label(RichText::new("ilegível — re-digite").color(ERR).size(12.0)); }
+                        config::SecretRead::Missing => { ui.label(RichText::new("sem valor").color(WARN).size(12.5)); }
+                        config::SecretRead::Readable(secret) => { ui.label(RichText::new(config::mask_secret(secret)).color(MUTED).size(12.5)); }
+                        config::SecretRead::Unreadable => { ui.label(RichText::new("ilegível — re-digite").color(ERR).size(12.5)); }
                     }
                     let status = self.key_states.get(&meta.id).map(|(s, _)| s.clone());
                     key_badge(ui, status.as_deref());
@@ -1111,7 +1130,7 @@ impl SettingsView {
                     }
                 });
                 if let Some((_, detail)) = self.key_states.get(&meta.id) {
-                    ui.label(RichText::new(detail.clone()).color(MUTED).size(11.5));
+                    ui.label(RichText::new(detail.clone()).color(MUTED).size(12.5));
                 }
                 if matches!(
                     &secret_read,
@@ -1152,7 +1171,7 @@ impl SettingsView {
             }
 
             ui.add_space(6.0);
-            ui.label(RichText::new("Chaves ilegíveis permanecem listadas até serem substituídas ou removidas. O id e o estado de cota são preservados ao digitar a chave novamente.").color(MUTED).size(11.5));
+            ui.label(RichText::new("Chaves ilegíveis permanecem listadas até serem substituídas ou removidas. O id e o estado de cota são preservados ao digitar a chave novamente.").color(MUTED).size(12.5));
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add_enabled(
@@ -1299,6 +1318,17 @@ fn slot_for(cfg: &Config, id: &str) -> KeySlot {
         id: meta.id,
         label: meta.label,
     }
+}
+
+fn section_heading(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(title)
+            .size(14.0)
+            .strong()
+            .color(widgets::ACCENT),
+    );
+    ui.add_space(2.0);
 }
 
 /// Carimbo do arquivo (mtime em segundos, tamanho) para detectar mudancas externas.

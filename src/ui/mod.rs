@@ -286,7 +286,7 @@ impl eframe::App for App {
                     .inner_margin(egui::Margin::symmetric(16, 9)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if let Some(tex) = &self.logo {
                         ui.image((tex.id(), egui::vec2(24.0, 24.0)));
                         ui.add_space(2.0);
