@@ -170,7 +170,7 @@ Continuação de `2026-12-21-ui-react-continuacao.md` (que deixou o shell Tauri 
 
 #### Gates finais (saída literal resumida)
 - Web: `npx tsc --noEmit` — **exit 0, sem saída**; `npx vitest run` — **Test Files 5 passed (5), Tests 7 passed (7)**; `npx eslint .` — **0 errors, 5 warnings** (`react-refresh/only-export-components`); `npx vite build` — **✓ 2085 modules transformed; ✓ built in 16.20s**, aviso de chunk JS >500 kB.
-- Raiz: `cargo fmt --all -- --check` — **exit 0**; `cargo check --all-targets` — **Finished dev profile ... in 15.94s**, aviso preexistente `unused_mut` em `src/core/sound.rs:273`; `cargo clippy --all-targets` — **exit 0**, 41 warnings na lib e 63 na lib de teste (sugestões de lint); `cargo test --lib` — **280 passed; 0 failed; finished in 52.32s**.
+- Raiz: `cargo fmt --all -- --check` — **exit 0**; última execução de `cargo check --all-targets` — **Finished dev profile ... in 8.73s**, aviso `unused_mut` em `src/core/sound.rs:273`; `cargo clippy --all-targets` — **exit 0**, 41 warnings na lib e 63 na lib de teste (sugestões de lint); última execução de `cargo test --lib` — **280 passed; 0 failed; finished in 52.32s**.
 - Tauri: `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` — **exit 0**; `cargo check --manifest-path src-tauri/Cargo.toml --all-targets` — **Finished dev profile ... in 9.89s**; `cargo test --manifest-path src-tauri/tests-pure/Cargo.toml` — **9 passed; 0 failed; finished in 0.02s**.
 - Release: `cargo build --release --manifest-path src-tauri/Cargo.toml` — **Finished release profile [optimized] target(s) in 7m 34s**, com aviso linker `ld.exe: .rsrc merge failure: multiple non-default manifests`.
 
