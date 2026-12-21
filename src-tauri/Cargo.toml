@@ -1,6 +1,6 @@
 [package]
 name = "pc-sentinel-desktop"
-version = "1.4.0-beta.1"
+version = "1.4.0-beta.2"
 edition = "2021"
 rust-version = "1.90"
 description = "PC Sentinel - interface React (Tauri 2) sobre o core Rust do pc-sentinel."
