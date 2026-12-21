@@ -33,6 +33,7 @@ cargo build --release             # gera target/release/pc-sentinel.exe
   ```
 - Toolchain: a máquina de desenvolvimento usa **GNU** (`stable-x86_64-pc-windows-gnu`); o `tauri-build` gera o recurso de ícone/versão com `windres` (mingw-w64) e copia o `WebView2Loader.dll` para `target/release/`.
 - `src-tauri/Cargo.lock` deve ser versionado junto (binário com versões fixadas: `tauri =2.12.5`, `tauri-build =2.7.4`).
+- Os testes puros de conversão do shell também rodam sem carregar WebView2: `cargo test --manifest-path src-tauri/tests-pure/Cargo.toml`. O workspace Tauri completo ainda pode falhar ao iniciar seus testes GNU com `0xc0000139` por dependências nativas do WebView2.
 - Esta etapa **não** empacota instalador (`bundle.active = false`): não há `.msi`/`.exe` de instalação nem job de CI para Node/Tauri.
 
 - Última contagem conhecida: **260+ testes** (ver relatório de release em `relatorios/`). Algumas edições finais de UI foram validadas só com `cargo check` + `cargo build --release` por economia de tempo — rode a suíte completa no próximo PR.

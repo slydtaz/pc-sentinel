@@ -28,7 +28,7 @@
 ## Atualizações e auto-update
 - `updates.rs`: checkers paralelos com prazo; `updates_last.json` + relatório Markdown; itens Hydra por linhagem; PC Sentinel pela lista de releases com canal beta (`update_beta_channel`); timestamp formatado local.
 - `selfupdate.rs`: `parse_releases`, `pick_release(beta)`, `find_exe_asset`/`find_checksum_asset`, `validate_asset_url`, `parse_checksum`, `download_verified` (streaming, limite 100 MB, SHA-256), `stage_apply_script` (PowerShell desacoplado: espera PID, backup, cópia, relaunch, restauração), `launch_apply_script`.
-- Central: card de auto-update do PC Sentinel; card “Atualizar componentes” com Tron (download/instalação) e assinaturas do Defender (admin); aviso explícito de que Hydra não é atualizado e PowerShell/Rust/Windows são informativos.
+- Atualizações na UI React: Tron pode ser baixado da fonte oficial e instalado com confirmação digitada, SHA-256 e backup gerenciado; o PC Sentinel usa `core::selfupdate` (release do canal escolhido, URL oficial, SHA-256, script de backup/restart) e exige confirmação digitada. A aplicação do app só aceita um asset cujo nome corresponda ao executável atual; releases sem `pc-sentinel-desktop.exe` ficam indisponíveis, sem substituir a UI Tauri por outro binário. Hydra é atualizado pelo launcher; PowerShell/Rust/Windows são informativos.
 
 ## Caminhos e sons
 - Caminhos: configs `tron_auto_detect`, `hydra_auto_detect`, `hydra_games_auto_dirs` (default true) + `tron_path`, `hydra_manual_path`, `hydra_games_dirs`. Configurações mostra status detectado/não encontrado em background; com auto ON campos manuais ficam desabilitados; OFF habilita campo + “Alterar…” (seletor nativo WinForms via PowerShell em thread; `parse_picker_output` testado; fallback manual).

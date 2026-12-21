@@ -157,3 +157,25 @@ Continuação de `2026-12-21-ui-react-continuacao.md` (que deixou o shell Tauri 
 - Release Tauri reconstruido (`cargo build --release --manifest-path src-tauri/Cargo.toml`, 14m07s, binario em `src-tauri/target/release/pc-sentinel-desktop.exe`, aviso de linker sobre manifest preexistente). Artefato atualizado em `artifacts/pc-sentinel-desktop-v1.4.0-beta.1.exe`: 13.458.944 bytes, SHA-256 `126eb01ec3d508e37f428a106404bbbfc1b7e8d1e44df0733ec9fbed295e1b98`.
 - Smoke test do artefato novo com `PCSENTINEL_DATA_DIR` temporario: processo permaneceu vivo e respondendo em 6 s, janela `PC Sentinel`, encerrado em seguida sem tocar no app instalado.
 - Pendente conhecido: `cargo test --manifest-path src-tauri/Cargo.toml --lib` continua sem iniciar no GNU (`0xc0000139 STATUS_ENTRYPOINT_NOT_FOUND`; 8 testes de conversao nao executados). Aplicacao automatica de atualizacoes do app e download do Tron seguem sem comando real (UI nao simula sucesso).
+
+### Continuação final — auditoria React, atualizações e gates (2026-12-21)
+
+#### Mudanças
+- Auditoria das ações React contra `src-tauri/src/commands.rs` e `src/lib/ipc.ts`: **Elevar agora**, atualizar inventário, analisar temporários, saúde/referência/comparação do Booster, testar som, abrir dados, abrir pasta/relatórios de jogos e demais operações já ligadas usam comandos reais com tratamento de erro. Removido o botão “Limpar resultado”, que só emitia toast e não alterava estado.
+- `TronScreen`: “Mostrar pasta” chama `tron_open_folder`; atualização é oferecida na aba Atualizações e exige `CONFIRMAR`. O comando verifica admin e usa `core::tron_update::fetch_latest_tron` + `install_latest_tron` (origem oficial, SHA-256, extração e backup gerenciado).
+- Atualização do app: `app_update_apply` exige `CONFIRMAR`, lê o canal salvo e usa `core::selfupdate` para release SemVer superior, URL oficial, SHA-256, backup, helper e restart. O asset precisa ter o mesmo nome do executável atual (`pc-sentinel-desktop.exe`); sem asset compatível a ação falha com mensagem clara e não substitui o shell por outro binário.
+- O shell Tauri reporta sua própria versão de pacote (`1.4.0-beta.1`) nas telas e na comparação do PC Sentinel; o core embutido permanece `1.3.0-beta.3`.
+- Removido `uninstall` de `InstalledApp`, fixtures, DTO Rust e mapeamento. A tela Aplicativos explicita que só mostra metadados de registro e não lê `UninstallString`.
+- Os testes puros de `src-tauri/src/tests.rs` foram isolados em `src-tauri/tests-pure`, sem linkar a camada Tauri/WebView2. O runner GNU anterior terminava com `0xc0000139 STATUS_ENTRYPOINT_NOT_FOUND`; o harness separado executa os **9** testes normalmente.
+
+#### Gates finais (saída literal resumida)
+- Web: `npx tsc --noEmit` — **exit 0, sem saída**; `npx vitest run` — **Test Files 5 passed (5), Tests 7 passed (7)**; `npx eslint .` — **0 errors, 5 warnings** (`react-refresh/only-export-components`); `npx vite build` — **✓ 2085 modules transformed; ✓ built in 16.20s**, aviso de chunk JS >500 kB.
+- Raiz: `cargo fmt --all -- --check` — **exit 0**; `cargo check --all-targets` — **Finished dev profile ... in 15.94s**, aviso preexistente `unused_mut` em `src/core/sound.rs:273`; `cargo clippy --all-targets` — **exit 0**, 41 warnings na lib e 63 na lib de teste (sugestões de lint); `cargo test --lib` — **280 passed; 0 failed; finished in 52.32s**.
+- Tauri: `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` — **exit 0**; `cargo check --manifest-path src-tauri/Cargo.toml --all-targets` — **Finished dev profile ... in 9.89s**; `cargo test --manifest-path src-tauri/tests-pure/Cargo.toml` — **9 passed; 0 failed; finished in 0.02s**.
+- Release: `cargo build --release --manifest-path src-tauri/Cargo.toml` — **Finished release profile [optimized] target(s) in 7m 34s**, com aviso linker `ld.exe: .rsrc merge failure: multiple non-default manifests`.
+
+#### Executável e smoke test
+- Saída efetiva: `src-tauri/target/release/pc-sentinel-desktop.exe`.
+- Cópia: `artifacts/pc-sentinel-desktop-v1.4.0-beta.1.exe` (**13.594.624 bytes**, SHA-256 `AA610A03B1849690B8F02DD82DF0BEF6D9CDA055AD2A3670511EE2AA225416AF`); `WebView2Loader.dll` presente ao lado.
+- Smoke com `PCSENTINEL_DATA_DIR` temporário: após 6 s `PID=1524`, `HasExited=False`, `WindowTitle=PC Sentinel`, `Responding=True`; processo encerrado com `Stop-Process`. Nenhuma instalação foi feita.
+- Não foi executado download real de release do PC Sentinel nem instalação real do Tron durante a validação. A aplicação do PC Sentinel só funcionará quando o release oficial tiver checksum e asset com o nome exato `pc-sentinel-desktop.exe`; a presença desse asset não foi validada nesta execução.
