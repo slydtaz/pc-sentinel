@@ -1,0 +1,38 @@
+[package]
+name = "pc-sentinel-desktop"
+version = "1.4.0-beta.1"
+edition = "2021"
+rust-version = "1.90"
+description = "PC Sentinel - interface React (Tauri 2) sobre o core Rust do pc-sentinel."
+license = "MIT"
+repository = "https://github.com/slydtaz/pc-sentinel"
+
+[lib]
+name = "pc_sentinel_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pc-sentinel-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "=2.7.4", features = [] }
+
+[dependencies]
+# Versoes fixadas: e o conjunto testado nesta build (cache local do cargo).
+tauri = { version = "=2.12.5", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["clock", "serde"] }
+winreg = "0.52"
+pc-sentinel = { path = ".." }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Workspace proprio: o `src-tauri` nao faz parte do pacote raiz `pc-sentinel`
+# (o app egui continua intacto e compilando como antes).
+[workspace]
