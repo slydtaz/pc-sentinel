@@ -160,7 +160,7 @@ export function TronScreen({ admin }: { admin: boolean }) {
         description="Detecção local, plano e execução. O app também pode baixar/atualizar o Tron oficial com verificação SHA-256 + 7-Zip."
         actions={
           <>
-            <Button variant="secondary" onClick={() => toast.push({ title: 'Pasta do Tron', description: data.folder, tone: 'info' })}>
+            <Button variant="secondary" onClick={() => void ipc.tronOpenFolder().then(() => toast.ok('Pasta do Tron aberta', data.folder)).catch((cause: unknown) => toast.err('Não foi possível abrir a pasta do Tron', cause instanceof Error ? cause.message : String(cause)))}>
               <FolderOpen /> Mostrar pasta
             </Button>
             <Button variant="primary" disabled={!admin} onClick={() => setConfirmStart(true)}>
@@ -187,18 +187,7 @@ export function TronScreen({ admin }: { admin: boolean }) {
             </p>
           </div>
           {data.updateAvailable && (
-            <Button
-              variant="primary"
-              onClick={() =>
-                toast.push({
-                  title: 'Atualização do Tron ainda não conectada',
-                  description: 'A verificação de release e o SHA-256 ficam para a próxima etapa; nada foi baixado.',
-                  tone: 'warn',
-                })
-              }
-            >
-              Baixar e atualizar v{data.updateAvailable}
-            </Button>
+            <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>A aplicação está disponível na aba Atualizações, com confirmação e validação SHA-256.</span>
           )}
         </div>
       </Card>

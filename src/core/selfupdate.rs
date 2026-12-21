@@ -360,11 +360,27 @@ pub fn stage_apply_script(
     current_pid: u32,
     dest_dir: &Path,
 ) -> Result<PathBuf, String> {
+    stage_apply_script_for_version(
+        new_exe,
+        current_exe,
+        current_pid,
+        dest_dir,
+        &crate::core::paths::app_version(),
+    )
+}
+
+/// Variante que permite ao shell passar a versao do pacote desktop.
+pub fn stage_apply_script_for_version(
+    new_exe: &Path,
+    current_exe: &Path,
+    current_pid: u32,
+    dest_dir: &Path,
+    current_version: &str,
+) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dest_dir).map_err(|e| format!("criar pasta de updates: {e}"))?;
     let script_path = dest_dir.join("aplicar-atualizacao.ps1");
     let log_path = dest_dir.join("update.log");
-    let versao = crate::core::paths::app_version();
-    let backup = dest_dir.join(format!("backup-pc-sentinel-{versao}.exe"));
+    let backup = dest_dir.join(format!("backup-pc-sentinel-{current_version}.exe"));
     let script = format!(
         r#"$ErrorActionPreference = 'Stop'
 $log = '{log}'
@@ -433,6 +449,58 @@ pub fn launch_apply_script(script_path: &Path) -> Result<(), String> {
     cmd.spawn()
         .map(|_| ())
         .map_err(|e| format!("não foi possível iniciar a atualização: {e}"))
+}
+
+/// Baixa, valida e agenda a aplicacao da maior versao do canal escolhido.
+/// A chamada apenas e feita apos a confirmacao digitada na camada de UI.
+pub fn apply_latest(beta: bool, installed_version: &str) -> Result<(String, String), String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(60))
+        .build();
+    let url = format!("https://api.github.com/repos/{OFFICIAL_REPO}/releases?per_page=30");
+    let response = agent
+        .get(&url)
+        .set("User-Agent", "pc-sentinel/1.4")
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| format!("falha ao consultar releases oficiais: {e}"))?;
+    let releases_json: serde_json::Value = response
+        .into_json()
+        .map_err(|e| format!("resposta de releases ilegivel: {e}"))?;
+    let releases = parse_releases(&releases_json);
+    let release = pick_release(&releases, beta)
+        .ok_or_else(|| "nenhum release válido encontrado para o canal selecionado".to_string())?;
+    let current =
+        std::env::current_exe().map_err(|e| format!("localizar executável atual: {e}"))?;
+    let current_name = current
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("não foi possível identificar o nome do executável atual")?;
+    let exe = release
+        .assets
+        .iter()
+        .find(|asset| asset.name.eq_ignore_ascii_case(current_name))
+        .ok_or_else(|| format!("o release não contém o executável compatível {current_name}"))?;
+    let installed = parse_semver(installed_version).ok_or("versão instalada inválida")?;
+    let offered = parse_semver(&release.tag).ok_or("versão do release inválida")?;
+    if compare_semver(&offered, &installed) != std::cmp::Ordering::Greater {
+        return Err(format!(
+            "nenhum release mais novo que {installed_version} está disponível"
+        ));
+    }
+    let checksum = find_checksum_asset(release).ok_or("o release não contém SHA256SUMS.txt")?;
+    validate_asset_url(&exe.url)?;
+    validate_asset_url(&checksum.url)?;
+    let outcome = download_verified(exe, checksum, &updates_dir())?;
+    let script = stage_apply_script_for_version(
+        &outcome.path,
+        &current,
+        std::process::id(),
+        &updates_dir(),
+        installed_version,
+    )?;
+    launch_apply_script(&script)?;
+    Ok((release.tag.clone(), outcome.sha256))
 }
 
 #[cfg(test)]

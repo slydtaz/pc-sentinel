@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   CardHeader,
+  ConfirmDialog,
   ErrorState,
   Hint,
   ListBox,
@@ -17,10 +18,12 @@ import {
 import { ipc, type UpdatesSnapshot } from '../../lib/ipc';
 import { useAsync } from '../../lib/useAsync';
 
-export function UpdatesScreen() {
+export function UpdatesScreen({ admin }: { admin: boolean }) {
   const { data, error, reload } = useAsync<UpdatesSnapshot>(useCallback(() => ipc.updates(), []));
   const toast = useToast();
   const [checking, setChecking] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [pendingUpdate, setPendingUpdate] = useState<'tron' | 'pc_sentinel' | null>(null);
 
   if (error) return <ErrorState description={error} onRetry={reload} />;
   if (!data) {
@@ -43,6 +46,24 @@ export function UpdatesScreen() {
       toast.err('Falha ao verificar atualizações', cause instanceof Error ? cause.message : String(cause));
     } finally {
       setChecking(false);
+    }
+  };
+
+  const apply = async () => {
+    if (!pendingUpdate) return;
+    const target = pendingUpdate;
+    setApplying(true);
+    try {
+      const result = target === 'tron'
+        ? await ipc.tronUpdateInstall('CONFIRMAR')
+        : await ipc.appUpdateApply('CONFIRMAR');
+      toast.ok(result.title, result.description);
+      setPendingUpdate(null);
+      if (target === 'tron') reload();
+    } catch (cause) {
+      toast.err('Falha ao aplicar atualização', cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setApplying(false);
     }
   };
 
@@ -75,7 +96,13 @@ export function UpdatesScreen() {
               </div>
               <div className="row">
                 <StatusPill tone={component.tone}>{component.status}</StatusPill>
-                <Badge tone="neutral">{component.action ?? 'sem aplicação nesta build'}</Badge>
+                {component.tone === 'warn' && component.latest !== '' && component.latest !== component.current && component.id === 'tron' && (
+                  <Button size="sm" variant="primary" disabled={!admin || applying} onClick={() => setPendingUpdate('tron')}>Atualizar Tron</Button>
+                )}
+                {component.tone === 'warn' && component.latest !== '' && component.latest !== component.current && component.id === 'pc_sentinel' && (
+                  <Button size="sm" variant="primary" disabled={applying} onClick={() => setPendingUpdate('pc_sentinel')}>Atualizar app</Button>
+                )}
+                {component.id !== 'tron' && component.id !== 'pc_sentinel' && <Badge tone="neutral">{component.action ?? 'sem aplicação disponível'}</Badge>}
               </div>
             </div>
           ))}
@@ -124,10 +151,21 @@ export function UpdatesScreen() {
           />
           <div className="row" style={{ marginTop: 'var(--space-4)' }}>
             <Badge tone="ok"><CheckCircle2 aria-hidden="true" /> Nada foi alterado</Badge>
-            <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>Esta build apenas verifica versões: não baixa nem aplica atualizações.</span>
+            <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>Tron e PC Sentinel usam seus fluxos oficiais com SHA-256 e confirmação digitada. Hydra é atualizado pelo próprio launcher; os demais itens são informativos.</span>
           </div>
         </Card>
       </div>
+      <ConfirmDialog
+        open={pendingUpdate !== null}
+        onOpenChange={(open) => !open && setPendingUpdate(null)}
+        title={pendingUpdate === 'tron' ? 'Atualizar TronScript?' : 'Atualizar PC Sentinel?'}
+        description={pendingUpdate === 'tron'
+          ? 'O pacote será baixado da fonte oficial, validado por SHA-256 e instalado na pasta gerenciada. A instalação anterior será preservada como backup.'
+          : 'O executável será baixado do repositório oficial e validado por SHA-256. O app será fechado, substituído com backup e reaberto.'}
+        confirmation="CONFIRMAR"
+        confirmLabel={applying ? 'Aplicando…' : 'Baixar e aplicar'}
+        onConfirm={() => void apply()}
+      />
     </div>
   );
 }

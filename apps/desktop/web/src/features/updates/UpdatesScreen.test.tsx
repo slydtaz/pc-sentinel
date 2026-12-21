@@ -10,7 +10,7 @@ function renderUpdates() {
       <ToastProvider>
         <TooltipProvider>
           <TasksProvider>
-            <UpdatesScreen />
+            <UpdatesScreen admin={true} />
           </TasksProvider>
         </TooltipProvider>
       </ToastProvider>
@@ -19,15 +19,14 @@ function renderUpdates() {
 }
 
 describe('UpdatesScreen', () => {
-  it('mostra versões sem oferecer aplicação automática', async () => {
+  it('mostra versões e ações seguras disponíveis', async () => {
     renderUpdates();
 
     await waitFor(() => expect(screen.getAllByText('TronScript').length).toBeGreaterThan(0));
 
-    expect(screen.getAllByText('sem aplicação nesta build').length).toBeGreaterThan(0);
-    expect(screen.queryByRole('button', { name: /Baixar e aplicar/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Baixar e atualizar/i })).not.toBeInTheDocument();
-    expect(screen.getByText(/Esta build apenas verifica versões/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Atualizar Tron/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Atualizar app/i })).toBeInTheDocument();
+    expect(screen.getByText(/SHA-256 e confirmação digitada/i)).toBeInTheDocument();
   });
 
   it('verifica versões sem baixar nem aplicar nada', async () => {
@@ -39,8 +38,8 @@ describe('UpdatesScreen', () => {
     fireEvent.click(screen.getByRole('button', { name: /Verificar agora/i }));
 
     await waitFor(() =>
-      expect(screen.getByText(/nenhuma alteração foi aplicada/i)).toBeInTheDocument(),
+      expect(screen.getByText(/Última verificação atualizada/i)).toBeInTheDocument(),
     );
-    expect(screen.getByText(/não baixa nem aplica atualizações/i)).toBeInTheDocument();
+    expect(screen.getByText(/Tron e PC Sentinel usam seus fluxos oficiais/i)).toBeInTheDocument();
   });
 });

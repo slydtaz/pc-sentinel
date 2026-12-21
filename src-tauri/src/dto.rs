@@ -473,8 +473,6 @@ pub struct InstalledApp {
     pub scope: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_mb: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub uninstall: Option<String>,
 }
 
 // -------------------------------- backup --------------------------------

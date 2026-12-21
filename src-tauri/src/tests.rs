@@ -173,8 +173,7 @@ fn inventario_mapeia_escopo_e_tamanho() {
     assert_eq!(mapped.len(), 1);
     assert_eq!(mapped[0].scope, "Máquina");
     assert_eq!(mapped[0].size_mb, Some(2.0));
-    // O core nao le `UninstallString`: o campo fica ausente (interface somente leitura).
-    assert!(mapped[0].uninstall.is_none());
+    // O contrato nao expoe `UninstallString`: a interface e somente leitura.
 }
 
 #[test]

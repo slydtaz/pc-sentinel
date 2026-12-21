@@ -38,7 +38,7 @@ function SentinelApp() {
       {tab === 'windows' && <WindowsScreen admin={admin} />}
       {tab === 'booster' && <BoosterScreen admin={admin} />}
       {tab === 'games' && <GamesScreen />}
-      {tab === 'updates' && <UpdatesScreen />}
+      {tab === 'updates' && <UpdatesScreen admin={admin} />}
       {tab === 'apps' && <AppsScreen />}
       {tab === 'settings' && <SettingsScreen appInfo={appInfo.data} />}
     </AppShell>

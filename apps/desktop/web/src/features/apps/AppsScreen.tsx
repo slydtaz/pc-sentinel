@@ -111,11 +111,9 @@ export function AppsScreen() {
               <KeyValue label="Escopo" value={selected.scope} />
               <KeyValue label="Tamanho estimado" value={selected.sizeMb !== undefined ? `${selected.sizeMb} MB` : 'não informado'} />
               <KeyValue label="ID" value={<span className="mono">{selected.id}</span>} />
-              <KeyValue label="Desinstalador registrado" value={selected.uninstall ? <span className="mono">{selected.uninstall}</span> : 'não informado'} />
             </KeyValueList>
             <Hint tone="warn">
-              O inventário nunca executa o desinstalador. Desinstalação completa e remoção de restos entram em uma fase futura com
-              confirmação, recibos e quarentena reversível.
+              Esta tela apresenta somente metadados de registro. O app não lê UninstallString nem executa comandos de desinstalação.
             </Hint>
             <Button variant="secondary" onClick={() => setSelected(null)}>
               <ExternalLink /> Fechar detalhes

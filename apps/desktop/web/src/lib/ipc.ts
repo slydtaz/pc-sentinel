@@ -174,7 +174,6 @@ export type InstalledApp = {
   version: string;
   scope: 'Usuário' | 'Máquina';
   sizeMb?: number;
-  uninstall?: string;
 };
 
 export type BackupResult = { path: string };
@@ -235,7 +234,7 @@ let demoSettings: SettingsSnapshot = {
 };
 
 const demoApps: InstalledApp[] = [
-  { id: '7zip', name: '7-Zip 24.09 (x64)', publisher: 'Igor Pavlov', version: '24.09', scope: 'Máquina', sizeMb: 6, uninstall: '"C:\\Program Files\\7-Zip\\Uninstall.exe"' },
+  { id: '7zip', name: '7-Zip 24.09 (x64)', publisher: 'Igor Pavlov', version: '24.09', scope: 'Máquina', sizeMb: 6 },
   { id: 'steam', name: 'Steam', publisher: 'Valve Corporation', version: '2.10.91.91', scope: 'Máquina', sizeMb: 1280 },
   { id: 'hydra', name: 'Hydra Launcher', publisher: 'Los Broxas', version: '4.4.3', scope: 'Usuário', sizeMb: 312 },
   { id: 'vscode', name: 'Microsoft Visual Studio Code', publisher: 'Microsoft Corporation', version: '1.99.0', scope: 'Usuário', sizeMb: 420 },
@@ -372,6 +371,7 @@ const demoUpdates: UpdatesSnapshot = {
   lastCheck: '20/12/2026 18:45',
   components: [
     { id: 'tron', name: 'TronScript', current: '12.0.8', latest: '13.0.0', status: 'Atualização disponível', tone: 'warn', note: 'A aplicação de atualizações ainda não está conectada nesta build.' },
+    { id: 'pc_sentinel', name: 'PC Sentinel (este app)', current: '1.4.0-beta.1', latest: '1.4.0-beta.2', status: 'Atualização disponível', tone: 'warn', note: 'Prévia: a atualização real funciona apenas no app desktop.' },
     { id: 'defender', name: 'Definições do Defender', current: '1.427.0', latest: '1.427.0', status: 'Em dia', tone: 'ok' },
     { id: 'hydra-neo', name: 'Hydra Neo (nativo)', current: '5.0.2', latest: '5.0.3', status: 'Atualização disponível', tone: 'warn', note: 'Atualize pelo próprio launcher.' },
     { id: 'hydra-electron', name: 'Hydra Launcher (Electron)', current: '4.4.3', latest: '4.4.3', status: 'Em dia', tone: 'ok', note: 'Atualize pelo próprio launcher.' },
@@ -514,6 +514,12 @@ function demoCall<T>(command: string, args?: Record<string, unknown>): Promise<T
         return true;
       case 'app_play_sound':
         return true;
+      case 'tron_update_install':
+        return { ok: true, title: 'Prévia indisponível', description: 'A instalação do Tron só está disponível no app desktop.' };
+      case 'app_update_apply':
+        return { ok: true, title: 'Prévia indisponível', description: 'A atualização do app só está disponível no app desktop.' };
+      case 'tron_open_folder':
+        return true;
       case 'system_ready':
         return true;
       default:
@@ -542,6 +548,9 @@ export const ipc = {
   tronStart: (profile: string, dryRun: boolean) => call<TronStartResult>('tron_start', { profile, dryRun }),
   tronLogTail: (offset: number) => call<TronLogTail>('tron_log_tail', { offset }),
   tronSaveProfile: (profile: string, selection: ScanOptionsMap) => call<TronSnapshot>('tron_save_profile', { profile, selection }),
+  tronOpenFolder: () => call<boolean>('tron_open_folder'),
+  tronUpdateInstall: (confirmation: string) => call<ActionResult>('tron_update_install', { confirmation }),
+  appUpdateApply: (confirmation: string) => call<ActionResult>('app_update_apply', { confirmation }),
   gamesOpenFolder: (gameId: string) => call<boolean>('games_open_folder', { gameId }),
   appOpenReportsDir: () => call<boolean>('app_open_reports_dir'),
   windows: () => call<WindowsSnapshot>('windows_snapshot'),

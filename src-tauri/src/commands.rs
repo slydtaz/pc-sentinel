@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager, State};
 use pc_sentinel::core::config::Config;
 use pc_sentinel::core::{
     booster, health_snapshots, hydra, hydra_cleanup, paths, proc, protection, safety, scanners,
-    startup, tron, uninstaller, updates, virustotal, windows_tools,
+    selfupdate, startup, tron, tron_update, uninstaller, updates, virustotal, windows_tools,
 };
 
 use crate::dto::*;
@@ -87,7 +87,7 @@ fn pending_reboot() -> Option<bool> {
 #[tauri::command]
 pub fn app_info() -> AppInfo {
     AppInfo {
-        version: paths::app_version().to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
         admin: proc::is_admin(),
         data_dir: paths::data_dir().to_string_lossy().to_string(),
         config_path: paths::config_path().to_string_lossy().to_string(),
@@ -861,6 +861,76 @@ pub async fn updates_check(state: State<'_, AppState>) -> CmdResult<UpdatesSnaps
         Ok(mapping::updates_snapshot(saved.as_ref()))
     })
     .await
+}
+
+/// Instala a versao oficial mais recente do Tron apos confirmacao digitada.
+#[tauri::command]
+pub async fn tron_update_install(confirmation: String) -> CmdResult<ActionResult> {
+    if confirmation != "CONFIRMAR" {
+        return Err("Confirmação inválida: digite CONFIRMAR para atualizar o Tron.".into());
+    }
+    if !proc::is_admin() {
+        return Err(
+            "A atualização do Tron exige administrador. Eleve o app pelo botão no topo.".into(),
+        );
+    }
+    blocking(move || {
+        let release = tron_update::fetch_latest_tron()?;
+        let mut progress = |_done: u64, _total: u64, _detail: &str| {};
+        let mut log = |_line: &str| {};
+        let installed = tron_update::install_latest_tron(&release, None, &mut progress, &mut log)?;
+        Ok(ActionResult {
+            ok: true,
+            title: format!("TronScript v{} instalado", installed.version),
+            description: format!(
+                "Pacote instalado após validação SHA-256 {}.",
+                installed.sha256
+            ),
+        })
+    })
+    .await
+}
+
+/// Abre no Explorador a pasta do Tron descoberta pelo core.
+#[tauri::command]
+pub async fn tron_open_folder(app: AppHandle) -> CmdResult<bool> {
+    blocking(move || {
+        let cfg = config_copy(&app);
+        let info =
+            tron::discover(Some(&cfg)).ok_or_else(|| "TronScript não encontrado.".to_string())?;
+        let dir = info.root;
+        if !dir.is_dir() {
+            return Err("A pasta descoberta do Tron não existe mais.".into());
+        }
+        hydra::open_folder(&dir)?;
+        Ok(true)
+    })
+    .await
+}
+
+/// Baixa e valida o PC Sentinel oficial e agenda a substituição após fechar.
+#[tauri::command]
+pub async fn app_update_apply(app: AppHandle, confirmation: String) -> CmdResult<ActionResult> {
+    if confirmation != "CONFIRMAR" {
+        return Err("Confirmação inválida: digite CONFIRMAR para atualizar o PC Sentinel.".into());
+    }
+    let beta = lock_config(&app.state::<AppState>()).get_bool("update_beta_channel");
+    let result =
+        blocking(move || selfupdate::apply_latest(beta, env!("CARGO_PKG_VERSION"))).await?;
+    app.state::<AppState>()
+        .close_confirmed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    proc::kill_all_children();
+    if let Some(window) = app.get_webview_window("main") {
+        window.destroy().map_err(|e| {
+            format!("atualização baixada e verificada, mas não foi possível fechar a janela: {e}")
+        })?;
+    }
+    Ok(ActionResult {
+        ok: true,
+        title: format!("Atualização {} validada", result.0),
+        description: format!("SHA-256 {}. O app será substituído e reaberto.", result.1),
+    })
 }
 
 /// Resultado do teste de uma chave do VirusTotal.

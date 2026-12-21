@@ -257,9 +257,6 @@ export function GamesScreen() {
                     >
                       <FolderOpen /> Abrir relatórios
                     </Button>
-                    <Button size="sm" variant="ghost" onClick={() => toast.push({ title: 'Resultado limpo da tela', description: 'O relatório continua salvo em data/reports.', tone: 'info' })}>
-                      Limpar resultado
-                    </Button>
                   </div>
                 </div>
                 <div className="pill-row">

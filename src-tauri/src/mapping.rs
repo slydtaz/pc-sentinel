@@ -605,30 +605,69 @@ pub fn updates_snapshot(report: Option<&UpdatesReport>) -> UpdatesSnapshot {
     let mut components = Vec::new();
     let mut details = Vec::new();
     for item in &report.items {
-        let tone = update_tone(&item.status);
+        let app_current = env!("CARGO_PKG_VERSION");
+        let app_has_update = item.id == "pc_sentinel"
+            && pc_sentinel::core::selfupdate::parse_semver(&item.disponivel)
+                .zip(pc_sentinel::core::selfupdate::parse_semver(app_current))
+                .is_some_and(|(latest, current)| {
+                    pc_sentinel::core::selfupdate::compare_semver(&latest, &current)
+                        == std::cmp::Ordering::Greater
+                });
+        let tone = if item.id == "pc_sentinel" && !app_has_update && !item.disponivel.is_empty() {
+            Tone::Ok
+        } else {
+            update_tone(&item.status)
+        };
+        let current = if item.id == "pc_sentinel" {
+            app_current.to_string()
+        } else {
+            item.instalado.clone()
+        };
+        let status = if item.id == "pc_sentinel" && !app_has_update && !item.disponivel.is_empty() {
+            "Em dia".to_string()
+        } else {
+            item.badge().to_string()
+        };
         let note = if item.id.starts_with("hydra") {
             Some("Atualize pelo proprio launcher.".to_string())
+        } else if item.id == "pc_sentinel" && tone != Tone::Warn {
+            Some("Sem atualizacao aplicavel no canal selecionado.".to_string())
+        } else if item.id == "pc_sentinel" {
+            Some(
+                "O executavel oficial sera validado por SHA-256 antes da substituicao.".to_string(),
+            )
+        } else if item.id == "tron" && tone == Tone::Warn {
+            Some(
+                "Instalacao oficial com verificacao SHA-256 e backup da versao gerenciada."
+                    .to_string(),
+            )
         } else if item.status == "atualizacao_disponivel" || item.status == "desatualizado" {
-            Some("A aplicacao de atualizacoes ainda nao esta conectada nesta build.".to_string())
+            Some("Este componente nao tem aplicacao automatica segura pelo app.".to_string())
         } else {
             None
         };
         components.push(UpdateComponent {
             id: item.id.clone(),
             name: item.nome.clone(),
-            current: item.instalado.clone(),
+            current: current.clone(),
             latest: item.disponivel.clone(),
-            status: item.badge().to_string(),
+            status,
             tone,
-            // Nenhuma acao de aplicacao esta exposta: o app ainda nao baixa e
-            // substitui componentes (exigiria confirmacao e validacao de hash).
-            action: None,
+            action: if item.id == "tron" || item.id == "pc_sentinel" {
+                Some("aplicação disponível".into())
+            } else {
+                None
+            },
             note,
         });
         details.push(UpdateDetail {
             id: item.id.clone(),
             name: item.nome.clone(),
-            detail: item.detalhe.clone(),
+            detail: if item.id == "pc_sentinel" {
+                format!("Versão deste shell: {current}. {}", item.detalhe)
+            } else {
+                item.detalhe.clone()
+            },
             status: tone,
         });
     }
@@ -651,9 +690,6 @@ pub fn installed_apps(apps: &[pc_sentinel::core::uninstaller::InstalledApp]) -> 
             version: a.version.clone(),
             scope: a.scope.label().to_string(),
             size_mb: a.estimated_bytes.map(|b| (b as f64) / (1024.0 * 1024.0)),
-            // O core nao le `UninstallString` de proposito: o inventario e
-            // somente leitura e nao executa nem expoe o desinstalador.
-            uninstall: None,
         })
         .collect()
 }

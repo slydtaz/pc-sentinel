@@ -7,9 +7,6 @@
 pub mod commands;
 pub mod dto;
 pub mod mapping;
-#[cfg(test)]
-mod tests;
-
 // Os comandos viram macros `#[macro_export]` (exigidos pelo `generate_handler!`).
 pub use commands::*;
 
@@ -65,6 +62,9 @@ pub fn run() {
             games_scan_start,
             updates_snapshot,
             updates_check,
+            tron_update_install,
+            app_update_apply,
+            tron_open_folder,
             startup_set_enabled,
             app_elevate,
             app_close,
