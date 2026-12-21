@@ -13,7 +13,7 @@ import {
   Upload,
   Volume2,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Badge,
   Button,
@@ -62,13 +62,24 @@ export function SettingsScreen({ appInfo }: { appInfo: AppInfo | null }) {
   const [newLabel, setNewLabel] = useState('');
   const [newSecret, setNewSecret] = useState('');
   const [testingId, setTestingId] = useState<string | null>(null);
+  const initialized = useRef(false);
 
   useEffect(() => {
-    if (!settings) return;
+    if (!settings || initialized.current) return;
+    initialized.current = true;
     setBudget(String(settings.vtDailyBudget));
     setCap(String(settings.vtScanCap));
     setTronPath(settings.tronPath);
   }, [settings]);
+
+  const toggleKey = async (id: string, enabled: boolean) => {
+    try {
+      await ipc.vtSetKeyEnabled(id, enabled);
+      reload();
+    } catch (cause) {
+      toast.err('Não foi possível atualizar a chave', cause instanceof Error ? cause.message : String(cause));
+    }
+  };
 
   const saveNumbers = async () => {
     const parsedBudget = Number.parseInt(budget, 10);
@@ -309,7 +320,7 @@ export function SettingsScreen({ appInfo }: { appInfo: AppInfo | null }) {
                   maskedLimit={settings.vtDailyBudget}
                   testing={testingId === key.id}
                   onTest={() => void testKey(key)}
-                  onToggle={(enabled) => void ipc.vtSetKeyEnabled(key.id, enabled).then(reload)}
+                  onToggle={(enabled) => void toggleKey(key.id, enabled)}
                   onRemove={() => setPendingRemove(key)}
                   onReplaced={reload}
                 />
@@ -376,10 +387,45 @@ export function SettingsScreen({ appInfo }: { appInfo: AppInfo | null }) {
           <KeyValueList>
             <KeyValue label="Dados" value={<span className="mono">{appInfo?.dataDir ?? '—'}</span>} />
             <KeyValue label="Config" value={<span className="mono">{appInfo?.configPath ?? '—'}</span>} />
-            <KeyValue label="Migração" value={<StatusPill tone="ok">{appInfo?.migrationStatus?.startsWith('Migração concluída') ? 'Concluída' : 'Verificada'}</StatusPill>} />
+            <KeyValue
+              label="Migração"
+              value={
+                <StatusPill
+                  tone={
+                    /falha|erro/i.test(appInfo?.migrationStatus ?? '')
+                      ? 'error'
+                      : /pendente/i.test(appInfo?.migrationStatus ?? '')
+                        ? 'warn'
+                        : appInfo?.migrationStatus
+                          ? 'ok'
+                          : 'neutral'
+                  }
+                >
+                  {!appInfo?.migrationStatus
+                    ? 'Verificando…'
+                    : /falha|erro/i.test(appInfo.migrationStatus)
+                      ? 'Falha'
+                      : /pendente/i.test(appInfo.migrationStatus)
+                        ? 'Pendente'
+                        : 'Concluída'}
+                </StatusPill>
+              }
+            />
           </KeyValueList>
           <div className="row" style={{ marginTop: 'var(--space-4)' }}>
-            <Button variant="secondary" onClick={() => toast.push({ title: 'Abrir dados', description: 'No app desktop, abre a pasta no Explorador.', tone: 'info' })}>
+            <Button
+              variant="secondary"
+              onClick={() =>
+                void (async () => {
+                  try {
+                    await ipc.openDataDir();
+                    toast.ok('Pasta de dados aberta', 'O Explorador mostrou o diretório local do app.');
+                  } catch (cause) {
+                    toast.err('Não foi possível abrir a pasta de dados', cause instanceof Error ? cause.message : String(cause));
+                  }
+                })()
+              }
+            >
               <FolderOpen /> Abrir dados
             </Button>
           </div>
@@ -412,7 +458,20 @@ export function SettingsScreen({ appInfo }: { appInfo: AppInfo | null }) {
               />
             </div>
             <div className="row">
-              <Button size="sm" variant="secondary" onClick={() => toast.push({ title: 'Som testado', description: `Tocando ${settings.soundSuccess} no app desktop.`, tone: 'ok' })}>
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  void (async () => {
+                    try {
+                      await ipc.playSound();
+                      toast.ok('Som testado', `Tocando ${settings.soundSuccess}.`);
+                    } catch (cause) {
+                      toast.err('Não foi possível tocar o som', cause instanceof Error ? cause.message : String(cause));
+                    }
+                  })()
+                }
+              >
                 <Volume2 /> Testar som
               </Button>
               <span className="muted">WAV opcional: {settings.soundWav || '(nenhum)'}</span>

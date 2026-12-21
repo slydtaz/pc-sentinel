@@ -21,17 +21,16 @@ import {
 } from '../../components/ui';
 import { ipc, type BoosterSnapshot, type Tweak } from '../../lib/ipc';
 import { useAsync } from '../../lib/useAsync';
-import { useTasks } from '../../app/state';
 
 type StartupFilter = 'all' | 'enabled' | 'disabled';
 
 export function BoosterScreen({ admin }: { admin: boolean }) {
   const { data, loading, error, reload } = useAsync<BoosterSnapshot>(useCallback(() => ipc.booster(), []));
   const toast = useToast();
-  const { startTask } = useTasks();
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<StartupFilter>('all');
   const [pending, setPending] = useState<{ tweak: Tweak; action: 'apply' | 'revert' } | null>(null);
+  const [pendingStartup, setPendingStartup] = useState<BoosterSnapshot['startup'][number] | null>(null);
   const [startupState, setStartupState] = useState<Record<string, boolean>>({});
 
   const filteredStartup = useMemo(() => {
@@ -63,11 +62,48 @@ export function BoosterScreen({ admin }: { admin: boolean }) {
   const runTweak = async () => {
     if (!pending) return;
     const { tweak, action } = pending;
+    if (action === 'revert' && !tweak.receipt) {
+      toast.err('Reversão bloqueada', 'Este tweak não tem recibo ativo; não é possível reverter com segurança.');
+      return;
+    }
     try {
       const result = action === 'apply' ? await ipc.boosterApply(tweak.id) : await ipc.boosterRevert(tweak.id);
       toast.ok(result.title, result.description);
+      reload();
     } catch (cause) {
       toast.err('Falha ao executar o tweak', cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  const saveReference = async () => {
+    try {
+      const result = await ipc.boosterSaveReference();
+      toast.ok(result.title, result.description);
+      reload();
+    } catch (cause) {
+      toast.err('Falha ao salvar a referência', cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  const compareReference = async () => {
+    try {
+      const result = await ipc.boosterCompareReference();
+      toast.ok(result.title, result.description);
+    } catch (cause) {
+      toast.err('Falha ao comparar com a referência', cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  const toggleStartup = async (item: BoosterSnapshot['startup'][number], enabled: boolean) => {
+    try {
+      const result = await ipc.startupSetEnabled(item.id, enabled);
+      setStartupState((current) => ({ ...current, [item.id]: result.enabled }));
+      toast.ok(
+        'Estado de inicialização atualizado',
+        `${item.name}: ${result.enabled ? 'habilitado' : 'desabilitado'} (recibo ${result.receiptId}; nada foi desinstalado).`,
+      );
+    } catch (cause) {
+      toast.err('Falha ao alterar a inicialização', cause instanceof Error ? cause.message : String(cause));
     }
   };
 
@@ -77,19 +113,7 @@ export function BoosterScreen({ admin }: { admin: boolean }) {
         title="Booster reversível"
         description="Tweaks gravam recibo em data/backups. Desligar restaura o estado anterior; sem recibo fica bloqueado com aviso."
         actions={
-          <Button
-            variant="secondary"
-            onClick={() =>
-              startTask({
-                label: 'Atualizando saúde do sistema…',
-                area: 'Booster',
-                step: 'Coletando RAM, disco, inicialização e Defender',
-                durationMs: 2600,
-                doneTitle: 'Saúde atualizada',
-                doneDescription: 'Snapshot local somente leitura concluído.',
-              })
-            }
-          >
+          <Button variant="secondary" onClick={reload}>
             <RefreshCw /> Atualizar saúde
           </Button>
         }
@@ -109,32 +133,10 @@ export function BoosterScreen({ admin }: { admin: boolean }) {
           subtitle={`Última referência salva em ${data.referenceAt} · data/reports`}
           action={
             <div className="row">
-              <Button
-                variant="secondary"
-                onClick={() =>
-                  startTask({
-                    label: 'Salvando referência local…',
-                    area: 'Booster',
-                    step: 'Gravando snapshot em data/reports',
-                    doneTitle: 'Referência atualizada',
-                    doneDescription: 'Snapshot salvo em data/reports.',
-                  })
-                }
-              >
+              <Button variant="secondary" onClick={() => void saveReference()}>
                 Atualizar referência
               </Button>
-              <Button
-                variant="primary"
-                onClick={() =>
-                  startTask({
-                    label: 'Comparando com a referência…',
-                    area: 'Booster',
-                    step: 'Gerando relatório Markdown com deltas',
-                    doneTitle: 'Comparação concluída',
-                    doneDescription: 'Relatório Markdown salvo em data/reports.',
-                  })
-                }
-              >
+              <Button variant="primary" onClick={() => void compareReference()}>
                 <ArrowLeftRight /> Comparar com agora
               </Button>
             </div>
@@ -187,8 +189,14 @@ export function BoosterScreen({ admin }: { admin: boolean }) {
                         {tweak.receipt && <Badge tone="info">recibo {tweak.receipt}</Badge>}
                       </div>
                       {tweak.applied && (
-                        <Button size="sm" variant="ghost" disabled={blocked} onClick={() => setPending({ tweak, action: 'revert' })}>
-                          <RotateCcw /> Reverter usando o recibo
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={blocked || !tweak.receipt}
+                          title={!tweak.receipt ? 'Sem recibo ativo — reversão bloqueada' : undefined}
+                          onClick={() => setPending({ tweak, action: 'revert' })}
+                        >
+                          <RotateCcw /> {tweak.receipt ? 'Reverter usando o recibo' : 'Sem recibo — não é possível reverter'}
                         </Button>
                       )}
                     </div>
@@ -222,6 +230,7 @@ export function BoosterScreen({ admin }: { admin: boolean }) {
           />
         ) : (
           <div className="stack-sm">
+            {data.startupWarning && <Hint tone="warn">{data.startupWarning}</Hint>}
             <div className="row-between">
               <SearchField
                 label="Buscar programas de inicialização"
@@ -268,8 +277,11 @@ export function BoosterScreen({ admin }: { admin: boolean }) {
                         <Switch
                           checked={enabled}
                           onCheckedChange={(value) => {
-                            setStartupState((current) => ({ ...current, [item.id]: value }));
-                            toast.ok('Estado de inicialização atualizado', `${item.name}: ${value ? 'habilitado' : 'desabilitado'} (grava StartupApproved; nada foi desinstalado).`);
+                            if (item.source.toUpperCase().includes('HKLM')) {
+                              setPendingStartup({ ...item, enabled: value });
+                              return;
+                            }
+                            void toggleStartup(item, value);
                           }}
                           label={`${enabled ? 'Desabilitar' : 'Habilitar'} ${item.name}`}
                         />
@@ -282,6 +294,22 @@ export function BoosterScreen({ admin }: { admin: boolean }) {
           </div>
         )}
       </Card>
+
+      <ConfirmDialog
+        open={pendingStartup !== null}
+        onOpenChange={(open) => !open && setPendingStartup(null)}
+        title={`${pendingStartup?.enabled ? 'Habilitar' : 'Desabilitar'} "${pendingStartup?.name ?? ''}" (HKLM)?`}
+        description="Itens em HKLM valem para todos os usuários do Windows. A alteração grava apenas o estado StartupApproved (nada é desinstalado) e exige confirmação digitada."
+        confirmation="CONFIRMAR"
+        confirmLabel={pendingStartup?.enabled ? 'Habilitar item' : 'Desabilitar item'}
+        tone="primary"
+        onConfirm={() => {
+          if (!pendingStartup) return;
+          const item = pendingStartup;
+          setPendingStartup(null);
+          void toggleStartup(item, item.enabled);
+        }}
+      />
 
       <ConfirmDialog
         open={pending !== null}

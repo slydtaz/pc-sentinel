@@ -19,13 +19,15 @@ import {
   Sun,
   Terminal,
 } from 'lucide-react';
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { listen } from '@tauri-apps/api/event';
 import { cn } from '../../lib/cn';
-import type { AppInfo, ProtectionItem } from '../../lib/ipc';
+import { ipc, isTauriRuntime, type AppInfo, type ProtectionItem } from '../../lib/ipc';
 import {
   Badge,
   Button,
   CommandPalette,
+  ConfirmDialog,
   IconButton,
   TaskPopover,
   Tooltip,
@@ -33,6 +35,9 @@ import {
   type CommandItem,
 } from '../ui';
 import { useTasks, useTheme, type ThemePreference } from '../../app/state';
+
+/** Evento emitido pelo backend quando o usuario fecha a janela. */
+const CLOSE_REQUEST_EVENT = 'pc-sentinel://close-requested';
 
 export type TabId = 'tron' | 'windows' | 'booster' | 'games' | 'updates' | 'apps' | 'settings';
 
@@ -65,10 +70,35 @@ export function AppShell({
   const [collapsed, setCollapsed] = useState(() => window.localStorage.getItem('pcs.sidebar') === 'collapsed');
   const [tasksOpen, setTasksOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [closeRequested, setCloseRequested] = useState(false);
+
+  /** Reabre o app elevado via UAC (o backend chama o proprio executavel). */
+  const elevate = useCallback(async () => {
+    try {
+      await ipc.elevate();
+      toast.push({ title: 'Elevação pedida', description: 'O Windows vai abrir o UAC para reabrir o app como administrador.', tone: 'info' });
+    } catch (cause) {
+      toast.err('Não foi possível elevar o app', cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [toast]);
+
+  // Fechar a janela pede confirmacao (mesma regra do app egui).
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let dispose: (() => void) | undefined;
+    void listen(CLOSE_REQUEST_EVENT, () => setCloseRequested(true)).then((unlisten) => {
+      dispose = unlisten;
+    });
+    return () => dispose?.();
+  }, []);
 
   useEffect(() => {
     window.localStorage.setItem('pcs.sidebar', collapsed ? 'collapsed' : 'expanded');
   }, [collapsed]);
+
+  useEffect(() => {
+    document.getElementById('content-scroll')?.scrollTo({ top: 0, behavior: 'auto' });
+  }, [tab]);
 
   const activeItem = NAV_ITEMS.find((item) => item.id === tab) ?? NAV_ITEMS[0];
 
@@ -136,11 +166,12 @@ export function AppShell({
         group: 'Ações',
         icon: <KeyRound />,
         hint: 'UAC',
-        onSelect: () => toast.push({ title: 'Elevação', description: 'Na versão desktop o app reabre pedindo permissão de administrador (UAC).', tone: 'info' }),
+        onSelect: () => void elevate(),
       });
     }
-    return [...nav, ...actions];
-  }, [appInfo, onTabChange, preference, setPreference, startTask, toast]);
+    const visibleActions = appInfo?.isDemo ? actions : actions.filter((item) => item.id !== 'demo-task');
+    return [...nav, ...visibleActions];
+  }, [appInfo, elevate, onTabChange, preference, setPreference, startTask]);
 
   return (
     <div className={cn('app-shell', collapsed && 'is-collapsed')}>
@@ -216,18 +247,23 @@ export function AppShell({
           </Tooltip>
           <ThemeSwitch preference={preference} onChange={setPreference} />
           <div className="topbar-icon">
-            <button
-              type="button"
-              className={cn('ui-task-pill', tasks.length > 0 && 'is-active')}
-              onClick={() => setTasksOpen((open) => !open)}
-              aria-expanded={tasksOpen}
-              aria-label={`Tarefas (${tasks.length})`}
-            >
-              <ListTodo size={15} aria-hidden="true" />
-              Tarefas
-              <span className="ui-task-count">{tasks.length}</span>
-            </button>
-            <TaskPopover open={tasksOpen} onOpenChange={setTasksOpen} tasks={tasks} />
+            <TaskPopover
+              open={tasksOpen}
+              onOpenChange={setTasksOpen}
+              tasks={tasks}
+              trigger={
+                <button
+                  type="button"
+                  className={cn('ui-task-pill', tasks.length > 0 && 'is-active')}
+                  aria-expanded={tasksOpen}
+                  aria-label={`Tarefas (${tasks.length})`}
+                >
+                  <ListTodo size={15} aria-hidden="true" />
+                  Tarefas
+                  <span className="ui-task-count">{tasks.length}</span>
+                </button>
+              }
+            />
           </div>
           {appInfo?.admin ? (
             <Badge tone="ok">
@@ -235,11 +271,7 @@ export function AppShell({
             </Badge>
           ) : (
             <Tooltip content="Abre o app novamente pedindo permissão de administrador (UAC).">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => toast.push({ title: 'Elevar agora', description: 'Disponível na versão desktop (Tauri + UAC).', tone: 'info' })}
-              >
+              <Button size="sm" variant="secondary" onClick={() => void elevate()}>
                 <KeyRound /> Elevar agora
               </Button>
             </Tooltip>
@@ -295,6 +327,25 @@ export function AppShell({
       </div>
 
       <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} items={commandItems} />
+
+      <ConfirmDialog
+        open={closeRequested}
+        onOpenChange={(open) => setCloseRequested(open)}
+        title="Fechar o PC Sentinel?"
+        description="Fechar encerra apenas os processos auxiliares do app (nunca o TronScript, que tem janela própria). Tarefas em andamento são listadas no popup de tarefas."
+        confirmLabel="Fechar o app"
+        tone="danger"
+        onConfirm={() => {
+          setCloseRequested(false);
+          void (async () => {
+            try {
+              await ipc.close();
+            } catch (cause) {
+              toast.err('Não foi possível fechar o app', cause instanceof Error ? cause.message : String(cause));
+            }
+          })();
+        }}
+      />
     </div>
   );
 }

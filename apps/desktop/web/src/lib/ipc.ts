@@ -76,6 +76,8 @@ export type TronOption = {
   loses: string;
   warning?: boolean;
   group: string;
+  /** `true` quando a opcao nao pode ser alternada pelo app (switch de linha de comando). */
+  readOnly?: boolean;
 };
 
 export type TronSnapshot = {
@@ -149,7 +151,7 @@ export type GameScanResult = {
 };
 
 export type GamesSnapshot = {
-  library: { installed: Game[]; orphans: Array<{ id: string; title: string; sizeGb: number; reason: string }> };
+  library: { installed: Game[]; orphans: Array<{ id: string; title: string; sizeGb: number; reason: string }>; notInstalled: number };
   scanOptions: Array<{ id: string; label: string; short: string; description: string; loses: string; defaultOn: boolean }>;
   results: GameScanResult[];
   history: Array<{ id: string; game: string; startedAt: string; verdict: string; tone: Tone }>;
@@ -173,6 +175,18 @@ export type InstalledApp = {
 };
 
 export type BackupResult = { path: string };
+
+/** Resultado de uma acao do backend (booster, ferramentas do Windows). */
+export type ActionResult = { ok: boolean; title: string; description: string };
+
+/** Resultado do teste de uma chave do VirusTotal. */
+export type KeyTestResult = { ok: boolean; detail: string };
+
+/** Chave do VirusTotal com o estado da cota e da mascara (nunca o segredo). */
+export type StartupToggleResult = { enabled: boolean; receiptId: string };
+
+/** Execucao do Tron iniciada pelo app. */
+export type TronStartResult = { pid: number; profile: string; dryRun: boolean; logPath: string };
 
 /* --------------------------------- Demo data --------------------------------- */
 
@@ -319,6 +333,7 @@ const demoGames: GamesSnapshot = {
       { id: 'orphan1', title: 'Hades (restos)', sizeGb: 0.84, reason: 'Pasta de saves sem executável correspondente' },
       { id: 'orphan2', title: 'Cuphead (restos)', sizeGb: 0.12, reason: 'Cache de shaders em AppData' },
     ],
+    notInstalled: 20,
   },
   scanOptions: [
     { id: 'vt', label: 'Verificar arquivos no VirusTotal', short: 'Sim = consulta hashes; Não = pula', description: 'Consulta os hashes SHA-256 dos arquivos no VirusTotal.', loses: 'a reputação na nuvem e detecções que o Defender local não conhece.', defaultOn: true },
@@ -462,6 +477,24 @@ function demoCall<T>(command: string, args?: Record<string, unknown>): Promise<T
         return { ...demoUpdates, lastCheck: new Date().toLocaleString('pt-BR') };
       case 'apps_inventory':
         return demoAppsCopy;
+      case 'windows_run_tool':
+        return { ok: true, title: 'Ferramenta concluída', description: 'Executado no app desktop (prévia).' };
+      case 'startup_set_enabled':
+        return { enabled: Boolean(args?.enabled), receiptId: 'demo-receipt' };
+      case 'app_elevate':
+        return true;
+      case 'app_close':
+        return true;
+      case 'tron_start':
+        return { pid: 4242, profile: String(args?.profile ?? 'padrão'), dryRun: Boolean(args?.dryRun), logPath: 'C:\\logs\\tron\\tron.log' };
+      case 'booster_save_reference':
+        return { ok: true, title: 'Referência salva', description: 'Snapshot salvo em data/reports.' };
+      case 'booster_compare_reference':
+        return { ok: true, title: 'Comparação concluída', description: 'Relatório Markdown salvo em data/reports.' };
+      case 'app_open_data_dir':
+        return true;
+      case 'app_play_sound':
+        return true;
       case 'system_ready':
         return true;
       default:
@@ -482,21 +515,30 @@ export const ipc = {
   vtAddKey: (label: string, secret: string) => call<string>('vt_add_key', { label, secret }),
   vtRemoveKey: (id: string) => call<boolean>('vt_remove_key', { id }),
   vtSetKeyEnabled: (id: string, enabled: boolean) => call<boolean>('vt_set_key_enabled', { id, enabled }),
-  vtTestKey: (id: string) => call<{ ok: boolean; detail: string }>('vt_test_key', { id }),
+  vtTestKey: (id: string) => call<KeyTestResult>('vt_test_key', { id }),
   backupExport: (includeSecrets: boolean) => call<BackupResult>('backup_export', { includeSecrets }),
   backupImport: () => call<SettingsSnapshot>('backup_import'),
   tron: () => call<TronSnapshot>('tron_snapshot'),
   tronToggleOption: (id: string) => call<TronSnapshot>('tron_save_option', { id }),
+  tronStart: (profile: string, dryRun: boolean) => call<TronStartResult>('tron_start', { profile, dryRun }),
   windows: () => call<WindowsSnapshot>('windows_snapshot'),
   windowsTempAnalyze: () => call<WindowsSnapshot['temp']>('windows_temp_analyze'),
-  windowsTempClean: () => call<NonNullable<WindowsSnapshot['temp']['lastRun']>>('windows_temp_clean'),
+  windowsTempClean: (categoryIds: string[]) => call<NonNullable<WindowsSnapshot['temp']['lastRun']>>('windows_temp_clean', { categoryIds }),
+  windowsRunTool: (id: string) => call<ActionResult>('windows_run_tool', { id }),
   booster: () => call<BoosterSnapshot>('booster_snapshot'),
-  boosterApply: (id: string) => call<{ ok: boolean; title: string; description: string }>('booster_apply', { id }),
-  boosterRevert: (id: string) => call<{ ok: boolean; title: string; description: string }>('booster_revert', { id }),
+  boosterApply: (id: string) => call<ActionResult>('booster_apply', { id }),
+  boosterRevert: (id: string) => call<ActionResult>('booster_revert', { id }),
+  boosterSaveReference: () => call<ActionResult>('booster_save_reference'),
+  boosterCompareReference: () => call<ActionResult>('booster_compare_reference'),
+  startupSetEnabled: (id: string, enabled: boolean) => call<StartupToggleResult>('startup_set_enabled', { id, enabled }),
   games: () => call<GamesSnapshot>('games_snapshot'),
   gamesScanStart: (gameId: string) => call<{ taskId: string; label: string }>('games_scan_start', { gameId }),
   updates: () => call<UpdatesSnapshot>('updates_snapshot'),
   updatesCheck: () => call<UpdatesSnapshot>('updates_check'),
   apps: () => call<InstalledApp[]>('apps_inventory'),
   appsRefresh: () => call<InstalledApp[]>('apps_inventory'),
+  elevate: () => call<boolean>('app_elevate'),
+  close: () => call<boolean>('app_close'),
+  openDataDir: () => call<boolean>('app_open_data_dir'),
+  playSound: () => call<boolean>('app_play_sound'),
 };

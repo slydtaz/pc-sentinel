@@ -33,17 +33,17 @@ import {
 } from '../../components/ui';
 import { ipc, type TronSnapshot } from '../../lib/ipc';
 import { useLoader } from '../../lib/useLoader';
-import { useTasks } from '../../app/state';
 
 export function TronScreen({ admin }: { admin: boolean }) {
   const loader = useCallback(() => ipc.tron(), []);
   const { data, loading, error, reload, setData } = useLoader<TronSnapshot>(loader);
   const toast = useToast();
-  const { startTask } = useTasks();
   const [profile, setProfile] = useState<string>('');
   const [search, setSearch] = useState('');
   const [confirmStart, setConfirmStart] = useState(false);
+  const [confirmDryRun, setConfirmDryRun] = useState(false);
   const [savedProfiles, setSavedProfiles] = useState(false);
+  const [busy, setBusy] = useState(false);
 
   const activeProfile = profile || data?.activeProfile || 'padrão';
 
@@ -79,6 +79,22 @@ export function TronScreen({ admin }: { admin: boolean }) {
       setData(updated);
     } catch (cause) {
       toast.err('Não foi possível alterar a opção', cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  const startTron = async (dryRun: boolean) => {
+    setBusy(true);
+    try {
+      const result = await ipc.tronStart(activeProfile, dryRun);
+      toast.ok(
+        dryRun ? 'Simulação do Tron iniciada' : 'TronScript iniciado',
+        `PID ${result.pid} · log em ${result.logPath}`,
+      );
+      reload();
+    } catch (cause) {
+      toast.err('Falha ao iniciar o TronScript', cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -124,12 +140,10 @@ export function TronScreen({ admin }: { admin: boolean }) {
             <Button
               variant="primary"
               onClick={() =>
-                startTask({
-                  label: `Baixando Tron v${data.updateAvailable}…`,
-                  area: 'Tron',
-                  step: 'Verificando release oficial e SHA-256',
-                  doneTitle: 'Tron atualizado',
-                  doneDescription: `Versão ${data.updateAvailable} instalada com sucesso.`,
+                toast.push({
+                  title: 'Atualização do Tron ainda não conectada',
+                  description: 'A verificação de release e o SHA-256 ficam para a próxima etapa; nada foi baixado.',
+                  tone: 'warn',
                 })
               }
             >
@@ -152,11 +166,15 @@ export function TronScreen({ admin }: { admin: boolean }) {
         <Card>
           <CardHeader title="Pré-voo" icon={<Info />} subtitle="Coleta em segundo plano; a janela não trava" />
           <div className="pill-row">
-            <StatusPill tone="ok">Disco livre: 84 GB</StatusPill>
-            <StatusPill tone="neutral">Bateria: na tomada</StatusPill>
-            <StatusPill tone="warn">Ponto de restauração: verificar</StatusPill>
-            <StatusPill tone="neutral">Tron: parado</StatusPill>
+            <StatusPill tone={data.detected ? 'ok' : 'error'}>{data.detected ? `Tron detectado (v${data.version})` : 'Tron não encontrado'}</StatusPill>
             <StatusPill tone="neutral">Administrador: {admin ? 'sim' : 'não'}</StatusPill>
+            <StatusPill tone="neutral">Opções ativas: {data.options.filter((option) => option.value).length}</StatusPill>
+            <StatusPill tone={data.lastRun ? 'info' : 'neutral'}>{data.lastRun ? `Última execução: ${data.lastRun.startedAt}` : 'Nenhuma execução registrada'}</StatusPill>
+          </div>
+          <div style={{ marginTop: 'var(--space-4)' }}>
+            <Hint tone="info">
+              Bateria, ponto de restauração e espaço em disco ainda não são coletados por esta tela — os itens acima mostram apenas o que o app leu de verdade.
+            </Hint>
           </div>
           {!admin && <div style={{ marginTop: 'var(--space-4)' }}><Hint tone="warn">Algumas ações exigem administrador. Use “Elevar agora” no topo antes de iniciar.</Hint></div>}
         </Card>
@@ -216,7 +234,12 @@ export function TronScreen({ admin }: { admin: boolean }) {
                       </div>
                       <div className="row">
                         <InfoPopover title={option.label} description={option.description} whatYouLose={option.loses} recommendation={option.defaultOn ? 'Padrão: ligado.' : 'Padrão: desligado.'} />
-                        <Switch checked={option.value} onCheckedChange={() => toggleOption(option.id)} label={`Ativar ${option.label}`} />
+                        <Switch
+                          checked={option.value}
+                          disabled={option.readOnly}
+                          onCheckedChange={() => void toggleOption(option.id)}
+                          label={`Ativar ${option.label}`}
+                        />
                       </div>
                     </div>
                   ))}
@@ -232,22 +255,10 @@ export function TronScreen({ admin }: { admin: boolean }) {
           <CardHeader title="Plano de execução" icon={<CirclePlay />} subtitle="Prévia exata do comando antes de executar" />
           <CodeBlock label="Linha de comando (simulação sem executar)">{command}</CodeBlock>
           <div className="row" style={{ marginTop: 'var(--space-4)' }}>
-            <Button
-              variant="secondary"
-              disabled={!admin}
-              onClick={() =>
-                startTask({
-                  label: 'Simulação do Tron (-d)',
-                  area: 'Tron',
-                  step: 'Executando em modo de simulação',
-                  doneTitle: 'Simulação concluída',
-                  doneDescription: 'Nenhuma alteração foi feita no sistema.',
-                })
-              }
-            >
+            <Button variant="secondary" disabled={!admin || busy} onClick={() => setConfirmDryRun(true)}>
               <CirclePlay /> Simulação (-d)
             </Button>
-            <Button variant="primary" disabled={!admin} onClick={() => setConfirmStart(true)}>
+            <Button variant="primary" disabled={!admin || busy} onClick={() => setConfirmStart(true)}>
               <Play /> Iniciar Tron
             </Button>
             {!admin && <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>Requer administrador — eleve pelo topo.</span>}
@@ -291,14 +302,21 @@ export function TronScreen({ admin }: { admin: boolean }) {
         confirmation="CONFIRMAR"
         confirmLabel="Iniciar Tron"
         onConfirm={() => {
-          startTask({
-            label: 'Executando TronScript',
-            area: 'Tron',
-            step: 'Iniciando estágios do Tron',
-            durationMs: 9000,
-            doneTitle: 'TronScript concluído',
-            doneDescription: 'Execução finalizada; consulte o histórico e o log.',
-          });
+          setConfirmStart(false);
+          void startTron(false);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmDryRun}
+        onOpenChange={setConfirmDryRun}
+        title="Simular a execução do TronScript?"
+        description="O Tron roda com a flag -d: percorre o script inteiro sem aplicar as correções. É a prévia mais próxima da execução real."
+        confirmLabel="Simular (-d)"
+        tone="primary"
+        onConfirm={() => {
+          setConfirmDryRun(false);
+          void startTron(true);
         }}
       />
     </div>

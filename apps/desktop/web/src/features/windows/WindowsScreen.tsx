@@ -20,19 +20,18 @@ import {
 } from '../../components/ui';
 import { ipc, type WindowsSnapshot } from '../../lib/ipc';
 import { useLoader } from '../../lib/useLoader';
-import { useTasks } from '../../app/state';
 
 export function WindowsScreen({ admin }: { admin: boolean }) {
   const loader = useCallback(() => ipc.windows(), []);
-  const { data, loading, error, reload, setData } = useLoader<WindowsSnapshot>(loader);
+  const { data, error, reload, setData } = useLoader<WindowsSnapshot>(loader);
   const toast = useToast();
-  const { startTask } = useTasks();
   const [selected, setSelected] = useState<Record<string, boolean>>({});
   const [confirmClean, setConfirmClean] = useState(false);
   const [confirmTool, setConfirmTool] = useState<WindowsSnapshot['tools'][number] | null>(null);
+  const [busy, setBusy] = useState(false);
 
   if (error) return <ErrorState description={error} onRetry={reload} />;
-  if (loading || !data) {
+  if (!data) {
     return (
       <div className="stack-lg">
         <PageHeader title="Ferramentas do Windows" description="Carregando análise de temporários, Defender e discos…" />
@@ -49,15 +48,30 @@ export function WindowsScreen({ admin }: { admin: boolean }) {
   const selectedTotal = categories.filter((category) => category.selected).reduce((sum, category) => sum + category.sizeMb, 0);
   const selectedCount = categories.filter((category) => category.selected).length;
 
-  const analyze = () => {
-    startTask({
-      label: 'Analisando temporários do Windows…',
-      area: 'Windows',
-      step: 'Varrendo %TEMP%, Windows Temp, WER e cache de miniaturas',
-      durationMs: 4200,
-      doneTitle: 'Análise de temporários concluída',
-      doneDescription: `${selectedTotal.toFixed(1)} MB encontrados em ${categories.length} categorias.`,
-    });
+  const analyze = async () => {
+    setBusy(true);
+    try {
+      const temp = await ipc.windowsTempAnalyze();
+      setData((current) => ({ ...current, temp: { ...temp, lastRun: current.temp.lastRun } }));
+      toast.ok('Análise de temporários concluída', `${temp.totalMb.toFixed(1)} MB em ${temp.categories.length} categorias.`);
+    } catch (cause) {
+      toast.err('Falha ao analisar os temporários', cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runTool = async (id: string, label: string) => {
+    setBusy(true);
+    try {
+      const result = await ipc.windowsRunTool(id);
+      toast.ok(result.title, result.description);
+      reload();
+    } catch (cause) {
+      toast.err(`Falha em "${label}"`, cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -66,7 +80,7 @@ export function WindowsScreen({ admin }: { admin: boolean }) {
         title="Ferramentas do Windows"
         description="Ações reais pedem confirmação e executam comandos nativos; nada roda em segundo plano sem você pedir."
         actions={
-          <Button variant="secondary" onClick={analyze}>
+          <Button variant="secondary" loading={busy} onClick={() => void analyze()}>
             <RefreshCw /> Analisar temporários
           </Button>
         }
@@ -99,8 +113,8 @@ export function WindowsScreen({ admin }: { admin: boolean }) {
         <div className="row-between" style={{ marginTop: 'var(--space-5)' }}>
           <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>Total encontrado na última análise: <b>{data.temp.totalMb.toFixed(1)} MB</b></span>
           <div className="row">
-            <Button variant="secondary" onClick={analyze}><ListChecks /> Analisar novamente</Button>
-            <Button variant="danger" disabled={selectedCount === 0} onClick={() => setConfirmClean(true)}><Eraser /> Limpar selecionados</Button>
+            <Button variant="secondary" loading={busy} onClick={() => void analyze()}><ListChecks /> Analisar novamente</Button>
+            <Button variant="danger" disabled={selectedCount === 0 || busy} onClick={() => setConfirmClean(true)}><Eraser /> Limpar selecionados</Button>
           </div>
         </div>
         {data.temp.lastRun && (
@@ -128,23 +142,15 @@ export function WindowsScreen({ admin }: { admin: boolean }) {
           <div className="row" style={{ marginTop: 'var(--space-4)' }}>
             <Button
               variant="primary"
-              disabled={!admin}
-              onClick={() =>
-                startTask({
-                  label: 'Atualizando assinaturas do Defender…',
-                  area: 'Windows',
-                  step: 'MpCmdRun -SignatureUpdate',
-                  doneTitle: 'Assinaturas atualizadas',
-                  doneDescription: 'Defender agora está em dia.',
-                })
-              }
+              disabled={!admin || busy}
+              onClick={() => void runTool('sig', 'Atualizar assinaturas')}
             >
               Atualizar assinaturas
             </Button>
-            <Button variant="secondary" disabled={!admin} onClick={() => toast.push({ title: 'Scan rápido', description: 'Disponível na versão desktop com administrador.', tone: 'info' })}>
+            <Button variant="secondary" disabled={!admin || busy} onClick={() => void runTool('quick', 'Scan rápido')}>
               Scan rápido
             </Button>
-            <Button variant="secondary" disabled={!admin} onClick={() => toast.push({ title: 'Scan completo', description: 'Disponível na versão desktop com administrador.', tone: 'info' })}>
+            <Button variant="secondary" disabled={!admin || busy} onClick={() => void runTool('full', 'Scan completo')}>
               Scan completo
             </Button>
           </div>
@@ -160,7 +166,7 @@ export function WindowsScreen({ admin }: { admin: boolean }) {
                   <strong style={{ fontSize: 'var(--text-sm)' }}>{disk.model}</strong>
                   <StatusPill tone={disk.health === 'OK' ? 'ok' : 'error'}>{disk.health}</StatusPill>
                 </div>
-                <div className="row Between" style={{ gap: 'var(--space-4)' }}>
+                <div className="row row-between" style={{ gap: 'var(--space-4)' }}>
                   <small className="muted">{disk.type} · {disk.temperature} °C · desgaste {disk.wear}%</small>
                   <div className="grow" style={{ minWidth: 'var(--size-120)' }}>
                     <ProgressBar value={100 - disk.wear} label={`Saúde de ${disk.model}`} />
@@ -220,21 +226,22 @@ export function WindowsScreen({ admin }: { admin: boolean }) {
         confirmation="APAGAR"
         confirmLabel="Apagar temporários"
         onConfirm={() => {
-          startTask({
-            label: 'Limpando temporários…',
-            area: 'Windows',
-            step: 'Removendo arquivos das categorias selecionadas',
-            durationMs: 4500,
-            doneTitle: 'Limpeza concluída',
-            doneDescription: `${selectedTotal.toFixed(1)} MB liberados; arquivos em uso foram preservados.`,
-          });
-          setData((current) => ({
-            ...current,
-            temp: {
-              ...current.temp,
-              lastRun: { freedMb: Math.round(selectedTotal), deletedFiles: 5820, inUse: 17, failures: 0 },
-            },
-          }));
+          void (async () => {
+            const ids = categories.filter((category) => category.selected).map((category) => category.id);
+            try {
+              const result = await ipc.windowsTempClean(ids);
+              setData((current) => ({
+                ...current,
+                temp: { ...current.temp, lastRun: result },
+              }));
+              toast.ok(
+                'Limpeza concluída',
+                `${result.freedMb.toFixed(1)} MB liberados; ${result.deletedFiles} arquivo(s) removido(s); ${result.failures} falha(s).`,
+              );
+            } catch (cause) {
+              toast.err('Falha na limpeza de temporários', cause instanceof Error ? cause.message : String(cause));
+            }
+          })();
         }}
       />
 
@@ -247,14 +254,9 @@ export function WindowsScreen({ admin }: { admin: boolean }) {
         confirmLabel="Executar ferramenta"
         onConfirm={() => {
           if (!confirmTool) return;
-          startTask({
-            label: confirmTool.name,
-            area: 'Windows',
-            step: 'Executando comando nativo',
-            durationMs: 5000,
-            doneTitle: `${confirmTool.name} concluído`,
-            doneDescription: 'Consulte o log em data/logs.',
-          });
+          const tool = confirmTool;
+          setConfirmTool(null);
+          void runTool(tool.id, tool.name);
         }}
       />
     </div>

@@ -23,15 +23,14 @@ import {
 } from '../../components/ui';
 import { ipc, type GamesSnapshot } from '../../lib/ipc';
 import { useAsync } from '../../lib/useAsync';
-import { useTasks } from '../../app/state';
 
 export function GamesScreen() {
-  const { data, loading, error, reload } = useAsync<GamesSnapshot>(useCallback(() => ipc.games(), []));
+  const { data, error, reload } = useAsync<GamesSnapshot>(useCallback(() => ipc.games(), []));
   const toast = useToast();
-  const { startTask } = useTasks();
   const [query, setQuery] = useState('');
   const [options, setOptions] = useState<Record<string, boolean>>({});
   const [activeResult, setActiveResult] = useState<string>('');
+  const [scanning, setScanning] = useState(false);
 
   const installed = useMemo(() => {
     if (!data) return [];
@@ -40,7 +39,7 @@ export function GamesScreen() {
   }, [data, query]);
 
   if (error) return <ErrorState description={error} onRetry={reload} />;
-  if (loading || !data) {
+  if (!data) {
     return (
       <div className="stack-lg">
         <PageHeader title="Verificação de jogos" description="Carregando biblioteca Hydra e resultados…" />
@@ -52,16 +51,22 @@ export function GamesScreen() {
 
   const selectedResult = data.results.find((result) => result.id === activeResult) ?? data.results[0];
 
-  const scan = (gameId: string, title: string) => {
-    startTask({
-      label: `Verificando ${title}…`,
-      area: 'Jogos',
-      step: 'Inventário · Authenticode · Heurísticas · VirusTotal · Defender',
-      durationMs: 7000,
-      doneTitle: `${title}: scan concluído`,
-      doneDescription: 'Resultado disponível na lista de verificações.',
-    });
-    void ipc.gamesScanStart(gameId);
+  const scan = async (gameId: string, title: string) => {
+    setScanning(true);
+    try {
+      const started = await ipc.gamesScanStart(gameId);
+      toast.ok(
+        started.label || `Verificando ${title}…`,
+        'O scan roda em segundo plano (inventário · Authenticode · heurísticas · VirusTotal · Defender). O resultado aparece na lista quando terminar.',
+      );
+      // O scan real é longo: recarrega o snapshot periodicamente até aparecer o resultado.
+      window.setTimeout(reload, 6000);
+      window.setTimeout(reload, 15000);
+    } catch (cause) {
+      toast.err('Não foi possível iniciar o scan', cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setScanning(false);
+    }
   };
 
   return (
@@ -155,7 +160,7 @@ export function GamesScreen() {
                       <Badge tone="info">Tamanho: {game.sizeGb?.toFixed(2)} GB</Badge>
                     </div>
                     <div className="row">
-                      <Button size="sm" variant="primary" onClick={() => scan(game.id, game.title)}>
+                      <Button size="sm" variant="primary" disabled={scanning} onClick={() => void scan(game.id, game.title)}>
                         <Play /> Escanear de novo
                       </Button>
                       <Button size="sm" variant="secondary" onClick={() => toast.push({ title: 'Abrir pasta', description: game.path ?? '', tone: 'info' })}>
@@ -172,8 +177,8 @@ export function GamesScreen() {
           )}
           <div className="ui-listbox">
             <header>
-              <span>Jogos da biblioteca não instalados ({Math.max(0, 23 - data.library.installed.length)})</span>
-              <span>recolhido · 20 títulos na biblioteca Hydra</span>
+              <span>Jogos da biblioteca não instalados ({data.library.notInstalled})</span>
+              <span>recolhido · clique para expandir</span>
             </header>
           </div>
         </div>
@@ -240,7 +245,7 @@ export function GamesScreen() {
                   <TabsContent value="inventario"><p className="muted">Inventário: {selectedResult.files} arquivos, {selectedResult.hashes} hashes, scan de {selectedResult.title}. Relatório JSON e Markdown em data/reports.</p></TabsContent>
                   <TabsContent value="vt"><p className="muted">Consultas, fila, cota e resultados por hash — cobertura {selectedResult.vtCovered}/{selectedResult.hashes}.</p></TabsContent>
                   <TabsContent value="defender"><p className="muted">Resultado local do MpCmdRun e estado da verificação.</p></TabsContent>
-                  <TabsContent value="deps"><p className="muted">Imports, URLs, scripts e indicadores encontrados; 4 achados informativos em ULTRAKILL.</p></TabsContent>
+                  <TabsContent value="deps"><p className="muted">Imports, URLs, scripts e indicadores encontrados para {selectedResult.title} ({selectedResult.findings} achado(s)).</p></TabsContent>
                   <TabsContent value="rede"><p className="muted">Eventos observados durante este scan; nenhuma conexão suspeita registrada.</p></TabsContent>
                   <TabsContent value="arquivos"><p className="muted">Caminhos do relatório e ações disponíveis: abrir pasta de relatórios e limpar resultado.</p></TabsContent>
                 </Tabs>

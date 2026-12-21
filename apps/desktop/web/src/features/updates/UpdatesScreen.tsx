@@ -5,6 +5,7 @@ import {
   Button,
   Card,
   CardHeader,
+  ConfirmDialog,
   ErrorState,
   Hint,
   ListBox,
@@ -16,16 +17,15 @@ import {
 } from '../../components/ui';
 import { ipc, type UpdatesSnapshot } from '../../lib/ipc';
 import { useAsync } from '../../lib/useAsync';
-import { useTasks } from '../../app/state';
 
 export function UpdatesScreen() {
-  const { data, loading, error, reload } = useAsync<UpdatesSnapshot>(useCallback(() => ipc.updates(), []));
-  const { startTask } = useTasks();
+  const { data, error, reload } = useAsync<UpdatesSnapshot>(useCallback(() => ipc.updates(), []));
   const toast = useToast();
   const [checking, setChecking] = useState(false);
+  const [pendingUpdate, setPendingUpdate] = useState<UpdatesSnapshot['components'][number] | null>(null);
 
   if (error) return <ErrorState description={error} onRetry={reload} />;
-  if (loading || !data) {
+  if (!data) {
     return (
       <div className="stack-lg">
         <PageHeader title="Atualizações" description="Verificando Tron, Hydra, Defender, Windows, VirusTotal, Rust, PowerShell e o PC Sentinel…" />
@@ -68,30 +68,26 @@ export function UpdatesScreen() {
           action={<Badge tone="warn">{data.components.filter((item) => item.tone === 'warn').length} atualização(ões)</Badge>}
         />
         <div className="stack-sm">
-          {data.components.filter((component) => component.action).map((component) => (
+          {data.components.map((component) => (
             <div className="ui-list-row" key={component.id}>
               <div className="ui-list-main">
                 <strong>{component.name}</strong>
                 <small>{component.current} → {component.latest}</small>
+                {component.note && <small className="muted">{component.note}</small>}
               </div>
               <div className="row">
                 <StatusPill tone={component.tone}>{component.status}</StatusPill>
-                <Button
-                  size="sm"
-                  variant={component.tone === 'warn' ? 'primary' : 'secondary'}
-                  onClick={() =>
-                    startTask({
-                      label: component.action ?? 'Atualizando componente',
-                      area: 'Atualizações',
-                      step: `Verificando release oficial de ${component.name}`,
-                      durationMs: 5200,
-                      doneTitle: `${component.name} atualizado`,
-                      doneDescription: 'Download verificado por SHA-256 e aplicado com confirmação.',
-                    })
-                  }
-                >
-                  <ArrowUpCircle /> {component.action}
-                </Button>
+                {component.action ? (
+                  <Button
+                    size="sm"
+                    variant={component.tone === 'warn' ? 'primary' : 'secondary'}
+                    onClick={() => setPendingUpdate(component)}
+                  >
+                    <ArrowUpCircle /> {component.action}
+                  </Button>
+                ) : (
+                  <Badge tone="neutral">sem ação automática</Badge>
+                )}
               </div>
             </div>
           ))}
@@ -144,6 +140,24 @@ export function UpdatesScreen() {
           </div>
         </Card>
       </div>
+
+      <ConfirmDialog
+        open={pendingUpdate !== null}
+        onOpenChange={(open) => !open && setPendingUpdate(null)}
+        title={pendingUpdate?.action ?? 'Aplicar atualização?'}
+        description={`${pendingUpdate?.name ?? 'Componente'}: ${pendingUpdate?.current ?? ''} → ${pendingUpdate?.latest ?? ''}. O download é verificado por SHA-256 antes de ser aplicado; nada é alterado sem esta confirmação.`}
+        confirmation="CONFIRMAR"
+        confirmLabel="Baixar e aplicar"
+        onConfirm={() => {
+          if (!pendingUpdate) return;
+          toast.push({
+            title: 'Aplicação de atualização ainda não conectada',
+            description: `${pendingUpdate.name}: o download com verificação de SHA-256 entra na próxima etapa. Nada foi baixado nem alterado.`,
+            tone: 'warn',
+          });
+          setPendingUpdate(null);
+        }}
+      />
     </div>
   );
 }

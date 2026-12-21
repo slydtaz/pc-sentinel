@@ -17,11 +17,9 @@ import {
 } from '../../components/ui';
 import { ipc, type InstalledApp } from '../../lib/ipc';
 import { useAsync } from '../../lib/useAsync';
-import { useTasks } from '../../app/state';
 
 export function AppsScreen() {
   const { data, loading, error, reload } = useAsync<InstalledApp[]>(useCallback(() => ipc.apps(), []));
-  const { startTask } = useTasks();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState<InstalledApp | null>(null);
 
@@ -40,19 +38,7 @@ export function AppsScreen() {
         title="Aplicativos"
         description="Inventário de aplicativos Win32 registrados. Nenhuma alteração será feita nesta tela."
         actions={
-          <Button
-            variant="secondary"
-            onClick={() =>
-              startTask({
-                label: 'Atualizando inventário de aplicativos…',
-                area: 'Aplicativos',
-                step: 'Lendo chaves Uninstall de HKCU/HKLM (32/64 bits)',
-                durationMs: 2600,
-                doneTitle: 'Inventário atualizado',
-                doneDescription: 'Lista de aplicativos Win32 recarregada.',
-              })
-            }
-          >
+          <Button variant="secondary" onClick={reload}>
             <RefreshCw /> Atualizar inventário
           </Button>
         }
