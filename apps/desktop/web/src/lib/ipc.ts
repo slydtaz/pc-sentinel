@@ -43,6 +43,9 @@ export type VtKey = {
   dailyBudget: number;
 };
 
+/** Interruptores do scan de jogos, persistidos em `config.json` (`scan_options`). */
+export type ScanOptionsMap = Record<string, boolean>;
+
 export type SettingsSnapshot = {
   tronAutoDetect: boolean;
   tronPath: string;
@@ -97,7 +100,7 @@ export type TronSnapshot = {
 
 export type WindowsSnapshot = {
   temp: {
-    categories: Array<{ id: string; label: string; sizeMb: number; files: number; selected: boolean }>;
+    categories: Array<{ id: string; label: string; sizeMb: number; files: number; selected: boolean; needsAdmin: boolean }>;
     totalMb: number;
     lastRun?: { freedMb: number; deletedFiles: number; inUse: number; failures: number };
   };
@@ -188,6 +191,12 @@ export type StartupToggleResult = { enabled: boolean; receiptId: string };
 /** Execucao do Tron iniciada pelo app. */
 export type TronStartResult = { pid: number; profile: string; dryRun: boolean; logPath: string };
 
+/** Linhas novas do log do Tron (somente leitura, com cursor de byte). */
+export type TronLogTail = { lines: string[]; offset: number; running: boolean };
+
+/** Patch parcial de configuracao (inclui os interruptores do scan de jogos). */
+export type SettingsPatch = Partial<SettingsSnapshot> & { scanOptions?: ScanOptionsMap };
+
 /* --------------------------------- Demo data --------------------------------- */
 
 const demoProtection: ProtectionItem[] = [
@@ -274,11 +283,11 @@ const demoTron: TronSnapshot = {
 const demoWindows: WindowsSnapshot = {
   temp: {
     categories: [
-      { id: 'user-temp', label: 'Temporários do usuário (%TEMP%)', sizeMb: 612.4, files: 4820, selected: true },
-      { id: 'win-temp', label: 'Temporários do Windows', sizeMb: 104.8, files: 1203, selected: true },
-      { id: 'thumb', label: 'Cache de miniaturas', sizeMb: 28.2, files: 144, selected: false },
-      { id: 'crash', label: 'Relatórios de falhas (WER)', sizeMb: 11.6, files: 38, selected: true },
-      { id: 'prefetch', label: 'Prefetch', sizeMb: 4.1, files: 96, selected: false },
+      { id: 'user-temp', label: 'Temporários do usuário (%TEMP%)', sizeMb: 612.4, files: 4820, selected: true, needsAdmin: false },
+      { id: 'win-temp', label: 'Temporários do Windows', sizeMb: 104.8, files: 1203, selected: true, needsAdmin: true },
+      { id: 'thumb', label: 'Cache de miniaturas', sizeMb: 28.2, files: 144, selected: false, needsAdmin: false },
+      { id: 'crash', label: 'Relatórios de falhas (WER)', sizeMb: 11.6, files: 38, selected: true, needsAdmin: false },
+      { id: 'prefetch', label: 'Prefetch', sizeMb: 4.1, files: 96, selected: false, needsAdmin: true },
     ],
     totalMb: 761.1,
     lastRun: { freedMb: 3720, deletedFiles: 16603, inUse: 17, failures: 0 },
@@ -362,8 +371,8 @@ const demoGames: GamesSnapshot = {
 const demoUpdates: UpdatesSnapshot = {
   lastCheck: '20/12/2026 18:45',
   components: [
-    { id: 'tron', name: 'TronScript', current: '12.0.8', latest: '13.0.0', status: 'Atualização disponível', tone: 'warn', action: 'Baixar e atualizar Tron v13.0.0' },
-    { id: 'defender', name: 'Definições do Defender', current: '1.427.0', latest: '1.427.0', status: 'Em dia', tone: 'ok', action: 'Atualizar assinaturas' },
+    { id: 'tron', name: 'TronScript', current: '12.0.8', latest: '13.0.0', status: 'Atualização disponível', tone: 'warn', note: 'A aplicação de atualizações ainda não está conectada nesta build.' },
+    { id: 'defender', name: 'Definições do Defender', current: '1.427.0', latest: '1.427.0', status: 'Em dia', tone: 'ok' },
     { id: 'hydra-neo', name: 'Hydra Neo (nativo)', current: '5.0.2', latest: '5.0.3', status: 'Atualização disponível', tone: 'warn', note: 'Atualize pelo próprio launcher.' },
     { id: 'hydra-electron', name: 'Hydra Launcher (Electron)', current: '4.4.3', latest: '4.4.3', status: 'Em dia', tone: 'ok', note: 'Atualize pelo próprio launcher.' },
     { id: 'windows', name: 'Windows 11 23H2', current: '22631', latest: 'Suporte até 2025-11', status: 'Informativo', tone: 'info', note: 'Consulte o ciclo de vida no site da Microsoft.' },
@@ -487,6 +496,16 @@ function demoCall<T>(command: string, args?: Record<string, unknown>): Promise<T
         return true;
       case 'tron_start':
         return { pid: 4242, profile: String(args?.profile ?? 'padrão'), dryRun: Boolean(args?.dryRun), logPath: 'C:\\logs\\tron\\tron.log' };
+      case 'tron_log_tail':
+        return { lines: [], offset: Number(args?.offset ?? 0), running: false };
+      case 'games_open_folder':
+      case 'app_open_reports_dir':
+        return true;
+      case 'tron_save_profile': {
+        const name = String(args?.profile ?? '');
+        demoOptions = [...demoTron.options];
+        return { ...demoTron, activeProfile: name, options: demoOptions };
+      }
       case 'booster_save_reference':
         return { ok: true, title: 'Referência salva', description: 'Snapshot salvo em data/reports.' };
       case 'booster_compare_reference':
@@ -510,7 +529,7 @@ export const ipc = {
   appInfo: () => call<AppInfo>('app_info'),
   protection: () => call<ProtectionItem[]>('protection_snapshot'),
   getSettings: () => call<SettingsSnapshot>('settings_get'),
-  saveSettings: (settings: Partial<SettingsSnapshot>) => call<SettingsSnapshot>('settings_save', { settings }),
+  saveSettings: (settings: SettingsPatch) => call<SettingsSnapshot>('settings_save', { settings }),
   vtReplaceKey: (id: string, secret: string) => call<boolean>('vt_replace_key', { id, secret }),
   vtAddKey: (label: string, secret: string) => call<string>('vt_add_key', { label, secret }),
   vtRemoveKey: (id: string) => call<boolean>('vt_remove_key', { id }),
@@ -521,10 +540,14 @@ export const ipc = {
   tron: () => call<TronSnapshot>('tron_snapshot'),
   tronToggleOption: (id: string) => call<TronSnapshot>('tron_save_option', { id }),
   tronStart: (profile: string, dryRun: boolean) => call<TronStartResult>('tron_start', { profile, dryRun }),
+  tronLogTail: (offset: number) => call<TronLogTail>('tron_log_tail', { offset }),
+  tronSaveProfile: (profile: string, selection: ScanOptionsMap) => call<TronSnapshot>('tron_save_profile', { profile, selection }),
+  gamesOpenFolder: (gameId: string) => call<boolean>('games_open_folder', { gameId }),
+  appOpenReportsDir: () => call<boolean>('app_open_reports_dir'),
   windows: () => call<WindowsSnapshot>('windows_snapshot'),
   windowsTempAnalyze: () => call<WindowsSnapshot['temp']>('windows_temp_analyze'),
-  windowsTempClean: (categoryIds: string[]) => call<NonNullable<WindowsSnapshot['temp']['lastRun']>>('windows_temp_clean', { categoryIds }),
-  windowsRunTool: (id: string) => call<ActionResult>('windows_run_tool', { id }),
+  windowsTempClean: (categoryIds: string[], confirmation: string) => call<NonNullable<WindowsSnapshot['temp']['lastRun']>>('windows_temp_clean', { categoryIds, confirmation }),
+  windowsRunTool: (id: string, confirmation?: string) => call<ActionResult>('windows_run_tool', { id, confirmation }),
   booster: () => call<BoosterSnapshot>('booster_snapshot'),
   boosterApply: (id: string) => call<ActionResult>('booster_apply', { id }),
   boosterRevert: (id: string) => call<ActionResult>('booster_revert', { id }),
@@ -532,7 +555,7 @@ export const ipc = {
   boosterCompareReference: () => call<ActionResult>('booster_compare_reference'),
   startupSetEnabled: (id: string, enabled: boolean) => call<StartupToggleResult>('startup_set_enabled', { id, enabled }),
   games: () => call<GamesSnapshot>('games_snapshot'),
-  gamesScanStart: (gameId: string) => call<{ taskId: string; label: string }>('games_scan_start', { gameId }),
+  gamesScanStart: (gameId: string, options?: ScanOptionsMap) => call<{ taskId: string; label: string }>('games_scan_start', { gameId, options }),
   updates: () => call<UpdatesSnapshot>('updates_snapshot'),
   updatesCheck: () => call<UpdatesSnapshot>('updates_check'),
   apps: () => call<InstalledApp[]>('apps_inventory'),

@@ -1,11 +1,10 @@
-import { ArrowUpCircle, CheckCircle2, Download, FileSearch, RefreshCw, Wrench } from 'lucide-react';
+import { CheckCircle2, Download, FileSearch, RefreshCw, Wrench } from 'lucide-react';
 import { useCallback, useState } from 'react';
 import {
   Badge,
   Button,
   Card,
   CardHeader,
-  ConfirmDialog,
   ErrorState,
   Hint,
   ListBox,
@@ -22,7 +21,6 @@ export function UpdatesScreen() {
   const { data, error, reload } = useAsync<UpdatesSnapshot>(useCallback(() => ipc.updates(), []));
   const toast = useToast();
   const [checking, setChecking] = useState(false);
-  const [pendingUpdate, setPendingUpdate] = useState<UpdatesSnapshot['components'][number] | null>(null);
 
   if (error) return <ErrorState description={error} onRetry={reload} />;
   if (!data) {
@@ -77,17 +75,7 @@ export function UpdatesScreen() {
               </div>
               <div className="row">
                 <StatusPill tone={component.tone}>{component.status}</StatusPill>
-                {component.action ? (
-                  <Button
-                    size="sm"
-                    variant={component.tone === 'warn' ? 'primary' : 'secondary'}
-                    onClick={() => setPendingUpdate(component)}
-                  >
-                    <ArrowUpCircle /> {component.action}
-                  </Button>
-                ) : (
-                  <Badge tone="neutral">sem ação automática</Badge>
-                )}
+                <Badge tone="neutral">{component.action ?? 'sem aplicação nesta build'}</Badge>
               </div>
             </div>
           ))}
@@ -136,28 +124,10 @@ export function UpdatesScreen() {
           />
           <div className="row" style={{ marginTop: 'var(--space-4)' }}>
             <Badge tone="ok"><CheckCircle2 aria-hidden="true" /> Nada foi alterado</Badge>
-            <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>Aplicar atualizações sempre pede confirmação (e admin quando necessário).</span>
+            <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>Esta build apenas verifica versões: não baixa nem aplica atualizações.</span>
           </div>
         </Card>
       </div>
-
-      <ConfirmDialog
-        open={pendingUpdate !== null}
-        onOpenChange={(open) => !open && setPendingUpdate(null)}
-        title={pendingUpdate?.action ?? 'Aplicar atualização?'}
-        description={`${pendingUpdate?.name ?? 'Componente'}: ${pendingUpdate?.current ?? ''} → ${pendingUpdate?.latest ?? ''}. O download é verificado por SHA-256 antes de ser aplicado; nada é alterado sem esta confirmação.`}
-        confirmation="CONFIRMAR"
-        confirmLabel="Baixar e aplicar"
-        onConfirm={() => {
-          if (!pendingUpdate) return;
-          toast.push({
-            title: 'Aplicação de atualização ainda não conectada',
-            description: `${pendingUpdate.name}: o download com verificação de SHA-256 entra na próxima etapa. Nada foi baixado nem alterado.`,
-            tone: 'warn',
-          });
-          setPendingUpdate(null);
-        }}
-      />
     </div>
   );
 }

@@ -54,7 +54,7 @@ export function GamesScreen() {
   const scan = async (gameId: string, title: string) => {
     setScanning(true);
     try {
-      const started = await ipc.gamesScanStart(gameId);
+      const started = await ipc.gamesScanStart(gameId, options);
       toast.ok(
         started.label || `Verificando ${title}…`,
         'O scan roda em segundo plano (inventário · Authenticode · heurísticas · VirusTotal · Defender). O resultado aparece na lista quando terminar.',
@@ -94,7 +94,15 @@ export function GamesScreen() {
                   </div>
                   <Switch
                     checked={checked}
-                    onCheckedChange={(value) => setOptions((current) => ({ ...current, [option.id]: value }))}
+                    onCheckedChange={(value) => {
+                      const next = { ...options, [option.id]: value };
+                      setOptions(next);
+                      // Persiste em config.json para que o proximo snapshot e o
+                      // backend usem os mesmos interruptores escolhidos aqui.
+                      void ipc.saveSettings({ scanOptions: next }).catch((cause: unknown) => {
+                        toast.err('Não foi possível salvar as opções do scan', cause instanceof Error ? cause.message : String(cause));
+                      });
+                    }}
                     label={option.label}
                   />
                 </div>
@@ -104,7 +112,7 @@ export function GamesScreen() {
         </Card>
 
         <Card>
-          <CardHeader title="Restos fora dos jogos" icon={<Radar />} subtitle="Pastas e caches que sobraram no AppData e em diretórios de saves." />
+          <CardHeader title="Restos fora dos jogos" icon={<Radar />} subtitle="Varredura somente leitura do hydra_cleanup em AppData, pastas de jogos e diretórios de saves." />
           {data.library.orphans.length === 0 ? (
             <EmptyState title="Nenhum resto encontrado" description="Nenhuma pasta de saves ou cache órfã foi localizada." />
           ) : (
@@ -116,7 +124,13 @@ export function GamesScreen() {
                     <strong>{orphan.title}</strong>
                     <small>{orphan.reason}</small>
                   </div>
-                  <Badge tone="warn">{orphan.sizeGb.toFixed(2)} GB</Badge>
+                  <Badge tone="warn">
+                    {orphan.sizeGb >= 1
+                      ? `${orphan.sizeGb.toFixed(2)} GB`
+                      : orphan.sizeGb > 0
+                        ? `${Math.round(orphan.sizeGb * 1024)} MB`
+                        : 'sem arquivos'}
+                  </Badge>
                 </div>
               ))}
             </div>
@@ -163,10 +177,28 @@ export function GamesScreen() {
                       <Button size="sm" variant="primary" disabled={scanning} onClick={() => void scan(game.id, game.title)}>
                         <Play /> Escanear de novo
                       </Button>
-                      <Button size="sm" variant="secondary" onClick={() => toast.push({ title: 'Abrir pasta', description: game.path ?? '', tone: 'info' })}>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          void ipc
+                            .gamesOpenFolder(game.id)
+                            .then(() => toast.push({ title: 'Pasta aberta', description: game.path ?? '', tone: 'info' }))
+                            .catch((cause: unknown) => toast.err('Não foi possível abrir a pasta', cause instanceof Error ? cause.message : String(cause)))
+                        }
+                      >
                         <FolderOpen /> Abrir pasta
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => toast.push({ title: 'Último relatório', description: `data/reports/scan-${game.id}.md`, tone: 'info' })}>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          void ipc
+                            .appOpenReportsDir()
+                            .then(() => toast.push({ title: 'Pasta de relatórios aberta', description: 'data/reports', tone: 'info' }))
+                            .catch((cause: unknown) => toast.err('Não foi possível abrir os relatórios', cause instanceof Error ? cause.message : String(cause)))
+                        }
+                      >
                         <FileText /> Ver último relatório
                       </Button>
                     </div>
@@ -213,7 +245,16 @@ export function GamesScreen() {
                     <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>finalizado em {selectedResult.finishedAt}</span>
                   </div>
                   <div className="row">
-                    <Button size="sm" variant="secondary" onClick={() => toast.push({ title: 'Abrir pasta de relatórios', description: 'data/reports', tone: 'info' })}>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        void ipc
+                          .appOpenReportsDir()
+                          .then(() => toast.push({ title: 'Pasta de relatórios aberta', description: 'data/reports', tone: 'info' }))
+                          .catch((cause: unknown) => toast.err('Não foi possível abrir os relatórios', cause instanceof Error ? cause.message : String(cause)))
+                      }
+                    >
                       <FolderOpen /> Abrir relatórios
                     </Button>
                     <Button size="sm" variant="ghost" onClick={() => toast.push({ title: 'Resultado limpo da tela', description: 'O relatório continua salvo em data/reports.', tone: 'info' })}>

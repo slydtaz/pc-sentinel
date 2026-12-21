@@ -1,4 +1,4 @@
-@import url('./tokens.css');
+﻿@import url('./tokens.css');
 @import 'tailwindcss';
 
 :root { font-family: var(--font-ui); color: var(--text-primary); background: var(--surface-canvas); font-synthesis: none; text-rendering: optimizeLegibility; }
@@ -147,7 +147,8 @@ kbd { font-family: var(--font-ui); font-size: var(--text-xs); padding: var(--siz
 .ui-tabs-trigger { position: relative; min-height: var(--size-34); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-secondary); font-size: var(--text-xs); font-weight: 600; cursor: pointer; transition: background var(--duration-fast) var(--ease-standard), color var(--duration-fast) var(--ease-standard); }
 .ui-tabs-trigger:hover { color: var(--text-primary); }
 .ui-tabs-trigger[data-state="active"] { background: var(--surface-control); color: var(--text-primary); box-shadow: 0 1px 0 var(--border-control) inset; }
-.ui-tabs-content { padding-top: var(--space-4); outline: none; }
+.ui-tabs-content { padding-top: var(--space-4); outline: 2px solid transparent; outline-offset: 2px; }
+.ui-tabs-content:focus-visible { outline: var(--focus-width) solid var(--focus-ring); outline-offset: var(--focus-offset); }
 
 /* ---------------- Popovers, tooltips ---------------- */
 .ui-popover, .ui-tooltip, .ui-task-popover { z-index: var(--z-popover); border: 1px solid var(--border-control); border-radius: var(--radius-md); background: var(--surface-panel); box-shadow: var(--elevation-2); color: var(--text-primary); }
@@ -224,7 +225,7 @@ button[aria-expanded="true"] .ui-list-caret { transform: rotate(90deg); }
 .ui-toast-warn > svg { color: var(--status-warn); }
 .ui-toast-error { border-color: var(--status-error-line); }
 .ui-toast-error > svg { color: var(--status-error); }
-.ui-toast-close { margin-left: auto; border: 0; background: transparent; color: var(--text-tertiary); cursor: pointer; padding: var(--size-2); border-radius: var(--radius-sm); }
+.ui-toast-close { margin-left: auto; display: inline-grid; place-items: center; min-width: 28px; min-height: 28px; border: 0; background: transparent; color: var(--text-tertiary); cursor: pointer; padding: var(--size-2); border-radius: var(--radius-sm); flex: none; }
 .ui-toast-close:hover { color: var(--text-primary); background: var(--surface-control); }
 
 /* ---------------- Tasks & command palette ---------------- */
@@ -391,3 +392,4 @@ button[aria-expanded="true"] .ui-list-caret { transform: rotate(90deg); }
 @media (max-width: 1180px) { .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .content { padding-inline: var(--space-5); } .topbar, .protection-bar { padding-inline: var(--space-5); } }
 @media (max-width: 1020px) { .grid-3, .grid-2 { grid-template-columns: 1fr; } .topbar-search { width: var(--size-180); } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; } }
+

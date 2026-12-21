@@ -15,6 +15,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -183,8 +184,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const push = useCallback(
     (toast: { title: string; description?: string; tone?: ToastTone }) => {
       const id = idRef.current++;
-      setToasts((current) => [...current.slice(-3), { id, tone: toast.tone ?? 'info', title: toast.title, description: toast.description }]);
-      window.setTimeout(() => dismiss(id), 6000);
+      const tone = toast.tone ?? 'info';
+      setToasts((current) => [...current.slice(-3), { id, tone, title: toast.title, description: toast.description }]);
+      window.setTimeout(() => dismiss(id), tone === 'error' ? 10000 : 6000);
     },
     [dismiss],
   );
@@ -221,7 +223,7 @@ function ToastIcon({ tone }: { tone: ToastTone }) {
 
 export function Toaster({ toasts, onDismiss }: { toasts: ToastItem[]; onDismiss: (id: number) => void }) {
   return (
-    <div className="ui-toaster" aria-live="polite">
+    <div className="ui-toaster" aria-live="polite" aria-relevant="additions">
       <AnimatePresence>
         {toasts.map((toast) => (
           <motion.div
@@ -232,7 +234,7 @@ export function Toaster({ toasts, onDismiss }: { toasts: ToastItem[]; onDismiss:
             exit={{ opacity: 0, x: 24, scale: 0.96 }}
             transition={{ duration: 0.22, ease: [0.2, 0.7, 0.2, 1] }}
             className={cn('ui-toast', `ui-toast-${toast.tone}`)}
-            role={toast.tone === 'error' ? 'alert' : 'status'}
+            role="status"
           >
             <ToastIcon tone={toast.tone} />
             <div className="grow">
@@ -240,7 +242,7 @@ export function Toaster({ toasts, onDismiss }: { toasts: ToastItem[]; onDismiss:
               {toast.description && <p>{toast.description}</p>}
             </div>
             <button type="button" className="ui-toast-close" aria-label="Fechar aviso" onClick={() => onDismiss(toast.id)}>
-              <X size={14} aria-hidden="true" />
+              <X size={16} aria-hidden="true" />
             </button>
           </motion.div>
         ))}
@@ -338,6 +340,15 @@ export type CommandItem = {
   onSelect: () => void;
 };
 
+function getFocusable(container: HTMLElement | null): HTMLElement[] {
+  if (!container) return [];
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true');
+}
+
 export function CommandPalette({
   open,
   onOpenChange,
@@ -350,6 +361,9 @@ export function CommandPalette({
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const restoreFocusRef = useRef<HTMLElement | null>(null);
+  const listId = useId();
 
   const filtered = useMemo(() => {
     const term = query.trim().toLowerCase();
@@ -361,8 +375,12 @@ export function CommandPalette({
     if (!open) {
       setQuery('');
       setActiveIndex(0);
+      const previous = restoreFocusRef.current;
+      restoreFocusRef.current = null;
+      if (previous && typeof previous.focus === 'function') previous.focus();
       return;
     }
+    restoreFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const timer = window.setTimeout(() => inputRef.current?.focus(), 30);
     return () => window.clearTimeout(timer);
   }, [open]);
@@ -371,9 +389,45 @@ export function CommandPalette({
     setActiveIndex(0);
   }, [query]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onOpenChange(false);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const focusable = getFocusable(dialogRef.current);
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement as HTMLElement | null;
+      if (event.shiftKey) {
+        if (!active || active === first || !dialogRef.current?.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onOpenChange]);
+
+  useEffect(() => {
+    if (!open) return;
+    const id = `${listId}-item-${activeIndex}`;
+    const el = document.getElementById(id);
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }, [activeIndex, listId, open]);
+
   if (!open) return null;
 
   const groups = Array.from(new Set(filtered.map((item) => item.group)));
+  const activeId = filtered[activeIndex] ? `${listId}-item-${activeIndex}` : undefined;
 
   return (
     <div
@@ -385,7 +439,7 @@ export function CommandPalette({
         if (event.target === event.currentTarget) onOpenChange(false);
       }}
     >
-      <div className="ui-command">
+      <div className="ui-command" ref={dialogRef}>
         <div className="ui-command-input">
           <Search aria-hidden="true" />
           <input
@@ -394,6 +448,10 @@ export function CommandPalette({
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Buscar áreas, ações e configurações…"
             aria-label="Buscar comandos"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls={`${listId}-listbox`}
+            aria-activedescendant={activeId}
             onKeyDown={(event) => {
               if (event.key === 'Escape') {
                 event.preventDefault();
@@ -408,12 +466,14 @@ export function CommandPalette({
                 event.preventDefault();
                 filtered[activeIndex].onSelect();
                 onOpenChange(false);
+              } else if (event.key === 'Tab') {
+                // handled by global trap while open
               }
             }}
           />
           <kbd>Esc</kbd>
         </div>
-        <div className="ui-command-list" role="listbox" aria-label="Comandos">
+        <div className="ui-command-list" role="listbox" aria-label="Comandos" id={`${listId}-listbox`}>
           {filtered.length === 0 && <div className="ui-command-empty">Nenhum comando corresponde à busca.</div>}
           {groups.map((group) => (
             <div key={group}>
@@ -422,8 +482,10 @@ export function CommandPalette({
                 .filter((item) => item.group === group)
                 .map((item) => {
                   const index = filtered.indexOf(item);
+                  const optionId = `${listId}-item-${index}`;
                   return (
                     <button
+                      id={optionId}
                       key={item.id}
                       type="button"
                       role="option"

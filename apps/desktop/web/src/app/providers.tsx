@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useToast } from '../components/ui';
-import { ipc, type SettingsSnapshot } from '../lib/ipc';
+import { ipc, isTauriRuntime, type SettingsPatch, type SettingsSnapshot } from '../lib/ipc';
 import type { TaskInfo } from '../components/ui';
 
 /* --------------------------------- Theme --------------------------------- */
@@ -19,12 +19,37 @@ function systemPrefersDark() {
   return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
+function isTheme(value: unknown): value is ThemePreference {
+  return value === 'light' || value === 'dark' || value === 'system';
+}
+
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [preference, setPreference] = useState<ThemePreference>(() => {
     const stored = typeof window !== 'undefined' ? window.localStorage.getItem('pcs.theme') : null;
-    return stored === 'light' || stored === 'dark' || stored === 'system' ? stored : 'system';
+    return isTheme(stored) ? stored : 'system';
   });
   const [systemDark, setSystemDark] = useState(systemPrefersDark);
+  const userChanged = useRef(false);
+
+  // No runtime Tauri o `config.json` e a fonte de verdade (o localStorage so
+  // serve para pintar o tema antes da primeira leitura do backend).
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let alive = true;
+    void ipc
+      .getSettings()
+      .then((snapshot) => {
+        if (!alive || userChanged.current || !isTheme(snapshot.theme)) return;
+        setPreference(snapshot.theme);
+        window.localStorage.setItem('pcs.theme', snapshot.theme);
+      })
+      .catch(() => {
+        // Sem configuracao legivel, mantem o ultimo tema local sem inventar outro.
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     const media = window.matchMedia('(prefers-color-scheme: dark)');
@@ -40,8 +65,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [resolved]);
 
   const setPreferenceAndStore = useCallback((value: ThemePreference) => {
+    userChanged.current = true;
     setPreference(value);
     window.localStorage.setItem('pcs.theme', value);
+    if (isTauriRuntime()) {
+      void ipc.saveSettings({ theme: value }).catch(() => {
+        // O tema local ja foi aplicado; uma falha de escrita nao troca a interface.
+      });
+    }
   }, []);
 
   const value = useMemo(
@@ -168,7 +199,7 @@ type SettingsContextValue = {
   loading: boolean;
   error: string | null;
   reload: () => void;
-  update: (partial: Partial<SettingsSnapshot>) => Promise<void>;
+  update: (partial: SettingsPatch) => Promise<void>;
 };
 
 const SettingsContext = createContext<SettingsContextValue | null>(null);
@@ -201,7 +232,7 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   }, [reloadKey]);
 
   const update = useCallback(
-    async (partial: Partial<SettingsSnapshot>) => {
+    async (partial: SettingsPatch) => {
       try {
         const saved = await ipc.saveSettings(partial);
         setSettings(saved);

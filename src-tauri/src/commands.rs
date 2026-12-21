@@ -6,6 +6,7 @@
 //! - **nada destrutivo sem confirmacao**: as acoes que apagam/alteram o Windows
 //!   sao as mesmas do app egui (recibo, validacao e exigencia de admin do core);
 //! - comandos pesados rodam em `spawn_blocking` para nunca travar a janela.
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -13,8 +14,8 @@ use tauri::{AppHandle, Manager, State};
 
 use pc_sentinel::core::config::Config;
 use pc_sentinel::core::{
-    booster, health_snapshots, hydra, paths, proc, protection, safety, scanners, startup, tron,
-    uninstaller, updates, virustotal, windows_tools,
+    booster, health_snapshots, hydra, hydra_cleanup, paths, proc, protection, safety, scanners,
+    startup, tron, uninstaller, updates, virustotal, windows_tools,
 };
 
 use crate::dto::*;
@@ -196,44 +197,89 @@ fn apply_settings_patch(cfg: &mut Config, patch: &SettingsPatch) {
         };
         cfg.set("theme", json!(theme));
     }
+    if let Some(options) = &patch.scan_options {
+        // Somente os quatro interruptores conhecidos entram na configuracao.
+        let mut saved = serde_json::Map::new();
+        for id in ["vt", "defender", "deps", "authenticode"] {
+            if let Some(on) = options.get(id) {
+                saved.insert(id.to_string(), json!(on));
+            }
+        }
+        cfg.set("scan_options", serde_json::Value::Object(saved));
+    }
+}
+
+/// Monta as opcoes reais do scan a partir da configuracao e/ou da selecao
+/// enviada pela interface. `defender_detect_only` nunca e alterado: o scan de
+/// jogos do app **so detecta**, sem remediar.
+fn scan_options_from(
+    cfg: &Config,
+    selection: Option<&BTreeMap<String, bool>>,
+) -> scanners::GameScanOptions {
+    let saved = cfg.get("scan_options");
+    let chosen = |id: &str, fallback: bool| {
+        selection
+            .and_then(|map| map.get(id).copied())
+            .or_else(|| saved.get(id).and_then(|v| v.as_bool()))
+            .unwrap_or(fallback)
+    };
+    scanners::GameScanOptions {
+        run_defender: chosen("defender", true),
+        defender_detect_only: true,
+        run_vt: chosen("vt", true),
+        run_deps: chosen("deps", true),
+        verify_authenticode: chosen("authenticode", true),
+    }
 }
 
 // ----------------------------- virustotal -------------------------------
 
 #[tauri::command]
-pub fn vt_replace_key(app: AppHandle, id: String, secret: String) -> CmdResult<bool> {
-    with_config(&app, |cfg| {
-        cfg.vt_replace_key_secret(&id, &secret)?;
-        cfg.save()
-    })?;
-    Ok(true)
-}
-
-#[tauri::command]
-pub fn vt_add_key(app: AppHandle, label: String, secret: String) -> CmdResult<String> {
-    with_config(&app, |cfg| {
-        let id = cfg.vt_add_key(&label, &secret)?;
-        cfg.save()?;
-        Ok(id)
+pub async fn vt_replace_key(app: AppHandle, id: String, secret: String) -> CmdResult<bool> {
+    blocking(move || {
+        with_config(&app, |cfg| {
+            cfg.vt_replace_key_secret(&id, &secret)?;
+            cfg.save()
+        })?;
+        Ok(true)
     })
+    .await
 }
 
 #[tauri::command]
-pub fn vt_remove_key(app: AppHandle, id: String) -> CmdResult<bool> {
-    with_config(&app, |cfg| {
-        cfg.vt_remove_key(&id);
-        cfg.save()
-    })?;
-    Ok(true)
+pub async fn vt_add_key(app: AppHandle, label: String, secret: String) -> CmdResult<String> {
+    blocking(move || {
+        with_config(&app, |cfg| {
+            let id = cfg.vt_add_key(&label, &secret)?;
+            cfg.save()?;
+            Ok(id)
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn vt_set_key_enabled(app: AppHandle, id: String, enabled: bool) -> CmdResult<bool> {
-    with_config(&app, |cfg| {
-        cfg.vt_set_key_enabled(&id, enabled);
-        cfg.save()
-    })?;
-    Ok(true)
+pub async fn vt_remove_key(app: AppHandle, id: String) -> CmdResult<bool> {
+    blocking(move || {
+        with_config(&app, |cfg| {
+            cfg.vt_remove_key(&id);
+            cfg.save()
+        })?;
+        Ok(true)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn vt_set_key_enabled(app: AppHandle, id: String, enabled: bool) -> CmdResult<bool> {
+    blocking(move || {
+        with_config(&app, |cfg| {
+            cfg.vt_set_key_enabled(&id, enabled);
+            cfg.save()
+        })?;
+        Ok(true)
+    })
+    .await
 }
 
 /// Testa uma chave contra a API do VirusTotal (`/users/current`).
@@ -318,40 +364,43 @@ pub async fn backup_export(app: AppHandle, include_secrets: bool) -> CmdResult<B
 /// Importa o backup mais recente da pasta `data/exports`.
 #[tauri::command]
 pub async fn backup_import(app: AppHandle) -> CmdResult<SettingsSnapshot> {
-    let dir = exports_dir();
-    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let is_backup = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| n.starts_with("config-backup-") && n.ends_with(".json"))
-                .unwrap_or(false);
-            if !is_backup {
-                continue;
-            }
-            let modified = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-            if newest.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
-                newest = Some((modified, path));
+    blocking(move || {
+        let dir = exports_dir();
+        let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_backup = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.starts_with("config-backup-") && n.ends_with(".json"))
+                    .unwrap_or(false);
+                if !is_backup {
+                    continue;
+                }
+                let modified = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                if newest.as_ref().map(|(t, _)| modified > *t).unwrap_or(true) {
+                    newest = Some((modified, path));
+                }
             }
         }
-    }
-    let Some((_, path)) = newest else {
-        return Err("Nenhum backup de configuração encontrado em data/exports.".into());
-    };
-    let imported = with_config(&app, |cfg| {
-        let new_cfg = Config::import_backup_from(&path, cfg)?;
-        new_cfg.save()?;
-        // A configuracao viva passa a ser a importada (o proximo snapshot ja
-        // reflete o backup, sem precisar reiniciar o app).
-        *cfg = new_cfg.clone();
-        Ok(new_cfg)
-    })?;
-    blocking(move || Ok(build_settings(&imported))).await
+        let Some((_, path)) = newest else {
+            return Err("Nenhum backup de configuração encontrado em data/exports.".into());
+        };
+        let imported = with_config(&app, |cfg| {
+            let new_cfg = Config::import_backup_from(&path, cfg)?;
+            new_cfg.save()?;
+            // A configuracao viva passa a ser a importada (o proximo snapshot ja
+            // reflete o backup, sem precisar reiniciar o app).
+            *cfg = new_cfg.clone();
+            Ok(new_cfg)
+        })?;
+        Ok(build_settings(&imported))
+    })
+    .await
 }
 
 // ----------------------------- aplicativos -------------------------------
@@ -505,9 +554,31 @@ pub async fn windows_temp_analyze() -> CmdResult<TempSnapshot> {
 /// repete as garantias do core: apenas as categorias conhecidas do Windows
 /// sao tocadas e os arquivos em uso sao preservados.
 #[tauri::command]
-pub async fn windows_temp_clean(category_ids: Vec<String>) -> CmdResult<TempLastRun> {
+pub async fn windows_temp_clean(
+    category_ids: Vec<String>,
+    confirmation: Option<String>,
+) -> CmdResult<TempLastRun> {
     if category_ids.is_empty() {
         return Err("Nenhuma categoria de temporários foi escolhida.".into());
+    }
+    if confirmation.as_deref() != Some("APAGAR") {
+        return Err(
+            "Confirmação digitada inválida: digite APAGAR para limpar os temporários.".into(),
+        );
+    }
+    let catalog = windows_tools::temp_categories();
+    let admin = proc::is_admin();
+    for id in &category_ids {
+        let category = catalog
+            .iter()
+            .find(|c| c.id == id.as_str())
+            .ok_or_else(|| format!("Categoria de temporários desconhecida: {id}"))?;
+        if category.needs_admin && !admin {
+            return Err(format!(
+                "A categoria \"{}\" exige administrador. Eleve o app pelo botão no topo.",
+                category.label
+            ));
+        }
     }
     blocking(move || {
         let result = windows_tools::clean_temp(&category_ids, false);
@@ -690,13 +761,24 @@ fn build_games_snapshot(cfg: &Config) -> GamesSnapshot {
         })
         .collect();
 
+    // Mesma varredura somente leitura que o app egui faz ao abrir a aba de
+    // jogos. Sem Hydra instalado, a lista fica vazia (nada e inventado).
+    let orphans = installs
+        .first()
+        .map(|hydra_install| {
+            let extra = cfg.get_string_list("hydra_games_dirs");
+            let report = hydra_cleanup::scan_cleanup(hydra_install, &games, &extra);
+            mapping::game_orphans(&report)
+        })
+        .unwrap_or_default();
+
     GamesSnapshot {
         library: GameLibrary {
             installed,
-            orphans: Vec::new(),
+            orphans,
             not_installed,
         },
-        scan_options: mapping::game_scan_options(),
+        scan_options: mapping::game_scan_options(cfg),
         results,
         history,
         false_positives,
@@ -715,8 +797,13 @@ pub async fn games_snapshot(state: State<'_, AppState>) -> CmdResult<GamesSnapsh
 /// Authenticode, heuristicas, VirusTotal (respeitando a cota) e Defender somente
 /// detectar. O resultado fica gravado no banco e aparece no proximo snapshot.
 #[tauri::command]
-pub async fn games_scan_start(app: AppHandle, game_id: String) -> CmdResult<ScanTask> {
+pub async fn games_scan_start(
+    app: AppHandle,
+    game_id: String,
+    options: Option<BTreeMap<String, bool>>,
+) -> CmdResult<ScanTask> {
     let cfg = config_copy(&app);
+    let scan_opts = scan_options_from(&cfg, options.as_ref());
     let (title, root) = {
         let installs = hydra::detect_all(Some(&cfg));
         let games = hydra::read_library_all(&installs, &cfg);
@@ -734,13 +821,7 @@ pub async fn games_scan_start(app: AppHandle, game_id: String) -> CmdResult<Scan
     let label = format!("Verificando {title}...");
     let scan_cfg = cfg.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let opts = scanners::GameScanOptions {
-            run_defender: true,
-            defender_detect_only: true,
-            run_vt: true,
-            run_deps: true,
-            verify_authenticode: true,
-        };
+        let opts = scan_opts;
         let mut progress = |_stage: usize, _total: usize, _msg: &str| {};
         let mut log = |_line: &str| {};
         if let Err(e) = scanners::run_game_scan(
@@ -839,6 +920,85 @@ pub async fn tron_start(
     .await
 }
 
+/// Le as linhas novas do log do Tron (somente leitura) a partir de um cursor
+/// de byte. Linhas parciais ficam para a proxima chamada: nada e inventado.
+#[tauri::command]
+pub async fn tron_log_tail(state: State<'_, AppState>, offset: u64) -> CmdResult<TronLogTail> {
+    let cfg = lock_config(&state).clone();
+    blocking(move || {
+        let info = tron::discover(Some(&cfg)).ok_or_else(|| {
+            "TronScript não encontrado: informe o caminho em Configurações.".to_string()
+        })?;
+        let log_path = info
+            .log_path
+            .ok_or_else(|| "O TronScript não informou um caminho de log.".to_string())?;
+        let mut cursor = offset;
+        let mut lines = Vec::new();
+        tron::tail_log(&log_path, &mut cursor, None, |line| {
+            lines.push(line.to_string())
+        });
+        let running = tron::run_history()
+            .first()
+            .and_then(|entry| entry.get("pid").and_then(|pid| pid.as_u64()))
+            .map(|pid| tron::is_running(pid as u32))
+            .unwrap_or(false);
+        Ok(TronLogTail {
+            lines,
+            offset: cursor,
+            running,
+        })
+    })
+    .await
+}
+
+/// Grava um perfil **customizado** do Tron com as opcoes escolhidas na tela.
+/// Perfis embutidos sao autoritativos e nunca sao sobrescritos.
+#[tauri::command]
+pub async fn tron_save_profile(
+    app: AppHandle,
+    profile: String,
+    selection: BTreeMap<String, bool>,
+) -> CmdResult<TronSnapshot> {
+    let cfg = config_copy(&app);
+    let checked_profile = profile.clone();
+    blocking(move || {
+        let info = tron::discover(Some(&cfg)).ok_or_else(|| {
+            "TronScript não encontrado: informe o caminho em Configurações.".to_string()
+        })?;
+        for key in selection.keys() {
+            if !info.options.iter().any(|opt| &opt.var == key) {
+                return Err(format!("Opção desconhecida do Tron: {key}"));
+            }
+        }
+        if tron::presets()
+            .iter()
+            .any(|(name, _)| *name == checked_profile)
+        {
+            return Err(format!(
+                "Perfil embutido \"{checked_profile}\" não pode ser sobrescrito."
+            ));
+        }
+        let mut profiles = tron::profiles_load();
+        if let Some((_, current)) = profiles
+            .iter_mut()
+            .find(|(name, _)| name == &checked_profile)
+        {
+            *current = selection.clone();
+        } else {
+            profiles.push((checked_profile, selection));
+        }
+        tron::profiles_save(&profiles)
+    })
+    .await?;
+    // O mesmo Config vivo do AppState precisa refletir a mudanca; gravar so em
+    // um clone deixaria `settings_get` devolvendo o perfil antigo ate reiniciar.
+    with_config(&app, |cfg| {
+        cfg.set("tron_profile", serde_json::json!(profile));
+        cfg.save()
+    })?;
+    Ok(build_tron_snapshot(&config_copy(&app)))
+}
+
 /// Salva a referencia local de saude do sistema.
 #[tauri::command]
 pub async fn booster_save_reference() -> CmdResult<ActionResult> {
@@ -891,6 +1051,45 @@ pub fn app_open_data_dir() -> CmdResult<bool> {
     Ok(true)
 }
 
+/// Abre a pasta de relatorios (data/reports) no Explorador.
+#[tauri::command]
+pub fn app_open_reports_dir() -> CmdResult<bool> {
+    let dir = paths::reports_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("criar pasta de relatorios: {e}"))?;
+    hydra::open_folder(&dir)?;
+    Ok(true)
+}
+
+/// Abre a pasta de instalacao de um jogo da biblioteca Hydra.
+///
+/// O caminho nunca vem do frontend: e resolvido pela propria biblioteca Hydra
+/// e validado como diretorio existente antes de abrir o Explorador.
+#[tauri::command]
+pub async fn games_open_folder(app: AppHandle, game_id: String) -> CmdResult<bool> {
+    blocking(move || {
+        let cfg = config_copy(&app);
+        let installs = hydra::detect_all(Some(&cfg));
+        let games = hydra::read_library_all(&installs, &cfg);
+        let game = games
+            .iter()
+            .find(|g| g.key == game_id || g.folder_name == game_id)
+            .ok_or_else(|| format!("Jogo não encontrado na biblioteca do Hydra: {game_id}"))?;
+        let dir = game
+            .install_dir
+            .clone()
+            .ok_or_else(|| "Este jogo não tem pasta de instalação registrada.".to_string())?;
+        if !dir.is_dir() {
+            return Err(format!(
+                "A pasta do jogo não existe mais: {}",
+                dir.display()
+            ));
+        }
+        hydra::open_folder(&dir)?;
+        Ok(true)
+    })
+    .await
+}
+
 /// Toca o som de conclusao configurado pelo usuario.
 #[tauri::command]
 pub fn app_play_sound(state: State<'_, AppState>) -> CmdResult<bool> {
@@ -906,7 +1105,16 @@ pub fn app_play_sound(state: State<'_, AppState>) -> CmdResult<bool> {
 /// A confirmacao digitada (`CONFIRMAR`) fica na interface. O backend exige
 /// administrador quando a acao precisa dele (o proprio core recusa).
 #[tauri::command]
-pub async fn windows_run_tool(id: String) -> CmdResult<ActionResult> {
+pub async fn windows_run_tool(id: String, confirmation: Option<String>) -> CmdResult<ActionResult> {
+    if !proc::is_admin() {
+        return Err("Esta ferramenta exige administrador. Eleve o app pelo botão no topo.".into());
+    }
+    let destructive = matches!(id.as_str(), "dism" | "sfc" | "winsock");
+    if destructive && confirmation.as_deref() != Some("CONFIRMAR") {
+        return Err(
+            "Confirmação digitada inválida: digite CONFIRMAR para executar esta ferramenta.".into(),
+        );
+    }
     blocking(move || {
         let mut log = |_line: &str| {};
         match id.as_str() {

@@ -50,6 +50,8 @@ pub fn run() {
             tron_snapshot,
             tron_save_option,
             tron_start,
+            tron_log_tail,
+            tron_save_profile,
             windows_snapshot,
             windows_temp_analyze,
             windows_temp_clean,
@@ -67,6 +69,8 @@ pub fn run() {
             app_elevate,
             app_close,
             app_open_data_dir,
+            app_open_reports_dir,
+            games_open_folder,
             app_play_sound,
         ])
         .on_window_event(|window, event| {

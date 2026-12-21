@@ -9,7 +9,7 @@ import {
   ShieldCheck,
   Terminal,
 } from 'lucide-react';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Badge,
   Button,
@@ -31,7 +31,7 @@ import {
   Table,
   useToast,
 } from '../../components/ui';
-import { ipc, type TronSnapshot } from '../../lib/ipc';
+import { ipc, isTauriRuntime, type ScanOptionsMap, type TronSnapshot } from '../../lib/ipc';
 import { useLoader } from '../../lib/useLoader';
 
 export function TronScreen({ admin }: { admin: boolean }) {
@@ -44,8 +44,12 @@ export function TronScreen({ admin }: { admin: boolean }) {
   const [confirmDryRun, setConfirmDryRun] = useState(false);
   const [savedProfiles, setSavedProfiles] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [liveLines, setLiveLines] = useState<string[]>([]);
+  const [activePid, setActivePid] = useState(0);
+  const logOffset = useRef(0);
 
   const activeProfile = profile || data?.activeProfile || 'padrão';
+  const activeBuiltin = data?.profiles.find((item) => item.id === activeProfile)?.builtin ?? false;
 
   const grouped = useMemo(() => {
     if (!data) return [];
@@ -59,6 +63,35 @@ export function TronScreen({ admin }: { admin: boolean }) {
     });
     return Array.from(groups.entries());
   }, [data, search]);
+
+  // Log ao vivo: o backend le o arquivo do Tron com cursor de byte (somente
+  // leitura). Enquanto a execucao estiver ativa, buscamos linhas novas e nunca
+  // inventamos conteudo quando o log ainda nao tem linha completa.
+  useEffect(() => {
+    if (!isTauriRuntime() || activePid <= 0) return;
+    let alive = true;
+    const tick = async () => {
+      try {
+        const tail = await ipc.tronLogTail(logOffset.current);
+        if (!alive) return;
+        if (tail.lines.length > 0) {
+          setLiveLines((current) => [...current, ...tail.lines].slice(-200));
+        }
+        logOffset.current = tail.offset;
+        // O backend consulta o PID real: so encerramos o acompanhamento quando
+        // ele confirmar que o processo terminou.
+        if (!tail.running) setActivePid(0);
+      } catch {
+        // Log pode estar temporariamente indisponivel; nada e simulado.
+      }
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 2500);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [activePid]);
 
   if (error) return <ErrorState description={error} onRetry={reload} />;
   if (loading || !data) {
@@ -90,6 +123,9 @@ export function TronScreen({ admin }: { admin: boolean }) {
         dryRun ? 'Simulação do Tron iniciada' : 'TronScript iniciado',
         `PID ${result.pid} · log em ${result.logPath}`,
       );
+      setLiveLines([]);
+      logOffset.current = 0;
+      setActivePid(result.pid);
       reload();
     } catch (cause) {
       toast.err('Falha ao iniciar o TronScript', cause instanceof Error ? cause.message : String(cause));
@@ -98,9 +134,23 @@ export function TronScreen({ admin }: { admin: boolean }) {
     }
   };
 
-  const saveProfile = () => {
-    setSavedProfiles(true);
-    toast.ok('Perfil salvo', `Perfil "${activeProfile}" gravado em tron_profiles.json (schema 1).`);
+  const saveProfile = async () => {
+    if (activeBuiltin) {
+      toast.err('Perfil embutido', 'Os perfis embutidos não podem ser sobrescritos.');
+      return;
+    }
+    const selection: ScanOptionsMap = {};
+    data.options.filter((option) => !option.readOnly).forEach((option) => {
+      selection[option.id] = option.value;
+    });
+    try {
+      await ipc.tronSaveProfile(activeProfile, selection);
+      setSavedProfiles(true);
+      toast.ok('Perfil salvo', `Perfil "${activeProfile}" gravado em tron_profiles.json (schema 1).`);
+      reload();
+    } catch (cause) {
+      toast.err('Não foi possível salvar o perfil', cause instanceof Error ? cause.message : String(cause));
+    }
   };
 
   return (
@@ -111,7 +161,7 @@ export function TronScreen({ admin }: { admin: boolean }) {
         actions={
           <>
             <Button variant="secondary" onClick={() => toast.push({ title: 'Pasta do Tron', description: data.folder, tone: 'info' })}>
-              <FolderOpen /> Abrir pasta
+              <FolderOpen /> Mostrar pasta
             </Button>
             <Button variant="primary" disabled={!admin} onClick={() => setConfirmStart(true)}>
               <Play /> Iniciar Tron
@@ -187,10 +237,11 @@ export function TronScreen({ admin }: { admin: boolean }) {
               onValueChange={setProfile}
               options={data.profiles.map((item) => ({ value: item.id, label: item.builtin ? `${item.name} (embutido)` : item.name }))}
             />
-            <Button variant="secondary" onClick={saveProfile}>
+            <Button variant="secondary" disabled={activeBuiltin} onClick={() => void saveProfile()}>
               <Save /> Salvar perfil
             </Button>
           </div>
+          {activeBuiltin && <p className="muted" style={{ fontSize: 'var(--text-xs)', marginTop: 'var(--space-3)' }}>Perfis embutidos são autoritativos; escolha um perfil customizado para salvar.</p>}
           {savedProfiles && <p className="muted" style={{ fontSize: 'var(--text-xs)', marginTop: 'var(--space-3)' }}>Perfil ativo: {activeProfile}. O formato versionado (schema 1) preserva perfis antigos.</p>}
         </Card>
       </div>
@@ -266,12 +317,18 @@ export function TronScreen({ admin }: { admin: boolean }) {
         </Card>
         <Card>
           <CardHeader title="Última execução" icon={<History />} subtitle={data.lastRun ? `${data.lastRun.startedAt} · ${data.lastRun.duration}` : 'Nenhuma execução registrada'} />
-          {data.lastRun ? (
+          {data.lastRun || activePid > 0 ? (
             <div className="stack-sm">
-              <div className="row"><StatusPill tone="warn">{data.lastRun.result}</StatusPill><Badge>duração {data.lastRun.duration}</Badge></div>
-              <CodeBlock label="Trecho do log">{data.lastRun.logExcerpt.join('\n')}</CodeBlock>
-              <Button variant="ghost" size="sm" onClick={() => toast.push({ title: 'Relatório', description: data.logPath, tone: 'info' })}>
-                <FileText /> Ver relatório completo
+              <div className="row"><StatusPill tone={activePid > 0 ? 'info' : 'warn'}>{activePid > 0 ? 'em execução' : data.lastRun?.result}</StatusPill><Badge>duração {data.lastRun?.duration ?? '—'}</Badge></div>
+              {activePid > 0 ? (
+                <CodeBlock label="Log ao vivo (linhas completas)">
+                  {liveLines.length > 0 ? liveLines.join('\n') : 'Aguardando o Tron escrever linhas completas no log…'}
+                </CodeBlock>
+              ) : (
+                <CodeBlock label="Trecho final do log">{data.lastRun?.logExcerpt.join('\n') ?? ''}</CodeBlock>
+              )}
+              <Button variant="ghost" size="sm" onClick={() => toast.push({ title: 'Caminho do log', description: data.logPath, tone: 'info' })}>
+                <FileText /> Mostrar caminho do log
               </Button>
             </div>
           ) : (

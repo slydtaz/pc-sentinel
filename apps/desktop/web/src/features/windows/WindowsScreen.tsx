@@ -45,8 +45,8 @@ export function WindowsScreen({ admin }: { admin: boolean }) {
     ...category,
     selected: selected[category.id] ?? category.selected,
   }));
-  const selectedTotal = categories.filter((category) => category.selected).reduce((sum, category) => sum + category.sizeMb, 0);
-  const selectedCount = categories.filter((category) => category.selected).length;
+  const selectedTotal = categories.filter((category) => category.selected && (admin || !category.needsAdmin)).reduce((sum, category) => sum + category.sizeMb, 0);
+  const selectedCount = categories.filter((category) => category.selected && (admin || !category.needsAdmin)).length;
 
   const analyze = async () => {
     setBusy(true);
@@ -64,7 +64,7 @@ export function WindowsScreen({ admin }: { admin: boolean }) {
   const runTool = async (id: string, label: string) => {
     setBusy(true);
     try {
-      const result = await ipc.windowsRunTool(id);
+      const result = await ipc.windowsRunTool(id, ['dism', 'sfc', 'winsock'].includes(id) ? 'CONFIRMAR' : undefined);
       toast.ok(result.title, result.description);
       reload();
     } catch (cause) {
@@ -99,7 +99,8 @@ export function WindowsScreen({ admin }: { admin: boolean }) {
           {categories.map((category) => (
             <div className="option-row" key={category.id}>
               <Checkbox
-                checked={category.selected}
+                checked={admin || !category.needsAdmin ? category.selected : false}
+                disabled={!admin && category.needsAdmin}
                 onCheckedChange={(checked) => setSelected((current) => ({ ...current, [category.id]: checked }))}
                 label={category.label}
               />
@@ -107,6 +108,7 @@ export function WindowsScreen({ admin }: { admin: boolean }) {
                 <Badge>{category.files.toLocaleString('pt-BR')} arq.</Badge>
                 <strong style={{ fontSize: 'var(--text-sm)' }}>{category.sizeMb.toFixed(1)} MB</strong>
               </div>
+              {!admin && category.needsAdmin && <small className="muted">Exige administrador</small>}
             </div>
           ))}
         </div>
@@ -229,7 +231,7 @@ export function WindowsScreen({ admin }: { admin: boolean }) {
           void (async () => {
             const ids = categories.filter((category) => category.selected).map((category) => category.id);
             try {
-              const result = await ipc.windowsTempClean(ids);
+              const result = await ipc.windowsTempClean(ids, 'APAGAR');
               setData((current) => ({
                 ...current,
                 temp: { ...current.temp, lastRun: result },

@@ -92,18 +92,19 @@ Continuação de `2026-12-21-ui-react-continuacao.md` (que deixou o shell Tauri 
 - Resultado real (retomada de 2026-12-21): **build concluído com sucesso** em 6m 48s. O único aviso veio do linker GNU e **não** impediu o executável: `ld.exe: .rsrc merge failure: multiple non-default manifests` (`#[warn(linker_messages)]`). Não houve nova tentativa de build após o diagnóstico.
 - Executável: `target/release/pc-sentinel-desktop.exe` — **13.173.760 bytes**, SHA-256 `E3748B85231A700D9303E44F9389E4EC69B94F9A0DA4FDC655ECA19554D532BD`.
 - Cópia entregue em `artifacts/pc-sentinel-desktop-v1.4.0-beta.1.exe` (mesmo hash) com `artifacts/WebView2Loader.dll` (160.880 bytes) ao lado. `artifacts/` está no `.gitignore`: o binário não entra no commit.
-- **Não** foi gerado instalador (`bundle.active = false`) nem executado smoke test da janela (sem sessão gráfica neste agente). O aviso de manifesto do linker merece verificação em uma máquina com toolchain MSVC antes de distribuir.
+- **Não** foi gerado instalador (`bundle.active = false`). O aviso de manifesto do linker merece verificação em uma máquina com toolchain MSVC antes de distribuir.
+- **Smoke test real (continuação):** `Start-Process` de `artifacts/pc-sentinel-desktop-v1.4.0-beta.1.exe` com `WorkingDirectory` em `artifacts/` (o `WebView2Loader.dll` precisa estar ao lado). Após 6 s: `PID=27292`, `HasExited=False`, `MainWindowHandle=854026`, `MainWindowTitle=[PC Sentinel]`, `Responding=True`; encerrado com `Stop-Process -Force`. O `Exit code: 1` final veio do `Get-Process` sem correspondência após o encerramento, **não** de crash do app. Nada foi instalado e o app instalado não foi tocado.
 - Testes unitários do workspace `src-tauri` (`cargo test --manifest-path src-tauri/Cargo.toml --lib`): **compilaram**, mas o binário de teste não iniciou — `STATUS_ENTRYPOINT_NOT_FOUND` (`exit code: 0xc0000139`) em `pc_sentinel_desktop-d9b69a8a75fd4eef.exe`. Uma tentativa de diagnóstico (copiar `WebView2Loader.dll` ao lado do exe de teste) não mudou o resultado; não houve nova tentativa. Os 8 testes puros em `src-tauri/src/tests.rs` ficam **não executados** nesta toolchain GNU. Os 280 testes do pacote raiz passaram normalmente.
 
 ## O que NÃO foi conectado (honesto, sem dado falso)
 
-1. **Baixar/aplicar atualizações** (Tron, Hydra, PC Sentinel): não há comando. A tela mostra "sem ação automática" e um aviso; a atualização do próprio app (auto-update com SHA-256) continua só no app egui.
-2. **Log do Tron ao vivo**: a tela mostra o histórico gravado (`tron_runs.json`) e o trecho final do log; não há streaming do log em tempo real.
-3. **Opções do scan de jogos**: o `games_scan_start` usa os padrões do core (VT, Defender somente detectar, dependências, Authenticode); os interruptores da tela ainda não chegam ao backend.
-4. **Restos/órfãos do Hydra**: o campo existe no contrato, mas o backend devolve lista vazia (o core não expõe uma listagem segura de órfãos para leitura).
+1. **Baixar/aplicar atualizações** (Tron, Hydra, PC Sentinel): não há comando. Na continuação, a tela deixou de prometer download/application: `component.action` é sempre `None` no backend e o adaptador de demonstração também não inventa ação; o texto diz explicitamente "Esta build apenas verifica versões: não baixa nem aplica atualizações." A atualização do próprio app (auto-update com SHA-256) continua só no app egui.
+2. ~~**Log do Tron ao vivo**~~ — **conectado na continuação** via `tron_log_tail` (cursor de byte, somente leitura); linhas parciais ficam para a próxima leitura, o acompanhamento começa quando o app inicia o Tron nesta sessão e termina quando o backend confirma que o PID terminou.
+3. ~~**Opções do scan de jogos**~~ — **conectadas na continuação**: os quatro interruptores são persistidos em `config.json` (`scan_options`), voltam no snapshot como `defaultOn` e são enviados a `games_scan_start` como `options`. `defender_detect_only` continua fixo em `true` (somente detectar).
+4. ~~**Restos/órfãos do Hydra**~~ — **conectados na continuação** com a mesma varredura somente leitura do app egui (`hydra_cleanup::scan_cleanup`), sem apagar nada. Sem Hydra instalado a lista permanece vazia.
 5. **Empacotamento**: `bundle.active = false` — não há instalador `.msi`/`.exe` gerado, nem job de CI para Node/Tauri, nem artifact beta.
 6. **Confirmação de fechar**: implementada (evento `pc-sentinel://close-requested` + diálogo + `app_close`), mas sem a palavra digitada (o app egui também pede só confirmação por clique).
-7. **Replay/sincronização de tema**: o tema segue salvo em `localStorage` pelo webview; o `config.json` recebe o campo `theme`, mas a interface ainda não o lê de volta.
+7. ~~**Replay/sincronização de tema**~~ — **conectado na continuação**: `ThemeProvider` lê `theme` de `settings_get` no runtime Tauri (o `localStorage` só pinta antes da primeira leitura) e grava via `settings_save`. A mudança feita pelo usuário tem prioridade sobre a leitura inicial.
 
 ## Riscos / pendências
 
@@ -111,3 +112,48 @@ Continuação de `2026-12-21-ui-react-continuacao.md` (que deixou o shell Tauri 
 - O `cargo check --all-targets` do pacote raiz **não** cobre `src-tauri` (workspace separado) — o gate do Tauri tem de ser explícito no CI.
 - A UI egui continua sendo o build "oficial" até haver decisão sobre a remoção; as duas interfaces usam o **mesmo** `config.json` e o **mesmo** diretório de dados.
 - Enquanto o frontend roda no navegador (prévia), ele continua usando o adaptador de demonstração — o banner "Dados de demonstração" sinaliza isso (no runtime Tauri, `app_info.is_demo` é sempre `false`).
+
+## Continuação — ligações finais ao core (2026-12-21, mesmo branch)
+
+### Contrato e comandos
+- `src-tauri/src/commands.rs`: `games_scan_start(app, game_id, options)` passa a receber os quatro interruptores (`vt`, `defender`, `deps`, `authenticode`) e usa `scan_options_from` — `defender_detect_only` continua `true`, sem remediar. A seleção enviada pelo frontend tem prioridade sobre o `config.json`.
+- `tron_log_tail(state, offset)` usa `tron::tail_log` com cursor de byte e devolve `{ lines, offset, running }`; `running` vem do PID real em `tron_runs.json`, não de heurística de texto.
+- `tron_save_profile(app, profile, selection)` valida as opções contra `TronInfo`, recusa perfis embutidos, grava `tron_profiles.json` e atualiza `tron_profile` no `config.json` **e no `Config` vivo do `AppState`** (gravar só no clone deixaria `settings_get` devolvendo o perfil antigo até reiniciar).
+- `src-tauri/src/lib.rs`: os dois comandos novos registrados no `generate_handler!`.
+- `src-tauri/src/dto.rs`: `SettingsPatch.scan_options` e `TronLogTail`. `src-tauri/src/mapping.rs`: `game_scan_options(cfg)` (lê `scan_options`) e `game_orphans(report)` (somente leitura, máx. 50 itens, ordenados por tamanho).
+- `apps/desktop/web/src/lib/ipc.ts`: `tronLogTail`, `tronSaveProfile`, `gamesScanStart(gameId, options)` e `saveSettings(SettingsPatch)`.
+
+### Interface
+- `app/providers.tsx`: tema lido de `settings_get` e gravado por `settings_save` no runtime Tauri; `localStorage` apenas antecipa a pintura.
+- `features/games/GamesScreen.tsx`: switches persistem em `config.json` e alimentam o scan; órfãos mostram o motivo e tamanho legível (MB/GB). Nenhuma remoção foi ligada.
+- `features/tron/TronScreen.tsx`: log ao vivo com polling de 2,5 s enquanto o PID estiver ativo, parando quando o backend confirmar o fim; "Salvar perfil" agora chama o backend e é desabilitado para perfis embutidos. Confirmação digitada `CONFIRMAR` e bloqueio de admin preservados.
+- `features/updates/UpdatesScreen.tsx`: botão/diálogo que prometiam "baixar e aplicar" removidos; o teste antigo que exigia essa ação falsa foi reescrito para verificar a ausência dela.
+
+### Gates reais da continuação
+- `npx tsc --noEmit` (`apps/desktop/web`): **passou** ("No errors found").
+- `npx vitest run` (`apps/desktop/web`): **7 passaram, 0 falharam** (inclui os 2 testes de `UpdatesScreen` reescritos).
+- `npm run lint` (`apps/desktop/web`): **0 erros**, 5 avisos `react-refresh/only-export-components` (pré-existentes, em `providers.tsx`, `state.tsx` e `AppShell.tsx`).
+- `cargo check --all-targets` (pacote raiz): **passou**, 0 erros, 1 aviso pré-existente em `src/core/sound.rs:273` (`unused_mut`).
+- `cargo fmt --all -- --check` (pacote raiz): **passou**.
+- `cargo check --manifest-path src-tauri/Cargo.toml --all-targets`: **passou** (`Finished dev profile in 8.26s` na revalidação final). Na primeira execução deste gate apareceu `E0596` (`cfg` não mutável em `tron_save_profile`); corrigido e revalidado.
+- `cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check`: **passou** após `cargo fmt` no workspace Tauri.
+- `cargo test --manifest-path src-tauri/Cargo.toml --lib`: **falha reproduzível** com `0xc0000139 STATUS_ENTRYPOINT_NOT_FOUND` no binário de teste, mesmo após copiar `WebView2Loader.dll` para o diretório do exe. Os 8 testes puros de `src-tauri/src/tests.rs` seguem **não executados** nesta toolchain GNU; os 280 testes do pacote raiz passaram.
+
+### Artefato
+- O executável em `artifacts/pc-sentinel-desktop-v1.4.0-beta.1.exe` (13.173.760 bytes, SHA-256 `E3748B85231A700D9303E44F9389E4EC69B94F9A0DA4FDC655ECA19554D532BD`) é o da revisão **anterior** a estas ligações: não houve rebuild de release nesta etapa. O smoke test documentado acima foi feito com esse binário. Nenhum commit, push ou instalação foi feito; as alterações ficaram no working tree.
+
+### Revisao complementar 2026-12-21 (execucao interrompida)
+- Alterado o contrato TS de `WindowsSnapshot.temp.categories` para incluir `needsAdmin`; UI desabilita categorias admin quando `admin=false` e as identifica. Arquivos: `apps/desktop/web/src/lib/ipc.ts`, `apps/desktop/web/src/features/windows/WindowsScreen.tsx`.
+- A UI agora envia `APAGAR`/`CONFIRMAR` pela bridge depois da confirmação digitada no diálogo; os handlers Rust ainda precisam aceitar e validar esses argumentos e impor admin. Esta parte não está concluída.
+- Scan de jogos já recebia `options` em `games_scan_start` e usava `scan_options_from`; não foi alterado. Abrir pasta/relatório não foi ligado nesta execução.
+- Gates desta execução: `npx tsc --noEmit` **falhou**: 5 fixtures demo sem `needsAdmin`; `npx vitest run` **falhou ao iniciar**: esbuild `Cannot read directory "../../../..": Acesso negado` / não resolveu `vitest.config.ts`; `npx eslint .` **0 erros, 5 avisos** (`react-refresh/only-export-components`). Gates Rust e build/smoke/hash não foram executados.
+- VT mutations e `backup_import` permanecem síncronos nesta execução; admin/confirmação no backend, correções TS restantes e artefato release estão pendentes.
+
+### Fechamento 2026-12-21 (revisao Codex + correcoes finais)
+- `WindowsScreen`/`ipc.ts`: `needsAdmin` incluido nas fixtures demo e na UI (categorias que exigem admin ficam desabilitadas sem elevacao, com aviso).
+- `src-tauri/src/commands.rs`: `vt_replace_key`, `vt_add_key`, `vt_remove_key`, `vt_set_key_enabled` e `backup_import` agora rodam em `blocking`/`spawn_blocking`; `windows_temp_clean(category_ids, confirmation)` exige `APAGAR`, rejeita categoria desconhecida e categoria `needs_admin` sem administrador; `windows_run_tool(id, confirmation)` exige admin e `CONFIRMAR` para `dism`/`sfc`/`winsock`.
+- Novos comandos `games_open_folder` (resolve a pasta pela biblioteca Hydra e valida que existe; nunca aceita caminho do frontend) e `app_open_reports_dir`, ligados aos botoes "Abrir pasta"/"Ver ultimo relatorio"/"Abrir relatorios" de Jogos.
+- Gates finais: `npx tsc --noEmit` exit 0; `npx vitest run` 7 testes passando em 5 arquivos; `npx eslint .` 0 erros e 5 avisos preexistentes; `vite build` OK; `cargo fmt --all -- --check` e `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` OK; `cargo check --all-targets` OK; `cargo check --manifest-path src-tauri/Cargo.toml --all-targets` OK; `cargo test --lib` 280 passando.
+- Release Tauri reconstruido (`cargo build --release --manifest-path src-tauri/Cargo.toml`, 14m07s, binario em `src-tauri/target/release/pc-sentinel-desktop.exe`, aviso de linker sobre manifest preexistente). Artefato atualizado em `artifacts/pc-sentinel-desktop-v1.4.0-beta.1.exe`: 13.458.944 bytes, SHA-256 `126eb01ec3d508e37f428a106404bbbfc1b7e8d1e44df0733ec9fbed295e1b98`.
+- Smoke test do artefato novo com `PCSENTINEL_DATA_DIR` temporario: processo permaneceu vivo e respondendo em 6 s, janela `PC Sentinel`, encerrado em seguida sem tocar no app instalado.
+- Pendente conhecido: `cargo test --manifest-path src-tauri/Cargo.toml --lib` continua sem iniciar no GNU (`0xc0000139 STATUS_ENTRYPOINT_NOT_FOUND`; 8 testes de conversao nao executados). Aplicacao automatica de atualizacoes do app e download do Tron seguem sem comando real (UI nao simula sucesso).

@@ -119,6 +119,8 @@ pub struct SettingsPatch {
     pub auto_update_app: Option<bool>,
     pub beta_channel: Option<bool>,
     pub theme: Option<String>,
+    /// Interruptores do scan de jogos (`id` -> ligado/desligado).
+    pub scan_options: Option<std::collections::BTreeMap<String, bool>>,
 }
 
 // --------------------------------- tron ---------------------------------
@@ -413,6 +415,15 @@ pub struct GamesSnapshot {
 pub struct ScanTask {
     pub task_id: String,
     pub label: String,
+}
+
+/// Linhas novas do log do Tron (somente leitura, com cursor de byte).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TronLogTail {
+    pub lines: Vec<String>,
+    pub offset: u64,
+    pub running: bool,
 }
 
 // ---------------------------- atualizacoes ------------------------------

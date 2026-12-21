@@ -19,30 +19,28 @@ function renderUpdates() {
 }
 
 describe('UpdatesScreen', () => {
-  it('baixa e aplica atualização do Tron após confirmação digitada', async () => {
+  it('mostra versões sem oferecer aplicação automática', async () => {
+    renderUpdates();
+
+    await waitFor(() => expect(screen.getAllByText('TronScript').length).toBeGreaterThan(0));
+
+    expect(screen.getAllByText('sem aplicação nesta build').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: /Baixar e aplicar/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Baixar e atualizar/i })).not.toBeInTheDocument();
+    expect(screen.getByText(/Esta build apenas verifica versões/i)).toBeInTheDocument();
+  });
+
+  it('verifica versões sem baixar nem aplicar nada', async () => {
     renderUpdates();
 
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: /Baixar e atualizar Tron v13\.0\.0/ })).toBeInTheDocument(),
+      expect(screen.getByRole('button', { name: /Verificar agora/i })).toBeInTheDocument(),
     );
-
-    const botao = screen.getByRole('button', { name: /Baixar e atualizar Tron v13\.0\.0/ });
-    fireEvent.click(botao);
+    fireEvent.click(screen.getByRole('button', { name: /Verificar agora/i }));
 
     await waitFor(() =>
-      expect(screen.getByLabelText(/Digite CONFIRMAR para continuar/i)).toBeInTheDocument(),
+      expect(screen.getByText(/nenhuma alteração foi aplicada/i)).toBeInTheDocument(),
     );
-
-    const campo = screen.getByLabelText(/Digite CONFIRMAR para continuar/i);
-    const aplicar = screen.getByRole('button', { name: /Baixar e aplicar/ });
-    expect(aplicar).toBeDisabled();
-
-    fireEvent.change(campo, { target: { value: 'CONFIRMAR' } });
-    expect(aplicar).toBeEnabled();
-    fireEvent.click(aplicar);
-
-    await waitFor(() =>
-      expect(screen.getByText('Aplicação de atualização ainda não conectada')).toBeInTheDocument(),
-    );
+    expect(screen.getByText(/não baixa nem aplica atualizações/i)).toBeInTheDocument();
   });
 });

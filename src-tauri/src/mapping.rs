@@ -7,6 +7,7 @@ use std::path::Path;
 
 use pc_sentinel::core::config::{mask_secret, Config, SecretRead};
 use pc_sentinel::core::hydra::{HydraFlavor, HydraGame, HydraInstall};
+use pc_sentinel::core::hydra_cleanup::CleanupReport;
 use pc_sentinel::core::protection::ProtectionSnapshot;
 use pc_sentinel::core::tron::TronInfo;
 use pc_sentinel::core::updates::UpdatesReport;
@@ -488,8 +489,12 @@ pub fn game_info(game: &HydraGame) -> Game {
     }
 }
 
-/// Opcoes do scan de jogos (as mesmas do app egui).
-pub fn game_scan_options() -> Vec<ScanOption> {
+/// Opcoes do scan de jogos. O valor salvo em `config.json` (`scan_options`)
+/// vence o padrao do core, para que a tela reflita a ultima escolha do usuario.
+pub fn game_scan_options(cfg: &Config) -> Vec<ScanOption> {
+    let saved = cfg.get("scan_options");
+    let chosen =
+        |id: &str, fallback: bool| saved.get(id).and_then(|v| v.as_bool()).unwrap_or(fallback);
     vec![
         ScanOption {
             id: "vt".into(),
@@ -497,7 +502,7 @@ pub fn game_scan_options() -> Vec<ScanOption> {
             short: "Sim = consulta hashes; Nao = pula".into(),
             description: "Consulta os hashes SHA-256 dos arquivos no VirusTotal.".into(),
             loses: "a reputacao na nuvem e deteccoes que o Defender local nao conhece.".into(),
-            default_on: true,
+            default_on: chosen("vt", true),
         },
         ScanOption {
             id: "defender".into(),
@@ -505,7 +510,7 @@ pub fn game_scan_options() -> Vec<ScanOption> {
             short: "Somente detectar (sem remediar)".into(),
             description: "Roda MpCmdRun -Scan -ScanType 3 na pasta do jogo.".into(),
             loses: "a varredura local do Defender.".into(),
-            default_on: true,
+            default_on: chosen("defender", true),
         },
         ScanOption {
             id: "deps".into(),
@@ -513,7 +518,7 @@ pub fn game_scan_options() -> Vec<ScanOption> {
             short: "Imports, DLLs, URLs e scripts".into(),
             description: "Analisa imports, dependencias e indicadores de ativacao.".into(),
             loses: "o mapa de dependencias e DLLs suspeitas.".into(),
-            default_on: true,
+            default_on: chosen("deps", true),
         },
         ScanOption {
             id: "authenticode".into(),
@@ -521,9 +526,39 @@ pub fn game_scan_options() -> Vec<ScanOption> {
             short: "Valida assinatura de executaveis".into(),
             description: "Verifica assinaturas digitais dos binarios.".into(),
             loses: "a checagem de assinatura.".into(),
-            default_on: true,
+            default_on: chosen("authenticode", true),
         },
     ]
+}
+
+/// Restos reais encontrados pelo `hydra_cleanup` (varredura somente leitura).
+///
+/// Nada e apagado aqui: a tela so mostra o que o core encontrou no disco.
+pub fn game_orphans(report: &CleanupReport) -> Vec<GameOrphan> {
+    let title_of = |key: Option<&String>| -> String {
+        key.and_then(|key| {
+            report
+                .entries
+                .iter()
+                .find(|entry| &entry.key == key)
+                .map(|entry| entry.title.clone())
+        })
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| "Resto do Hydra".to_string())
+    };
+    let mut out: Vec<GameOrphan> = report
+        .items
+        .iter()
+        .map(|item| GameOrphan {
+            id: item.path.to_string_lossy().to_string(),
+            title: title_of(item.entry_key.as_ref()),
+            size_gb: (item.bytes as f64) / (1024.0 * 1024.0 * 1024.0),
+            reason: format!("{} · {}", item.kind.label(), item.reason),
+        })
+        .collect();
+    out.sort_by(|a, b| b.size_gb.total_cmp(&a.size_gb));
+    out.truncate(50);
+    out
 }
 
 /// Converte o veredito do core no tom da interface.

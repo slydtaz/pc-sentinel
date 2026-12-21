@@ -1,4 +1,4 @@
-import * as CheckboxPrimitive from '@radix-ui/react-checkbox';
+﻿import * as CheckboxPrimitive from '@radix-ui/react-checkbox';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import * as SwitchPrimitive from '@radix-ui/react-switch';
@@ -109,19 +109,22 @@ export function CardHeader({
   icon,
   subtitle,
   action,
+  headingLevel = 'h3',
 }: {
   title: string;
   icon?: ReactNode;
   subtitle?: string;
   action?: ReactNode;
+  headingLevel?: 'h2' | 'h3' | 'h4';
 }) {
+  const Heading = headingLevel;
   return (
     <header className="ui-card-header">
       <div>
-        <h3 className="ui-card-title">
+        <Heading className="ui-card-title">
           {icon}
           {title}
-        </h3>
+        </Heading>
         {subtitle && <p className="ui-card-subtitle">{subtitle}</p>}
       </div>
       {action && <div className="row">{action}</div>}
@@ -422,7 +425,7 @@ export function InfoPopover({
   return (
     <PopoverPrimitive.Root>
       <PopoverPrimitive.Trigger asChild>
-        <button type="button" className="ui-info" aria-label={`Informações: ${title}`}>
+        <button type="button" className="ui-info" aria-label={`InformaÃ§Ãµes: ${title}`}>
           <CircleHelp aria-hidden="true" />
         </button>
       </PopoverPrimitive.Trigger>
@@ -432,12 +435,12 @@ export function InfoPopover({
           <p>{description}</p>
           {whatYouLose && (
             <p>
-              <b>O que você perde:</b> {whatYouLose}
+              <b>O que vocÃª perde:</b> {whatYouLose}
             </p>
           )}
           {recommendation && (
             <p>
-              <b>Recomendação:</b> {recommendation}
+              <b>RecomendaÃ§Ã£o:</b> {recommendation}
             </p>
           )}
           <PopoverPrimitive.Arrow className="ui-popover-arrow" />
@@ -645,16 +648,19 @@ export function EmptyState({
   description,
   action,
   icon,
+  headingLevel = 'h2',
 }: {
   title: string;
   description: string;
   action?: ReactNode;
   icon?: ReactNode;
+  headingLevel?: 'h2' | 'h3' | 'h4';
 }) {
+  const Heading = headingLevel;
   return (
     <div className="ui-empty">
       <span aria-hidden="true">{icon ?? <CircleHelp />}</span>
-      <h2>{title}</h2>
+      <Heading>{title}</Heading>
       <p>{description}</p>
       {action}
     </div>
@@ -662,22 +668,26 @@ export function EmptyState({
 }
 
 export function ErrorState({
-  title = 'Não foi possível carregar',
+  title = 'NÃ£o foi possÃ­vel carregar',
   description,
   onRetry,
+  headingLevel = 'h2',
 }: {
   title?: string;
   description: string;
   onRetry?: () => void;
+  headingLevel?: 'h2' | 'h3' | 'h4';
 }) {
+  const Heading = headingLevel;
   return (
     <div className="ui-error" role="alert">
       <span aria-hidden="true">
         <CircleHelp />
       </span>
-      <h2>{title}</h2>
+      <Heading>{title}</Heading>
       <p>{description}</p>
       {onRetry && <Button onClick={onRetry}>Tentar novamente</Button>}
     </div>
   );
 }
+
