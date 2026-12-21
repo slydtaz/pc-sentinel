@@ -6,11 +6,15 @@ param([string]$Exe = "")
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Exe) {
-    $cand = Join-Path $root "target\release\pc-sentinel.exe"
-    if (Test-Path -LiteralPath $cand) {
+    $candidates = @(
+        (Join-Path $root "pc-sentinel.exe"),
+        (Join-Path $root "target\release\pc-sentinel.exe")
+    )
+    $cand = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+    if ($cand) {
         $Exe = $cand
     } else {
-        throw "Compile primeiro com 'cargo build --release' - nao encontrei $cand"
+        throw "Compile primeiro com 'cargo build --release' ou extraia o pacote beta - nao encontrei pc-sentinel.exe"
     }
 }
 $Exe = (Resolve-Path -LiteralPath $Exe).Path

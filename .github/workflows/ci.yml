@@ -53,22 +53,55 @@ jobs:
         run: cargo clippy --all-targets
 
       - name: Testes unitários
-        run: cargo test --lib
+        run: cargo test --lib --no-fail-fast
 
       - name: Build release
         run: cargo build --release
 
       - name: Preparar assets beta
-        if: github.ref == 'refs/heads/beta/testes-v1.2'
+        if: github.ref == 'refs/heads/feature/persistencia-vt-v1.3.0-beta.3' || github.ref == 'refs/heads/beta/testes-v1.2'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force release-assets | Out-Null
           Copy-Item target/release/pc-sentinel.exe release-assets/pc-sentinel.exe
-          $hash = (Get-FileHash release-assets/pc-sentinel.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  pc-sentinel.exe" | Set-Content release-assets/SHA256SUMS.txt -Encoding ascii
+          New-Item -ItemType Directory -Force release-assets/assets, release-assets/scripts | Out-Null
+          Copy-Item assets/logo.ico release-assets/assets/logo.ico
+          Copy-Item scripts/install.ps1 release-assets/scripts/install.ps1
+          $exeHash = (Get-FileHash release-assets/pc-sentinel.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $iconHash = (Get-FileHash release-assets/assets/logo.ico -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$exeHash  pc-sentinel.exe", "$iconHash  assets/logo.ico" | Set-Content release-assets/SHA256SUMS.txt -Encoding ascii
+          $runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          @"
+          # PC Sentinel v1.3.0-beta.3 — pacote de teste
+
+          - Branch: ${{ github.ref_name }}
+          - Commit: ${{ github.sha }}
+          - Execução do CI: $runUrl
+
+          ## Verificações desta execução
+
+          - `cargo fmt --all -- --check`: passou
+          - `cargo check --all-targets`: passou
+          - `cargo clippy --all-targets`: passou
+          - `cargo test --lib --no-fail-fast`: passou
+          - `cargo build --release`: passou
+
+          ## SHA-256
+
+          - `pc-sentinel.exe`: $exeHash
+          - `assets/logo.ico`: $iconHash
+
+          ## Instalação e migração de dados
+
+          `scripts\install.ps1` instala em `%LOCALAPPDATA%\Programs\PCSentinel`, o mesmo destino das instalações anteriores. Mantém `data\` existente e substitui o executável.
+
+          Na primeira execução, o app migra `data\` ao lado do executável para `%LOCALAPPDATA%\PCSentinel\data` sem apagar a origem.
+
+          Pacote beta de teste; não é uma release estável.
+          "@ | Set-Content release-assets/LEIA-ME-BETA.md -Encoding utf8
 
       - name: Publicar artifact beta para teste
-        if: github.ref == 'refs/heads/beta/testes-v1.2'
+        if: github.ref == 'refs/heads/feature/persistencia-vt-v1.3.0-beta.3' || github.ref == 'refs/heads/beta/testes-v1.2'
         uses: actions/upload-artifact@v4
         with:
           name: pc-sentinel-v1.3.0-beta.3
