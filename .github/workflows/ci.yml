@@ -71,12 +71,12 @@ jobs:
           $iconHash = (Get-FileHash release-assets/assets/logo.ico -Algorithm SHA256).Hash.ToLowerInvariant()
           "$exeHash  pc-sentinel.exe", "$iconHash  assets/logo.ico" | Set-Content release-assets/SHA256SUMS.txt -Encoding ascii
           $runUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
-          @"
+          $readme = @'
           # PC Sentinel v1.3.0-beta.3 — pacote de teste
 
-          - Branch: ${{ github.ref_name }}
-          - Commit: ${{ github.sha }}
-          - Execução do CI: $runUrl
+          - Branch: __BRANCH__
+          - Commit: __COMMIT__
+          - Execução do CI: __RUN_URL__
 
           ## Verificações desta execução
 
@@ -88,8 +88,8 @@ jobs:
 
           ## SHA-256
 
-          - `pc-sentinel.exe`: $exeHash
-          - `assets/logo.ico`: $iconHash
+          - `pc-sentinel.exe`: __EXE_HASH__
+          - `assets/logo.ico`: __ICON_HASH__
 
           ## Instalação e migração de dados
 
@@ -98,7 +98,13 @@ jobs:
           Na primeira execução, o app migra `data\` ao lado do executável para `%LOCALAPPDATA%\PCSentinel\data` sem apagar a origem.
 
           Pacote beta de teste; não é uma release estável.
-          "@ | Set-Content release-assets/LEIA-ME-BETA.md -Encoding utf8
+          '@
+          $readme = $readme.Replace('__BRANCH__', '${{ github.ref_name }}')
+          $readme = $readme.Replace('__COMMIT__', '${{ github.sha }}')
+          $readme = $readme.Replace('__RUN_URL__', $runUrl)
+          $readme = $readme.Replace('__EXE_HASH__', $exeHash)
+          $readme = $readme.Replace('__ICON_HASH__', $iconHash)
+          Set-Content -LiteralPath release-assets/LEIA-ME-BETA.md -Value $readme -Encoding utf8
 
       - name: Publicar artifact beta para teste
         if: github.ref == 'refs/heads/feature/persistencia-vt-v1.3.0-beta.3' || github.ref == 'refs/heads/beta/testes-v1.2'
