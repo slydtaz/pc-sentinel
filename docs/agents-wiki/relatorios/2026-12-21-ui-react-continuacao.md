@@ -179,3 +179,25 @@ Continuação de `2026-12-21-ui-react-continuacao.md` (que deixou o shell Tauri 
 - Cópia: `artifacts/pc-sentinel-desktop-v1.4.0-beta.1.exe` (**13.594.624 bytes**, SHA-256 `AA610A03B1849690B8F02DD82DF0BEF6D9CDA055AD2A3670511EE2AA225416AF`); `WebView2Loader.dll` presente ao lado.
 - Smoke com `PCSENTINEL_DATA_DIR` temporário: após 6 s `PID=1524`, `HasExited=False`, `WindowTitle=PC Sentinel`, `Responding=True`; processo encerrado com `Stop-Process`. Nenhuma instalação foi feita.
 - Não foi executado download real de release do PC Sentinel nem instalação real do Tron durante a validação. A aplicação do PC Sentinel só funcionará quando o release oficial tiver checksum e asset com o nome exato `pc-sentinel-desktop.exe`; a presença desse asset não foi validada nesta execução.
+
+### Release beta 1.4.0-beta.2/beta.3 e correção do auto-update (2026-12-21)
+
+#### Diagnóstico
+- O app instalado `1.3.0-beta.1` (egui) já estava com `auto_update_app=true`, `auto_update_app_confirmed=true` e `update_beta_channel=true`; ele só aceita assets `pc-sentinel.exe` + `SHA256SUMS.txt` e só substitui o `.exe` (não copia DLLs).
+- A build GNU local (`pc-sentinel-desktop.exe`) exige `WebView2Loader.dll` ao lado (sem a DLL sai `0xC0000135`); por isso a release usa a build MSVC do CI (`windows-latest`), na qual `webview2-com-sys` linka `WebView2LoaderStatic` e o exe é arquivo único.
+- Simulação isolada do auto-update com a `v1.4.0-beta.2`: o app 1.3.0-beta.1 detectou a versão, baixou e conferiu o SHA-256, mas fechou sem aplicar. Causa: `launch_apply_script` usava `DETACHED_PROCESS` e o Windows PowerShell 5.1 deste Windows saía com código 0 sem executar o script.
+
+#### Correção
+- `src/core/selfupdate.rs`: `launch_apply_script` passou a usar `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`, com `stdin/stdout/stderr` nulos, sem `DETACHED_PROCESS`; teste de regressão `launch_apply_script_executa_o_helper` executa o helper de verdade. Versões bumpadas para `1.4.0-beta.3` (`src-tauri/Cargo.toml`, `Cargo.lock`, `tauri.conf.json`, `package.json`, `package-lock.json`). Commit `71626ef`.
+- Gates: `cargo fmt --all -- --check` exit 0; `cargo test --lib` **281 passed; 0 failed**; web `npx tsc --noEmit` sem erros e `npx vitest run` **7 passed**.
+- CI run `50857423645` (MSVC `windows-latest`): **success** nos 3 jobs (Frontend, Build/lint/testes, Tauri desktop MSVC). Artifact MSVC baixado: `pc-sentinel-desktop.exe`, **16.968.192 bytes**, SHA-256 `d5624229697a4890c616768cb86630bb35d3a2ab298e14dcaaa334fa950dfa05`, versão `1.4.0-beta.3`. Smoke sem `WebView2Loader.dll` e com `PCSENTINEL_DATA_DIR` temporário: janela `PC Sentinel` respondendo.
+
+#### Release publicada
+- Tag `v1.4.0-beta.3` no commit `71626ef`; pré-release em https://github.com/slydtaz/pc-sentinel/releases/tag/v1.4.0-beta.3 com `pc-sentinel.exe` (16.968.192 bytes) e `SHA256SUMS.txt` (`d5624229...  pc-sentinel.exe`). Download real conferido: SHA-256 do asset igual ao checksum.
+- A pré-release `v1.4.0-beta.2` (que continha o helper quebrado) e a tag foram removidas do GitHub.
+- Cópia local do asset: `artifacts/pc-sentinel-v1.4.0-beta.3.exe` (mesmo SHA-256).
+
+#### App instalado
+- Transição única (o app 1.3.0-beta.1 não conseguia se substituir sozinho): backup do exe antigo em `%LOCALAPPDATA%\PCSentinel\data\updates\backup-pc-sentinel-1.3.0-beta.1.exe` (SHA-256 `9e250ec7...`), cópia do exe beta.3 MSVC para `%LOCALAPPDATA%\Programs\PCSentinel\pc-sentinel.exe` e atualização do `SHA256SUMS.txt` da pasta de instalação.
+- Verificado: exe instalado com versão `1.4.0-beta.3` e SHA-256 `d5624229...`; app abre, janela `PC Sentinel` responde e processos de teste foram encerrados.
+- Dados: `scans.db` em `%LOCALAPPDATA%\PCSentinel\data` restaurado a partir do backup da migração (3 scans, 403 entradas `vt_cache`, 1 `accepted_fps`); `config.json` canônico mantém `auto_update_app`, `auto_update_app_confirmed` e `update_beta_channel` em `true`, além de `auto_elevate`, `sound_enabled`, `first_run` e os 4 segredos. Relatório legado `updates_last.json` (que dizia "Nenhum release disponível" para 1.3.0-beta.1) foi movido para `%LOCALAPPDATA%\PCSentinel\updates_last.legacy-pre-tauri.json.bak` para não ser re-migrado.
