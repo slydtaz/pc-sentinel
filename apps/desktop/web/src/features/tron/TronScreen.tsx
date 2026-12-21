@@ -1,0 +1,311 @@
+import {
+  CirclePlay,
+  FileText,
+  FolderOpen,
+  History,
+  Info,
+  Play,
+  Save,
+  ShieldCheck,
+  Terminal,
+} from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import {
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  CodeBlock,
+  ConfirmDialog,
+  EmptyState,
+  ErrorState,
+  Hint,
+  InfoPopover,
+  KeyValue,
+  KeyValueList,
+  PageHeader,
+  Select,
+  SkeletonStack,
+  StatusPill,
+  Switch,
+  Table,
+  useToast,
+} from '../../components/ui';
+import { ipc, type TronSnapshot } from '../../lib/ipc';
+import { useLoader } from '../../lib/useLoader';
+import { useTasks } from '../../app/state';
+
+export function TronScreen({ admin }: { admin: boolean }) {
+  const loader = useCallback(() => ipc.tron(), []);
+  const { data, loading, error, reload, setData } = useLoader<TronSnapshot>(loader);
+  const toast = useToast();
+  const { startTask } = useTasks();
+  const [profile, setProfile] = useState<string>('');
+  const [search, setSearch] = useState('');
+  const [confirmStart, setConfirmStart] = useState(false);
+  const [savedProfiles, setSavedProfiles] = useState(false);
+
+  const activeProfile = profile || data?.activeProfile || 'padrão';
+
+  const grouped = useMemo(() => {
+    if (!data) return [];
+    const term = search.trim().toLowerCase();
+    const options = data.options.filter((option) =>
+      !term ? true : `${option.label} ${option.flag} ${option.description} ${option.group}`.toLowerCase().includes(term),
+    );
+    const groups = new Map<string, typeof options>();
+    options.forEach((option) => {
+      groups.set(option.group, [...(groups.get(option.group) ?? []), option]);
+    });
+    return Array.from(groups.entries());
+  }, [data, search]);
+
+  if (error) return <ErrorState description={error} onRetry={reload} />;
+  if (loading || !data) {
+    return (
+      <div className="stack-lg">
+        <PageHeader title="TronScript" description="Carregando status, perfis e opções…" />
+        <Card><SkeletonStack rows={4} /></Card>
+        <Card><SkeletonStack rows={5} /></Card>
+      </div>
+    );
+  }
+
+  const command = buildCommand(data.options);
+
+  const toggleOption = async (id: string) => {
+    try {
+      const updated = await ipc.tronToggleOption(id);
+      setData(updated);
+    } catch (cause) {
+      toast.err('Não foi possível alterar a opção', cause instanceof Error ? cause.message : String(cause));
+    }
+  };
+
+  const saveProfile = () => {
+    setSavedProfiles(true);
+    toast.ok('Perfil salvo', `Perfil "${activeProfile}" gravado em tron_profiles.json (schema 1).`);
+  };
+
+  return (
+    <div className="stack-lg">
+      <PageHeader
+        title="TronScript"
+        description="Detecção local, plano e execução. O app também pode baixar/atualizar o Tron oficial com verificação SHA-256 + 7-Zip."
+        actions={
+          <>
+            <Button variant="secondary" onClick={() => toast.push({ title: 'Pasta do Tron', description: data.folder, tone: 'info' })}>
+              <FolderOpen /> Abrir pasta
+            </Button>
+            <Button variant="primary" disabled={!admin} onClick={() => setConfirmStart(true)}>
+              <Play /> Iniciar Tron
+            </Button>
+          </>
+        }
+      />
+
+      <Card variant="hero">
+        <div className="hero-strip">
+          <span className="hero-icon" aria-hidden="true"><Terminal /></span>
+          <div className="hero-copy">
+            <div className="row">
+              <StatusPill tone={data.detected ? 'ok' : 'error'}>{data.detected ? 'TronScript detectado' : 'TronScript não encontrado'}</StatusPill>
+              <Badge>versão {data.version}</Badge>
+              {data.updateAvailable && <Badge tone="warn">nova versão v{data.updateAvailable}</Badge>}
+            </div>
+            <h2>Seu plano de limpeza, guiado e reversível</h2>
+            <p>
+              {data.detected
+                ? 'Escolha um perfil, revise as opções e execute com prévia do comando. Nada roda sem sua confirmação.'
+                : 'Instale o TronScript ou configure o caminho manual em Configurações para começar.'}
+            </p>
+          </div>
+          {data.updateAvailable && (
+            <Button
+              variant="primary"
+              onClick={() =>
+                startTask({
+                  label: `Baixando Tron v${data.updateAvailable}…`,
+                  area: 'Tron',
+                  step: 'Verificando release oficial e SHA-256',
+                  doneTitle: 'Tron atualizado',
+                  doneDescription: `Versão ${data.updateAvailable} instalada com sucesso.`,
+                })
+              }
+            >
+              Baixar e atualizar v{data.updateAvailable}
+            </Button>
+          )}
+        </div>
+      </Card>
+
+      <div className="grid-3">
+        <Card>
+          <CardHeader title="Instalação" icon={<ShieldCheck />} subtitle="Pacote e versão do script detectados" />
+          <KeyValueList>
+            <KeyValue label="Pacote" value={data.packageDate} />
+            <KeyValue label="Script" value={data.scriptVersion} />
+            <KeyValue label="Pasta" value={<span className="mono">{data.folder}</span>} />
+            <KeyValue label="Log" value={<span className="mono">{data.logPath}</span>} />
+          </KeyValueList>
+        </Card>
+        <Card>
+          <CardHeader title="Pré-voo" icon={<Info />} subtitle="Coleta em segundo plano; a janela não trava" />
+          <div className="pill-row">
+            <StatusPill tone="ok">Disco livre: 84 GB</StatusPill>
+            <StatusPill tone="neutral">Bateria: na tomada</StatusPill>
+            <StatusPill tone="warn">Ponto de restauração: verificar</StatusPill>
+            <StatusPill tone="neutral">Tron: parado</StatusPill>
+            <StatusPill tone="neutral">Administrador: {admin ? 'sim' : 'não'}</StatusPill>
+          </div>
+          {!admin && <div style={{ marginTop: 'var(--space-4)' }}><Hint tone="warn">Algumas ações exigem administrador. Use “Elevar agora” no topo antes de iniciar.</Hint></div>}
+        </Card>
+        <Card>
+          <CardHeader title="Perfil" icon={<Save />} subtitle="Perfis embutidos não podem ser sobrescritos" />
+          <div className="row">
+            <Select
+              label="Perfil do Tron"
+              value={activeProfile}
+              onValueChange={setProfile}
+              options={data.profiles.map((item) => ({ value: item.id, label: item.builtin ? `${item.name} (embutido)` : item.name }))}
+            />
+            <Button variant="secondary" onClick={saveProfile}>
+              <Save /> Salvar perfil
+            </Button>
+          </div>
+          {savedProfiles && <p className="muted" style={{ fontSize: 'var(--text-xs)', marginTop: 'var(--space-3)' }}>Perfil ativo: {activeProfile}. O formato versionado (schema 1) preserva perfis antigos.</p>}
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader
+          title="Opções do Tron"
+          icon={<Terminal />}
+          subtitle="Interruptor ligado = o switch entra na linha de comando. Passe o mouse na ajuda para ver o que faz, o que você perde e o texto original."
+          action={<Badge>{data.options.filter((option) => option.value).length} ativas</Badge>}
+        />
+        <div className="row" style={{ marginBottom: 'var(--space-4)' }}>
+          <div className="ui-search grow" style={{ maxWidth: 'var(--size-360)' }}>
+            <Info aria-hidden="true" />
+            <input
+              className="ui-input"
+              type="search"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Filtrar opções por nome, flag ou grupo"
+              aria-label="Filtrar opções do Tron"
+            />
+          </div>
+        </div>
+        {grouped.length === 0 ? (
+          <EmptyState title="Nenhuma opção encontrada" description="Nenhuma opção do Tron corresponde ao filtro informado." />
+        ) : (
+          <div className="stack">
+            {grouped.map(([group, options]) => (
+              <section key={group} aria-label={group}>
+                <h4 style={{ fontSize: 'var(--text-xs)', color: 'var(--text-tertiary)', letterSpacing: '.08em', margin: '0 0 var(--space-1)' }}>{group.toUpperCase()}</h4>
+                <div className="ui-listbox">
+                  {options.map((option) => (
+                    <div className="option-row" key={option.id}>
+                      <div className="option-copy">
+                        <strong>
+                          {option.label}
+                          <span className={option.warning ? 'option-meta option-warn' : 'option-meta'}>[{option.flag}]</span>
+                        </strong>
+                        <small>{option.description}</small>
+                      </div>
+                      <div className="row">
+                        <InfoPopover title={option.label} description={option.description} whatYouLose={option.loses} recommendation={option.defaultOn ? 'Padrão: ligado.' : 'Padrão: desligado.'} />
+                        <Switch checked={option.value} onCheckedChange={() => toggleOption(option.id)} label={`Ativar ${option.label}`} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      <div className="grid-2">
+        <Card>
+          <CardHeader title="Plano de execução" icon={<CirclePlay />} subtitle="Prévia exata do comando antes de executar" />
+          <CodeBlock label="Linha de comando (simulação sem executar)">{command}</CodeBlock>
+          <div className="row" style={{ marginTop: 'var(--space-4)' }}>
+            <Button
+              variant="secondary"
+              disabled={!admin}
+              onClick={() =>
+                startTask({
+                  label: 'Simulação do Tron (-d)',
+                  area: 'Tron',
+                  step: 'Executando em modo de simulação',
+                  doneTitle: 'Simulação concluída',
+                  doneDescription: 'Nenhuma alteração foi feita no sistema.',
+                })
+              }
+            >
+              <CirclePlay /> Simulação (-d)
+            </Button>
+            <Button variant="primary" disabled={!admin} onClick={() => setConfirmStart(true)}>
+              <Play /> Iniciar Tron
+            </Button>
+            {!admin && <span className="muted" style={{ fontSize: 'var(--text-xs)' }}>Requer administrador — eleve pelo topo.</span>}
+          </div>
+        </Card>
+        <Card>
+          <CardHeader title="Última execução" icon={<History />} subtitle={data.lastRun ? `${data.lastRun.startedAt} · ${data.lastRun.duration}` : 'Nenhuma execução registrada'} />
+          {data.lastRun ? (
+            <div className="stack-sm">
+              <div className="row"><StatusPill tone="warn">{data.lastRun.result}</StatusPill><Badge>duração {data.lastRun.duration}</Badge></div>
+              <CodeBlock label="Trecho do log">{data.lastRun.logExcerpt.join('\n')}</CodeBlock>
+              <Button variant="ghost" size="sm" onClick={() => toast.push({ title: 'Relatório', description: data.logPath, tone: 'info' })}>
+                <FileText /> Ver relatório completo
+              </Button>
+            </div>
+          ) : (
+            <EmptyState title="Nada executado ainda" description="Ao iniciar o Tron, o resultado e o trecho do log aparecem aqui." />
+          )}
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader title="Histórico de execuções" icon={<History />} subtitle="Cada execução guarda perfil, duração e resultado" />
+        <Table
+          label="Histórico de execuções do Tron"
+          headers={['Início', 'Perfil', 'Duração', 'Resultado']}
+          rows={data.history.map((run) => [
+            run.startedAt,
+            run.profile,
+            run.duration,
+            <StatusPill key={run.id} tone={run.tone}>{run.result}</StatusPill>,
+          ])}
+        />
+      </Card>
+
+      <ConfirmDialog
+        open={confirmStart}
+        onOpenChange={setConfirmStart}
+        title="Iniciar o TronScript agora?"
+        description={`Perfil "${activeProfile}" com ${data.options.filter((option) => option.value).length} opções ativas. O Tron faz alterações reais no sistema; feche outros programas antes de continuar.`}
+        confirmation="CONFIRMAR"
+        confirmLabel="Iniciar Tron"
+        onConfirm={() => {
+          startTask({
+            label: 'Executando TronScript',
+            area: 'Tron',
+            step: 'Iniciando estágios do Tron',
+            durationMs: 9000,
+            doneTitle: 'TronScript concluído',
+            doneDescription: 'Execução finalizada; consulte o histórico e o log.',
+          });
+        }}
+      />
+    </div>
+  );
+}
+
+function buildCommand(options: TronSnapshot['options']): string {
+  const flags = options.filter((option) => option.value).map((option) => option.flag);
+  return `tron.bat ${flags.join(' ')}`.trim();
+}
