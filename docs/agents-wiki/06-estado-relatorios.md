@@ -1,7 +1,7 @@
 # 06 — Estado atual, relatórios e preview (20/12/2026)
 
 ## Versão
-- **Shell desktop React + Tauri 2** (`feature/desktop-react-ui-v1.4.0-beta.1`): `v1.4.0-beta.3` publicado como pré-release em 21/12/2026; `v1.4.0-beta.4` em validação (scan de jogos com progresso/erros/FP, ações de atualização, catálogo Booster com 59 itens).
+- **Shell desktop React + Tauri 2** (`feature/desktop-react-ui-v1.4.0-beta.1`): `v1.4.0-beta.3` publicado como pré-release em 21/12/2026; **`v1.4.0-beta.4` publicado como pré-release em 23/12/2026** (CI `51409245945` success, SHA-256 do `pc-sentinel.exe` `d2de5a2a85c03a7ebe2dd9535ba894e21056a10894884d8d7a80b755ae247cae`, instalado localmente com backup da beta.3) — scan de jogos com progresso/erros/FP, ações de atualização, catálogo Booster com 59 itens.
 - Beta anterior: `feature/scanner-fp-v1.3.0-beta.2`, PR #4 draft; CI Windows passou no SHA `5aefe58ad6c21fab2bbff1bf47ae3fe429363623`.
 - Próximo candidato local: `feature/persistencia-vt-v1.3.0-beta.3`, `1.3.0-beta.3`; persistência/migração de dados e recuperação de chaves VT em implementação, ainda sem CI/PR.
 - Branch de implementação proposto: `feature/overhaul-revo-v1.3`, versão `1.3.0-beta.1` (não publicada).
@@ -31,6 +31,7 @@
 - Ideias ainda não implementadas: agendamento via Task Scheduler/CLI, histórico/restauração da quarentena nativa do Defender, timeline gráfica de execuções, EOL por produto extra, etc. O comparador local de saúde do Booster saiu do backlog e está incluído nesta implementação.
 
 ## Relatórios
+- `relatorios/2026-12-23-scan-jogos-acoes-updates-booster.md` — beta.4: scan de jogos funcional no React/Tauri (polling leve, progresso, relatório, FP, opções), ações de atualização/instalação de componentes, Booster com 59 itens, pesquisas, gates, CI, release e instalação local com backup.
 - `relatorios/2026-12-20-persistencia-vt-beta-1.3.0-beta.3.md` — caminho estável de dados, preservação/migração de configurações e segredos, UX de estado DPAPI e validação.
 - `relatorios/2026-12-20-scanner-fp-ui-ux-beta-1.3.0-beta.2.md` — correções do scanner e da hierarquia dos resultados; validações registradas ao concluir.
 - `relatorios/2026-12-20-beta-v1.1.0.md` — relatório de release beta (o que entrou, hash, limitações).

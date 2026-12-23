@@ -25,8 +25,7 @@
 7. Relate evidências, riscos e pendências; nada de segredos/caminhos pessoais.
 
 ## Versão atual
-- Branch de trabalho: `feature/persistencia-vt-v1.3.0-beta.3`, candidato `1.3.0-beta.3`; revisão pendente. Não é release.
-- **v1.1.0-beta.1** (pré-release no GitHub). O app instalado localmente é v1.1.0.
-- `main` contém a v1.1.0-beta.1; versão estável anterior: v1.0.0 (tag/commit histórico).
+- Branch de trabalho: `feature/desktop-react-ui-v1.4.0-beta.1`; shell desktop `1.4.0-beta.4` publicado como pré-release (`v1.4.0-beta.4`, 23/12/2026, CI success) e instalado localmente com backup. Crate raiz `pc-sentinel` permanece `1.3.0-beta.3`.
+- **v1.4.0-beta.3** e **v1.1.0-beta.1** também são pré-releases no GitHub; versão estável anterior: v1.0.0 (tag/commit histórico).
 - Preview visual: `docs/design-preview/index.html` (GitHub Pages se habilitado em `/docs`, ou htmlpreview).
 
