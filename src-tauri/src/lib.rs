@@ -30,6 +30,8 @@ pub fn run() {
         .manage(AppState {
             config: Mutex::new(config),
             close_confirmed: AtomicBool::new(false),
+            running_scans: Mutex::new(Vec::new()),
+            scan_errors: Mutex::new(Vec::new()),
         })
         .invoke_handler(tauri::generate_handler![
             app_info,
@@ -59,7 +61,12 @@ pub fn run() {
             booster_save_reference,
             booster_compare_reference,
             games_snapshot,
+            games_scan_status,
             games_scan_start,
+            games_scan_report,
+            games_accept_fp,
+            games_remove_fp,
+            games_dismiss_error,
             updates_snapshot,
             updates_check,
             tron_update_install,

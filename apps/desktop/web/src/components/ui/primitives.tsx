@@ -425,7 +425,7 @@ export function InfoPopover({
   return (
     <PopoverPrimitive.Root>
       <PopoverPrimitive.Trigger asChild>
-        <button type="button" className="ui-info" aria-label={`InformaÃ§Ãµes: ${title}`}>
+        <button type="button" className="ui-info" aria-label={`Informações: ${title}`}>
           <CircleHelp aria-hidden="true" />
         </button>
       </PopoverPrimitive.Trigger>
@@ -435,12 +435,12 @@ export function InfoPopover({
           <p>{description}</p>
           {whatYouLose && (
             <p>
-              <b>O que vocÃª perde:</b> {whatYouLose}
+              <b>O que você perde:</b> {whatYouLose}
             </p>
           )}
           {recommendation && (
             <p>
-              <b>RecomendaÃ§Ã£o:</b> {recommendation}
+              <b>Recomendação:</b> {recommendation}
             </p>
           )}
           <PopoverPrimitive.Arrow className="ui-popover-arrow" />
@@ -668,7 +668,7 @@ export function EmptyState({
 }
 
 export function ErrorState({
-  title = 'NÃ£o foi possÃ­vel carregar',
+  title = 'Não foi possível carregar',
   description,
   onRetry,
   headingLevel = 'h2',

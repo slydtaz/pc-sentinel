@@ -146,6 +146,19 @@ pub fn catalog() -> Vec<Tweak> {
             "dword",
         ),
         reg(
+            "game_historical_capture_off",
+            "Jogos",
+            "Desligar a gravação retroativa do Game Bar",
+            "HistoricalCaptureEnabled=0 em GameDVR (HKCU). O Windows não mantém mais os últimos segundos de jogada gravados em segundo plano.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\GameDVR",
+            "HistoricalCaptureEnabled",
+            json!(0),
+            "dword",
+        ),
+        reg(
             "power_throttling_off",
             "Jogos",
             "Desligar Power Throttling",
@@ -194,6 +207,188 @@ pub fn catalog() -> Vec<Tweak> {
             false,
             r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection",
             "AllowTelemetry",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "priv_tailored_experiences_off",
+            "Privacidade",
+            "Desligar experiências adaptativas",
+            "TailoredExperiencesWithDiagnosticDataEnabled=0 em Privacy (HKCU). O Windows deixa de usar dados de diagnóstico para personalizar dicas, anúncios e ofertas.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Privacy",
+            "TailoredExperiencesWithDiagnosticDataEnabled",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "priv_recent_items_off",
+            "Privacidade",
+            "Não mostrar itens recentes",
+            "Start_TrackDocs=0 em Explorer\\Advanced (HKCU). Deixa de listar arquivos recentes no menu Iniciar, nas listas de salto e no Painel de Acesso Rápido.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+            "Start_TrackDocs",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "priv_start_apps_off",
+            "Privacidade",
+            "Não mostrar os aplicativos mais usados",
+            "Start_TrackProgs=0 em Explorer\\Advanced (HKCU). Remove a lista de aplicativos mais usados e as sugestões exibidas no menu Iniciar.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+            "Start_TrackProgs",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "priv_search_web_off",
+            "Privacidade",
+            "Desligar as sugestões da web na busca",
+            "DisableSearchBoxSuggestions=1 na política do Explorador (HKCU). Tira da busca do Windows e do Explorador os resultados da web e as sugestões salvas.",
+            "medio",
+            false,
+            false,
+            r"HKCU\Software\Policies\Microsoft\Windows\Explorer",
+            "DisableSearchBoxSuggestions",
+            json!(1),
+            "dword",
+        ),
+        reg(
+            "priv_consumer_features_off",
+            "Privacidade",
+            "Desligar os recursos de consumidor (política)",
+            "Política de registro (HKLM, exige administrador): DisableWindowsConsumerFeatures=1 em Policies\\...\\CloudContent. Impede promoções e aplicativos sugeridos da Microsoft em todos os usuários; o efeito pode exigir novo logon.",
+            "baixo",
+            true,
+            false,
+            r"HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent",
+            "DisableWindowsConsumerFeatures",
+            json!(1),
+            "dword",
+        ),
+        reg(
+            "priv_soft_landing_off",
+            "Privacidade",
+            "Desligar as dicas do Windows (política)",
+            "Política de registro (HKLM, exige administrador): DisableSoftLanding=1 em Policies\\...\\CloudContent. Some com as dicas e lembretes exibidos pelo Windows; o efeito pode exigir novo logon.",
+            "baixo",
+            true,
+            false,
+            r"HKLM\SOFTWARE\Policies\Microsoft\Windows\CloudContent",
+            "DisableSoftLanding",
+            json!(1),
+            "dword",
+        ),
+        reg(
+            "priv_feedback_notif_off",
+            "Privacidade",
+            "Não mostrar avisos de feedback (política)",
+            "Política de registro (HKLM, exige administrador): DoNotShowFeedbackNotifications=1 em Policies\\...\\DataCollection. O Windows não abre pop-ups pedindo avaliação ou comentários; o efeito pode exigir novo logon.",
+            "baixo",
+            true,
+            false,
+            r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DataCollection",
+            "DoNotShowFeedbackNotifications",
+            json!(1),
+            "dword",
+        ),
+        reg(
+            "priv_clipboard_sync_off",
+            "Privacidade",
+            "Desligar a área de transferência entre dispositivos (política)",
+            "Política de registro (HKLM, exige administrador): AllowCrossDeviceClipboard=0 em Policies\\...\\System. Não copia mais texto entre PCs, celulares e tablets com a mesma conta; o efeito pode exigir novo logon.",
+            "medio",
+            true,
+            false,
+            r"HKLM\SOFTWARE\Policies\Microsoft\Windows\System",
+            "AllowCrossDeviceClipboard",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "priv_ad_id_policy",
+            "Privacidade",
+            "Desligar o ID de publicidade por política",
+            "Política de registro (HKLM, exige administrador): DisabledByGroupPolicy=1 em Policies\\...\\AdvertisingInfo. Desliga o ID de publicidade para toda a máquina, completando o ajuste por usuário; o efeito pode exigir novo logon.",
+            "baixo",
+            true,
+            false,
+            r"HKLM\SOFTWARE\Policies\Microsoft\Windows\AdvertisingInfo",
+            "DisabledByGroupPolicy",
+            json!(1),
+            "dword",
+        ),
+        reg(
+            "priv_delivery_opt_p2p_off",
+            "Privacidade",
+            "Windows Update sem compartilhamento P2P (política)",
+            "Política de registro (HKLM, exige administrador): DODownloadMode=0 em Policies\\...\\DeliveryOptimization. O Windows Update baixa só da Microsoft, sem usar a rede de outros PCs; o efeito pode exigir novo logon.",
+            "baixo",
+            true,
+            false,
+            r"HKLM\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization",
+            "DODownloadMode",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "priv_bg_apps_off",
+            "Privacidade",
+            "Desligar apps da Store em segundo plano",
+            "GlobalUserDisabled=1 em BackgroundAccessApplications (HKCU). Os aplicativos da Store param de rodar em segundo plano; o efeito pode exigir novo logon.",
+            "medio",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications",
+            "GlobalUserDisabled",
+            json!(1),
+            "dword",
+        ),
+        reg(
+            "priv_start_dynamic_search_off",
+            "Privacidade",
+            "Desligar a busca dinâmica do Início",
+            "IsDynamicSearchBoxEnabled=0 em SearchSettings (HKCU). A caixa de busca do menu Início não mostra mais resultados dinâmicos enquanto você digita; o efeito pode exigir novo logon.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\SearchSettings",
+            "IsDynamicSearchBoxEnabled",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "priv_location_off",
+            "Privacidade",
+            "Desligar a localização (política)",
+            "Política de registro (HKLM, exige administrador): DisableLocation=1 em Policies\\...\\LocationAndSensors. O Windows e os aplicativos param de obter a sua localização; o efeito pode exigir novo logon.",
+            "medio",
+            true,
+            false,
+            r"HKLM\SOFTWARE\Policies\Microsoft\Windows\LocationAndSensors",
+            "DisableLocation",
+            json!(1),
+            "dword",
+        ),
+        reg(
+            "priv_lock_spotlight_off",
+            "Privacidade",
+            "Desligar o Windows Spotlight rotativo",
+            "RotatingLockScreenEnabled=0 em ContentDeliveryManager (HKCU). A tela de bloqueio volta a usar a imagem fixa, sem as imagens e dicas rotativas do Windows Spotlight.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager",
+            "RotatingLockScreenEnabled",
             json!(0),
             "dword",
         ),
@@ -321,6 +516,58 @@ pub fn catalog() -> Vec<Tweak> {
             needs_reboot: false,
             action: TweakAction::DnsFlush,
         },
+        reg(
+            "deb_tips_suggestions_off",
+            "Debloat",
+            "Desligar dicas e sugestões do Windows",
+            "SubscribedContent-338389Enabled=0 em ContentDeliveryManager (HKCU). O Windows para de exibir dicas, truques e sugestões do sistema.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager",
+            "SubscribedContent-338389Enabled",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "deb_welcome_experience_off",
+            "Debloat",
+            "Desligar a experiência de boas-vindas",
+            "SubscribedContent-310093Enabled=0 em ContentDeliveryManager (HKCU). Não abre mais o resumo de novidades depois das atualizações.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager",
+            "SubscribedContent-310093Enabled",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "deb_silent_install_off",
+            "Debloat",
+            "Impedir instalação automática de apps sugeridos",
+            "SilentInstalledAppsEnabled=0 em ContentDeliveryManager (HKCU). O Windows não instala sozinho aplicativos sugeridos; a Microsoft Store continua funcionando.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager",
+            "SilentInstalledAppsEnabled",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "deb_toast_notifications_off",
+            "Debloat",
+            "Desligar as notificações do Windows",
+            "ToastEnabled=0 em PushNotifications (HKCU). Nenhum aplicativo mostra notificações na tela; a Central de Notificações continua acessível.",
+            "medio",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\PushNotifications",
+            "ToastEnabled",
+            json!(0),
+            "dword",
+        ),
         Tweak {
             id: "uwp_weather",
             category: "Debloat",
@@ -433,6 +680,84 @@ pub fn catalog() -> Vec<Tweak> {
             json!(0),
             "dword",
         ),
+        reg(
+            "fx_widgets_taskbar_off",
+            "Interface",
+            "Ocultar o botão de Widgets na barra de tarefas",
+            "TaskbarDa=0 em Explorer\\Advanced (HKCU). Esconde o botão de clima/widgets do Windows 11; o painel de widgets continua acessível por Win+W.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+            "TaskbarDa",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "fx_copilot_button_off",
+            "Interface",
+            "Ocultar o botão do Copilot na barra de tarefas",
+            "ShowCopilotButton=0 em Explorer\\Advanced (HKCU). Esconde o botão do Copilot; o Copilot continua abrindo por Win+C e pelo aplicativo.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+            "ShowCopilotButton",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "fx_chat_icon_off",
+            "Interface",
+            "Ocultar o botão de Chat do Teams na barra de tarefas",
+            "TaskbarMn=0 em Explorer\\Advanced (HKCU). Esconde o botão de Chat; o Teams continua instalado e pode ser aberto pelo menu Iniciar.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+            "TaskbarMn",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "fx_taskbar_search_hidden",
+            "Interface",
+            "Ocultar a busca da barra de tarefas",
+            "SearchboxTaskbarMode=0 em Search (HKCU). Some com o campo de busca da barra de tarefas (Windows 11); a busca continua acessível pelo teclado e pelo menu Iniciar.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Search",
+            "SearchboxTaskbarMode",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "fx_sync_notifications_off",
+            "Interface",
+            "Ocultar os avisos do OneDrive no Explorador",
+            "ShowSyncProviderNotifications=0 em Explorer\\Advanced (HKCU). Some com os banners do OneDrive e os avisos de recursos no Explorador; a sincronização não é afetada.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+            "ShowSyncProviderNotifications",
+            json!(0),
+            "dword",
+        ),
+        reg(
+            "perf_thumbnails_off",
+            "Desempenho",
+            "Desligar as miniaturas do Explorador",
+            "DisableThumbnails=1 na política do Explorador (HKCU). Mostra só ícones, sem miniaturas; poupa memória e disco usados pelo cache de miniaturas.",
+            "baixo",
+            false,
+            false,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer",
+            "DisableThumbnails",
+            json!(1),
+            "dword",
+        ),
     ]
 }
 
@@ -538,7 +863,7 @@ pub fn tweak_help(id: &str) -> (&'static str, &'static str, &'static str) {
             "Administração remota do registro por ferramentas de rede para de funcionar; aumenta a segurança; uso doméstico nada perde.",
             "Recomendado desligar; reversível.",
         ),
-        "svc_retaildemo" => (
+        "svc_retail_demo" => (
             "RetailDemo: modo de demonstração de loja (tela de demo/bloqueio).",
             "O PC pode entrar em modo demo se alguém ativar; em uso doméstico nada é perdido.",
             "Seguro desligar; reversível.",
@@ -612,6 +937,131 @@ pub fn tweak_help(id: &str) -> (&'static str, &'static str, &'static str) {
             "Desliga animações da barra de tarefas (minimizar/restaurar/pré-visualizações).",
             "As animações voltam; custo pequeno de CPU/GPU; pode exigir reiniciar o Explorer ou logoff.",
             "Baixo risco; útil em PC lento.",
+        ),
+        "game_historical_capture_off" => (
+            "Desliga a gravação retroativa do Game Bar (o Windows guarda os últimos segundos de jogada em segundo plano).",
+            "O buffer de gravação volta a existir: o Game Bar volta a manter os últimos segundos em memória para salvar clipes. Se você usa OBS ou outro gravador, não precisa deste tweak.",
+            "Bom para desempenho; o Game Bar continua abrindo por Win+G.",
+        ),
+        "priv_tailored_experiences_off" => (
+            "Desliga as experiências adaptativas: o Windows não usa mais os dados de diagnóstico para personalizar dicas, anúncios e ofertas.",
+            "As ofertas e dicas personalizadas voltam; a coleta de dados de diagnóstico em si não é alterada por este ajuste.",
+            "Privacidade; baixo risco.",
+        ),
+        "priv_recent_items_off" => (
+            "Deixa de mostrar os itens recentes (arquivos abertos) no menu Iniciar, nas listas de salto e no Painel de Acesso Rápido.",
+            "O histórico já gravado continua no disco até ser limpo pelo próprio Windows; as listas voltam a mostrar os arquivos recentes.",
+            "Privacidade; pode atrapalhar quem navega muito por pastas recentes.",
+        ),
+        "priv_start_apps_off" => (
+            "Remove a lista de aplicativos mais usados e as sugestões exibidas no menu Iniciar.",
+            "O menu Iniciar volta a listar os aplicativos que você mais usa e as sugestões da Microsoft.",
+            "Debloat/privacidade; baixo risco.",
+        ),
+        "priv_search_web_off" => (
+            "Desliga as sugestões da web e as consultas salvas na busca do Windows e do Explorador (política DisableSearchBoxSuggestions).",
+            "A busca volta a mostrar resultados da web e a guardar o que você digita; como fica em HKCU\\Software\\Policies, o Windows mostra a opção como definida por política até você desfazer.",
+            "Privacidade; reversível pelo recibo (a chave volta ao estado anterior).",
+        ),
+        "priv_consumer_features_off" => (
+            "Política de máquina que desliga os recursos de consumidor do Windows: nenhuma promoção ou aplicativo sugerido pela Microsoft é exibido nem instalado automaticamente.",
+            "As sugestões e os aplicativos promovidos pela Microsoft voltam a aparecer; nenhuma função de segurança ou de atualização é afetada.",
+            "Privacidade; baixo risco; reversível pelo recibo (o valor anterior ou a ausência dele é restaurada).",
+        ),
+        "priv_soft_landing_off" => (
+            "Política de máquina que desliga as dicas do Windows exibidas durante o uso (as \"Windows tips\").",
+            "As dicas e lembretes do Windows voltam a aparecer na tela e em alguns aplicativos.",
+            "Privacidade/debloat; baixo risco; reversível.",
+        ),
+        "priv_feedback_notif_off" => (
+            "Política de máquina que impede o Windows de exibir pop-ups pedindo feedback e avaliação.",
+            "Os pedidos de avaliação do Windows voltam a aparecer; você continua podendo avaliar pelo site da Microsoft.",
+            "Privacidade; baixo risco; reversível.",
+        ),
+        "priv_clipboard_sync_off" => (
+            "Política de máquina que desliga a área de transferência entre dispositivos (copiar e colar entre PCs, celulares e tablets com a mesma conta).",
+            "Você perde o copiar e colar entre aparelhos: precisa digitar ou usar outro meio para transferir texto.",
+            "Médio risco: use apenas se não usa a sincronização entre aparelhos; reversível.",
+        ),
+        "priv_ad_id_policy" => (
+            "Política de máquina que desliga o ID de publicidade. Complementa o ajuste por usuário: a política vale para todos os perfis deste PC.",
+            "Os anúncios personalizados que dependem do ID de publicidade voltam para todos os usuários da máquina.",
+            "Privacidade; baixo risco; reversível.",
+        ),
+        "priv_delivery_opt_p2p_off" => (
+            "Política de máquina que força o Windows Update a baixar só da Microsoft, sem usar a rede de outros PCs (Delivery Optimization sem P2P).",
+            "O PC deixa de receber atualizações dos vizinhos na rede local e passa a consumir mais da própria conexão; em máquinas já no modo só-HTTP o efeito é o mesmo do padrão.",
+            "Privacidade/banda; baixo risco; reversível.",
+        ),
+        "priv_bg_apps_off" => (
+            "Desliga, no seu usuário, a execução em segundo plano dos aplicativos da Microsoft Store (mensagens, Outlook, WhatsApp, Xbox…).",
+            "Os apps da Store param de atualizar em segundo plano e podem deixar de enviar notificações em tempo real; a primeira abertura fica mais lenta.",
+            "Médio risco: apps da Store podem perder notificações; reversível.",
+        ),
+        "priv_start_dynamic_search_off" => (
+            "Desliga a busca dinâmica do menu Iniciar: o campo de busca não sugere mais resultados enquanto você digita.",
+            "As sugestões dinâmicas (respostas rápidas, notícias e resultados da web) voltam a aparecer na busca do Início.",
+            "Privacidade/debloat; baixo risco; reversível.",
+        ),
+        "priv_location_off" => (
+            "Política de máquina que desliga o serviço de localização do Windows e dos aplicativos.",
+            "Você perde o \"Encontrar meu dispositivo\", o clima automático, os mapas com a sua posição e os check-ins automáticos.",
+            "Médio risco: desligue apenas se não usa localização; reversível.",
+        ),
+        "priv_lock_spotlight_off" => (
+            "Desliga as imagens e dicas rotativas do Windows Spotlight na tela de bloqueio.",
+            "A tela de bloqueio volta a mostrar a imagem fixa (a personalização com fotos continua). As dicas do Windows são outro ajuste (deb_tips_suggestions_off).",
+            "Baixo risco; reversível.",
+        ),
+        "deb_tips_suggestions_off" => (
+            "Desliga as dicas, truques e sugestões do Windows exibidas durante o uso do sistema.",
+            "As dicas e sugestões voltam a aparecer no Windows e em alguns aplicativos.",
+            "Debloat; baixo risco.",
+        ),
+        "deb_welcome_experience_off" => (
+            "Desliga a experiência de boas-vindas: o Windows não abre mais o resumo de novidades depois das atualizações.",
+            "Depois das atualizações, o resumo de novidades volta a aparecer.",
+            "Debloat; baixo risco.",
+        ),
+        "deb_silent_install_off" => (
+            "Impede que o Windows instale sozinho aplicativos sugeridos pela Microsoft Store.",
+            "Os aplicativos sugeridos voltam a ser instalados automaticamente; a Store e as atualizações continuam normais.",
+            "Debloat; baixo risco; apps já instalados não são removidos.",
+        ),
+        "deb_toast_notifications_off" => (
+            "Desliga as notificações na tela (toast) de todos os aplicativos e do próprio Windows.",
+            "Você deixa de receber alertas na tela (inclusive de antivírus, agenda e downloads); a Central de Notificações continua acessível.",
+            "Médio risco: desligue só se prefere um PC silencioso; reversível pelo recibo.",
+        ),
+        "fx_widgets_taskbar_off" => (
+            "Esconde o botão de clima/widgets da barra de tarefas do Windows 11.",
+            "O botão volta a aparecer; o painel de widgets continua acessível por Win+W (só o botão é ocultado).",
+            "Baixo risco; puramente visual.",
+        ),
+        "fx_copilot_button_off" => (
+            "Esconde o botão do Copilot na barra de tarefas.",
+            "O botão volta a aparecer; o Copilot continua acessível por Win+C e pelo aplicativo.",
+            "Baixo risco; puramente visual.",
+        ),
+        "fx_chat_icon_off" => (
+            "Esconde o botão de Chat do Teams na barra de tarefas.",
+            "O botão volta a aparecer; o Teams continua instalado e é aberto pelo menu Iniciar.",
+            "Baixo risco; puramente visual.",
+        ),
+        "fx_taskbar_search_hidden" => (
+            "Esconde o campo de busca da barra de tarefas do Windows 11 (SearchboxTaskbarMode=0).",
+            "A caixa de busca volta a aparecer na barra de tarefas; a busca continua acessível pelo teclado e pelo menu Iniciar.",
+            "Preferência visual; em versões antigas do Windows 11 o botão pode reaparecer.",
+        ),
+        "fx_sync_notifications_off" => (
+            "Esconde os banners do OneDrive e os avisos de recursos mostrados dentro do Explorador.",
+            "Os avisos voltam a aparecer no Explorador; a sincronização do OneDrive continua funcionando normalmente.",
+            "Baixo risco; puramente visual.",
+        ),
+        "perf_thumbnails_off" => (
+            "Faz o Explorador mostrar apenas ícones, sem miniaturas de imagens e vídeos.",
+            "As miniaturas voltam a aparecer; a pré-visualização de imagens e vídeos no Explorador deixa de ser imediata.",
+            "Poupa memória e disco do cache de miniaturas; reversível.",
         ),
         _ => (
             "Ajuste do Windows do catálogo do Booster.",
@@ -1257,6 +1707,241 @@ mod tests {
                 let _ = &t.action;
             }
         }
+    }
+
+    // ------------------- lote novo de tweaks (2026-12) -------------------
+
+    /// Ids do lote novo: privacidade, debloat, jogos, interface/Explorer e desempenho.
+    const NOVOS_TWEAKS: &[&str] = &[
+        "game_historical_capture_off",
+        "priv_tailored_experiences_off",
+        "priv_recent_items_off",
+        "priv_start_apps_off",
+        "priv_search_web_off",
+        "deb_tips_suggestions_off",
+        "deb_welcome_experience_off",
+        "deb_silent_install_off",
+        "deb_toast_notifications_off",
+        "fx_widgets_taskbar_off",
+        "fx_copilot_button_off",
+        "fx_chat_icon_off",
+        "fx_taskbar_search_hidden",
+        "fx_sync_notifications_off",
+        "perf_thumbnails_off",
+    ];
+
+    /// Ids do 2o lote: politicas de privacidade do Windows (HKLM e HKCU).
+    const NOVAS_POLITICAS: &[&str] = &[
+        "priv_consumer_features_off",
+        "priv_soft_landing_off",
+        "priv_feedback_notif_off",
+        "priv_clipboard_sync_off",
+        "priv_ad_id_policy",
+        "priv_delivery_opt_p2p_off",
+        "priv_bg_apps_off",
+        "priv_start_dynamic_search_off",
+        "priv_location_off",
+        "priv_lock_spotlight_off",
+    ];
+
+    /// Texto generico do `tweak_help` (usado quando o id nao tem entrada propria).
+    const AJUDA_GENERICA: &str = "Ajuste do Windows do catálogo do Booster.";
+
+    /// Todos os ids adicionados nos dois lotes (sem duplicar as listas).
+    fn ids_do_lote() -> Vec<&'static str> {
+        NOVOS_TWEAKS
+            .iter()
+            .chain(NOVAS_POLITICAS.iter())
+            .copied()
+            .collect()
+    }
+
+    #[test]
+    fn lote_novo_esta_no_catalogo_sem_ids_duplicados() {
+        let cat = catalog();
+        assert!(
+            cat.len() >= 59,
+            "catalogo tem {} itens (esperado >= 59)",
+            cat.len()
+        );
+        for id in ids_do_lote() {
+            assert!(find(&cat, id).is_some(), "tweak novo ausente: {id}");
+        }
+        let mut ids = HashSet::new();
+        for t in &cat {
+            assert!(ids.insert(t.id), "id duplicado: {}", t.id);
+        }
+    }
+
+    #[test]
+    fn metadados_do_lote_novo_sao_honestos() {
+        let cat = catalog();
+        for id in ids_do_lote() {
+            let t = find(&cat, id).unwrap_or_else(|| panic!("tweak novo ausente: {id}"));
+            assert!(
+                !t.title.is_empty() && !t.desc.is_empty(),
+                "{id}: texto vazio"
+            );
+            assert!(
+                ["baixo", "medio", "alto"].contains(&t.risk),
+                "{id}: risco invalido"
+            );
+            // Ajuda propria (nao cai no texto generico).
+            let (purpose, loses, rec) = tweak_help(id);
+            assert_ne!(purpose, AJUDA_GENERICA, "{id}: sem ajuda propria");
+            assert!(!purpose.trim().is_empty(), "{id}: ajuda vazia");
+            assert!(!loses.trim().is_empty(), "{id}: 'o que perde' vazio");
+            assert!(!rec.trim().is_empty(), "{id}: recomendacao vazia");
+            // Todos os novos tweaks sao de registro (reversivel pelo recibo).
+            let TweakAction::Reg { key, name, .. } = &t.action else {
+                panic!("{id}: tweak novo deveria ser do tipo Reg");
+            };
+            let (root, sub) = safety::split_key_path(key)
+                .unwrap_or_else(|e| panic!("{id}: caminho invalido: {e}"));
+            assert!(!sub.is_empty(), "{id}: caminho sem subchave");
+            assert!(
+                safety::parse_root(&root).is_ok(),
+                "{id}: raiz desconhecida: {root}"
+            );
+            assert!(!name.is_empty(), "{id}: nome do valor vazio");
+            // Chave de HKLM sempre exige administrador (bloqueio na origem).
+            if root.eq_ignore_ascii_case("HKLM") || root.eq_ignore_ascii_case("HKEY_LOCAL_MACHINE")
+            {
+                assert!(t.needs_admin, "{id}: chave HKLM sem needs_admin");
+            }
+        }
+    }
+
+    #[test]
+    fn politicas_de_privacidade_sao_dword_em_registro_de_politica() {
+        let cat = catalog();
+        for id in NOVAS_POLITICAS {
+            let t = find(&cat, id).unwrap_or_else(|| panic!("politica ausente: {id}"));
+            let TweakAction::Reg {
+                key,
+                name,
+                value,
+                kind,
+            } = &t.action
+            else {
+                panic!("{id}: politica deveria ser do tipo Reg");
+            };
+            // Todas as politicas sao de um unico valor DWORD.
+            assert_eq!(*kind, "dword", "{id}: politica nao e DWORD");
+            assert!(value.is_u64(), "{id}: valor nao numerico");
+            assert!(!name.is_empty(), "{id}: nome do valor vazio");
+            // Politica de maquina: exige admin, fica no ramo Policies e avisa na descricao.
+            if key.to_ascii_uppercase().starts_with("HKLM") {
+                assert!(t.needs_admin, "{id}: politica HKLM sem needs_admin");
+                assert!(
+                    key.contains("Policies"),
+                    "{id}: politica HKLM fora do ramo Policies: {key}"
+                );
+                assert!(
+                    t.desc.contains("administrador"),
+                    "{id}: descricao nao avisa que exige administrador"
+                );
+            }
+            // Politica de usuario: nao exige administrador.
+            if key.to_ascii_uppercase().starts_with("HKCU") {
+                assert!(!t.needs_admin, "{id}: politica HKCU marcada como admin");
+            }
+            // Ajuda propria com os tres textos.
+            let (purpose, loses, rec) = tweak_help(id);
+            assert_ne!(purpose, AJUDA_GENERICA, "{id}: sem ajuda propria");
+            assert!(!purpose.trim().is_empty(), "{id}: ajuda vazia");
+            assert!(!loses.trim().is_empty(), "{id}: 'o que perde' vazio");
+            assert!(!rec.trim().is_empty(), "{id}: recomendacao vazia");
+        }
+    }
+
+    #[test]
+    fn todo_tweak_de_registro_declara_o_tipo_certa_do_valor() {
+        for t in catalog() {
+            let TweakAction::Reg {
+                key,
+                name,
+                value,
+                kind,
+            } = &t.action
+            else {
+                continue;
+            };
+            let (root, sub) = safety::split_key_path(key)
+                .unwrap_or_else(|e| panic!("{}: caminho invalido: {e}", t.id));
+            assert!(!sub.is_empty(), "{}: caminho sem subchave", t.id);
+            assert!(
+                safety::parse_root(&root).is_ok(),
+                "{}: raiz desconhecida",
+                t.id
+            );
+            assert!(!name.is_empty(), "{}: nome do valor vazio", t.id);
+            match *kind {
+                "dword" => assert!(value.is_u64(), "{}: dword sem valor numerico", t.id),
+                "sz" => assert!(value.as_str().is_some(), "{}: sz sem valor textual", t.id),
+                other => panic!("{}: tipo de registro nao suportado: {other}", t.id),
+            }
+            if root.eq_ignore_ascii_case("HKLM") || root.eq_ignore_ascii_case("HKEY_LOCAL_MACHINE")
+            {
+                assert!(t.needs_admin, "{}: chave HKLM sem needs_admin", t.id);
+            }
+        }
+    }
+
+    #[test]
+    fn ajuda_existe_para_todos_os_itens_do_catalogo() {
+        for t in catalog() {
+            let (purpose, loses, rec) = tweak_help(t.id);
+            assert!(!purpose.trim().is_empty(), "sem 'para que serve': {}", t.id);
+            assert!(!loses.trim().is_empty(), "sem 'o que perde': {}", t.id);
+            assert!(!rec.trim().is_empty(), "sem recomendacao: {}", t.id);
+            // Todo id do catalogo tem um texto proprio: id sem brazo cai no generico
+            // (foi o que escondeu o mismatch entre 'svc_retail_demo' e 'svc_retaildemo').
+            assert_ne!(
+                purpose, AJUDA_GENERICA,
+                "id sem ajuda propria (braço de tweak_help faltando ou com nome errado): {}",
+                t.id
+            );
+        }
+    }
+
+    #[test]
+    fn tweak_de_registro_devolve_o_valor_anterior_ao_reverter() {
+        let base = std::env::temp_dir().join(format!("pcs-booster-rev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        // Subchave propria deste teste: nao colide com os demais testes em paralelo.
+        let subkey = format!(r"Software\PCSentinelTest\R{}", std::process::id());
+        let key_path = format!(r"HKCU\{subkey}");
+        let key: &'static str = Box::leak(key_path.clone().into_boxed_str());
+        // Estado anterior: o valor JA existia com outro conteudo.
+        safety::reg_set(key, "Flag", &json!(1), "dword").unwrap();
+        let t = Tweak {
+            id: "_test_revert_valor",
+            category: "Teste",
+            title: "Tweak de teste com valor anterior",
+            desc: "Somente hive de teste",
+            risk: "baixo",
+            needs_admin: false,
+            needs_reboot: false,
+            action: TweakAction::Reg {
+                key,
+                name: "Flag",
+                value: json!(0),
+                kind: "dword",
+            },
+        };
+        let rid = apply_tweak_in(&t, &base).unwrap();
+        assert_eq!(safety::reg_read(key, "Flag").unwrap().unwrap()["value"], 0);
+        assert_eq!(detect(&t), "Aplicado");
+        revert_tweak_in(&base, &rid).unwrap();
+        let after = safety::reg_read(key, "Flag").unwrap().unwrap();
+        assert_eq!(after["value"], 1, "valor anterior nao foi restaurado");
+        assert_eq!(
+            after["kind"], "dword",
+            "tipo do valor anterior nao foi restaurado"
+        );
+        let _ = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER).delete_subkey_all(&subkey);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

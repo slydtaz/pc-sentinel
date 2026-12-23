@@ -6,7 +6,7 @@
 //! - **nada destrutivo sem confirmacao**: as acoes que apagam/alteram o Windows
 //!   sao as mesmas do app egui (recibo, validacao e exigencia de admin do core);
 //! - comandos pesados rodam em `spawn_blocking` para nunca travar a janela.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -26,7 +26,16 @@ pub struct AppState {
     pub config: Mutex<Config>,
     /// Confirmacao de fechamento ja enviada pelo usuario.
     pub close_confirmed: std::sync::atomic::AtomicBool,
+    /// Scans de jogos rodando em segundo plano (no maximo 4, um por jogo).
+    pub running_scans: Mutex<Vec<RunningScan>>,
+    /// Falhas recentes de scans em segundo plano (visiveis ate dispensar).
+    pub scan_errors: Mutex<Vec<ScanFailure>>,
 }
+
+/// Limite de scans de jogos simultaneos (mesmo limite do app egui).
+const MAX_RUNNING_SCANS: usize = 4;
+/// Quantas falhas recentes de scan ficam visiveis na tela.
+const MAX_SCAN_ERRORS: usize = 8;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -198,14 +207,10 @@ fn apply_settings_patch(cfg: &mut Config, patch: &SettingsPatch) {
         cfg.set("theme", json!(theme));
     }
     if let Some(options) = &patch.scan_options {
-        // Somente os quatro interruptores conhecidos entram na configuracao.
-        let mut saved = serde_json::Map::new();
-        for id in ["vt", "defender", "deps", "authenticode"] {
-            if let Some(on) = options.get(id) {
-                saved.insert(id.to_string(), json!(on));
-            }
-        }
-        cfg.set("scan_options", serde_json::Value::Object(saved));
+        // O patch pode ser parcial: mescla com o que ja estava salvo e mantem
+        // somente os quatro interruptores conhecidos.
+        let merged = mapping::merge_scan_options(&cfg.get("scan_options"), options);
+        cfg.set("scan_options", merged);
     }
 }
 
@@ -670,7 +675,37 @@ pub async fn booster_revert(id: String) -> CmdResult<ActionResult> {
 
 // --------------------------------- jogos ---------------------------------
 
-fn build_games_snapshot(cfg: &Config) -> GamesSnapshot {
+/// Conjunto normalizado de chaves de falso positivo aceitas no banco.
+fn accepted_key_set(db: &std::path::Path) -> HashSet<String> {
+    scanners::list_accepted_fps(db)
+        .into_iter()
+        .map(|(key, _, _)| key.to_lowercase())
+        .collect()
+}
+
+/// Registra uma falha de scan em segundo plano (visivel na tela de jogos).
+fn push_scan_error(state: &AppState, id: &str, game_id: &str, title: &str, message: String) {
+    let mut errors = state.scan_errors.lock().unwrap_or_else(|e| e.into_inner());
+    errors.retain(|e| e.id != id);
+    errors.insert(
+        0,
+        ScanFailure {
+            id: id.to_string(),
+            game_id: game_id.to_string(),
+            title: title.to_string(),
+            message,
+            at: chrono::Local::now().to_rfc3339(),
+        },
+    );
+    errors.truncate(MAX_SCAN_ERRORS);
+}
+
+/// Monta o snapshot da tela de jogos (relatorios reais do banco, sem inventar dados).
+fn build_games_snapshot(
+    cfg: &Config,
+    running_scans: Vec<RunningScan>,
+    scan_errors: Vec<ScanFailure>,
+) -> GamesSnapshot {
     let installs = hydra::detect_all(Some(cfg));
     let games = hydra::read_library_all(&installs, cfg);
     let installed: Vec<Game> = games
@@ -681,58 +716,66 @@ fn build_games_snapshot(cfg: &Config) -> GamesSnapshot {
     let not_installed = games.iter().filter(|g| !g.installed).count();
 
     let db = paths::state_db_path();
+    let accepted_keys = accepted_key_set(&db);
     let rows = scanners::list_scans(&db, 30);
     let mut results = Vec::new();
     let mut history = Vec::new();
     for row in &rows {
-        let tone = mapping::verdict_tone(&row.verdict);
         let report = scanners::get_scan_report(&db, &row.id)
-            .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
-        let (files, hashes, vt_covered, defender_ran, findings, notes) = match &report {
-            Some(v) => {
-                let files = v
-                    .pointer("/inventory/total_files")
-                    .and_then(|x| x.as_u64())
-                    .unwrap_or(0);
-                let hashes = v
-                    .pointer("/inventory/hashed_files")
-                    .and_then(|x| x.as_u64())
-                    .unwrap_or(0);
-                let vt_covered = v.get("vt_checked").and_then(|x| x.as_u64()).unwrap_or(0);
-                let defender_ran = v
-                    .pointer("/defender/ran")
-                    .and_then(|x| x.as_bool())
-                    .unwrap_or(false);
-                let findings = v
-                    .get("findings")
-                    .and_then(|x| x.as_array())
-                    .map(|a| a.len() as u64)
-                    .unwrap_or(0);
-                let mut notes: Vec<String> = Vec::new();
-                if let Some(reason) = v.get("verdict_reason").and_then(|x| x.as_str()) {
-                    if !reason.trim().is_empty() {
-                        notes.push(reason.to_string());
-                    }
+            .and_then(|json| serde_json::from_str::<scanners::ScanReport>(&json).ok());
+        let (
+            verdict,
+            tone,
+            files,
+            hashes,
+            vt_covered,
+            defender_ran,
+            findings,
+            accepted_findings,
+            mut summary,
+        ) = match &report {
+            Some(rep) => {
+                let (adjusted, verdict, reason) = mapping::apply_acceptance(rep, &accepted_keys);
+                let effective = adjusted.findings.iter().filter(|f| !f.accepted).count() as u64;
+                let accepted = adjusted.findings.iter().filter(|f| f.accepted).count() as u64;
+                let mut summary: Vec<String> = Vec::new();
+                if !reason.trim().is_empty() {
+                    summary.push(reason);
                 }
-                if let Some(arr) = v.get("notes").and_then(|x| x.as_array()) {
-                    for n in arr.iter().take(6) {
-                        if let Some(text) = n.as_str() {
-                            notes.push(text.to_string());
-                        }
-                    }
+                for note in rep.notes.iter().take(6) {
+                    summary.push(note.clone());
                 }
-                (files, hashes, vt_covered, defender_ran, findings, notes)
+                (
+                    verdict.label().to_string(),
+                    mapping::verdict_tone_of(&verdict),
+                    rep.inventory.total_files as u64,
+                    rep.inventory.hashed_files as u64,
+                    rep.vt_checked as u64,
+                    rep.defender.as_ref().map(|d| d.ran).unwrap_or(false),
+                    effective,
+                    accepted,
+                    summary,
+                )
             }
-            None => (0, 0, 0, false, 0, Vec::new()),
+            None => (
+                row.verdict.clone(),
+                mapping::verdict_tone(&row.verdict),
+                0,
+                0,
+                0,
+                false,
+                0,
+                0,
+                Vec::new(),
+            ),
         };
-        let mut summary = notes;
         if summary.is_empty() {
             summary.push(row.summary.clone());
         }
         results.push(GameScanResult {
             id: row.id.clone(),
             title: row.target_name.clone(),
-            verdict: row.verdict.clone(),
+            verdict: verdict.clone(),
             tone,
             finished_at: row.finished_at.clone(),
             files,
@@ -740,13 +783,14 @@ fn build_games_snapshot(cfg: &Config) -> GamesSnapshot {
             vt_covered,
             defender_ran,
             findings,
+            accepted_findings,
             summary,
         });
         history.push(ScanHistoryItem {
             id: row.id.clone(),
             game: row.target_name.clone(),
             started_at: row.started_at.clone(),
-            verdict: row.verdict.clone(),
+            verdict,
             tone,
         });
     }
@@ -782,20 +826,59 @@ fn build_games_snapshot(cfg: &Config) -> GamesSnapshot {
         results,
         history,
         false_positives,
+        running_scans,
+        scan_errors,
     }
 }
 
 #[tauri::command]
 pub async fn games_snapshot(state: State<'_, AppState>) -> CmdResult<GamesSnapshot> {
     let cfg = lock_config(&state).clone();
-    blocking(move || Ok(build_games_snapshot(&cfg))).await
+    let running_scans = state
+        .running_scans
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let scan_errors = state
+        .scan_errors
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    blocking(move || Ok(build_games_snapshot(&cfg, running_scans, scan_errors))).await
 }
+
+/// Estado leve dos scans (somente o que muda enquanto um scan roda).
+///
+/// A interface consulta este comando a cada segundo enquanto ha scan ativo e
+/// so recarrega o snapshot completo (`games_snapshot`, que le a biblioteca
+/// Hydra, os relatorios do banco e os restos) quando um scan termina.
+#[tauri::command]
+pub fn games_scan_status(state: State<'_, AppState>) -> CmdResult<GamesScanStatus> {
+    let running_scans = state
+        .running_scans
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let scan_errors = state
+        .scan_errors
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    Ok(GamesScanStatus {
+        running_scans,
+        scan_errors,
+    })
+}
+
+/// Sequencia para evitar ids de tarefa repetidos no mesmo segundo.
+static SCAN_TASK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Inicia um scan real de jogo em segundo plano.
 ///
 /// O scan usa o mesmo nucleo do app egui (`scanners::run_game_scan`): inventario,
 /// Authenticode, heuristicas, VirusTotal (respeitando a cota) e Defender somente
-/// detectar. O resultado fica gravado no banco e aparece no proximo snapshot.
+/// detectar. O progresso e as falhas ficam visiveis no `AppState` ate o scan
+/// terminar; o resultado fica gravado no banco e aparece no proximo snapshot.
 #[tauri::command]
 pub async fn games_scan_start(
     app: AppHandle,
@@ -804,7 +887,7 @@ pub async fn games_scan_start(
 ) -> CmdResult<ScanTask> {
     let cfg = config_copy(&app);
     let scan_opts = scan_options_from(&cfg, options.as_ref());
-    let (title, root) = {
+    let (title, root, resolved_id) = {
         let installs = hydra::detect_all(Some(&cfg));
         let games = hydra::read_library_all(&installs, &cfg);
         let game = games
@@ -814,29 +897,218 @@ pub async fn games_scan_start(
         let root = game
             .install_dir
             .clone()
+            .filter(|p| p.is_dir())
             .ok_or_else(|| format!("'{}' não está instalado nesta máquina.", game.title))?;
-        (game.title.clone(), root)
+        let resolved_id = if game.key.trim().is_empty() {
+            game.folder_name.clone()
+        } else {
+            game.key.clone()
+        };
+        (game.title.clone(), root, resolved_id)
     };
-    let task_id = format!("scan-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let seq = SCAN_TASK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let task_id = format!(
+        "scan-{}-{seq}",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    );
     let label = format!("Verificando {title}...");
+    let started_at = chrono::Local::now().to_rfc3339();
+    {
+        let state = app.state::<AppState>();
+        let mut running = state
+            .running_scans
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if running.iter().any(|scan| scan.game_id == resolved_id) {
+            return Err(format!(
+                "Já existe um scan em andamento para '{title}'. Aguarde ele terminar."
+            ));
+        }
+        if running.len() >= MAX_RUNNING_SCANS {
+            return Err(format!(
+                "Limite de {MAX_RUNNING_SCANS} scans simultâneos atingido. Aguarde um scan terminar."
+            ));
+        }
+        running.push(RunningScan {
+            id: task_id.clone(),
+            game_id: resolved_id.clone(),
+            title: title.clone(),
+            started_at,
+            label: label.clone(),
+            stage: 0,
+            total_stages: scanners::SCAN_STAGES,
+            progress_message: "Aguardando início...".to_string(),
+        });
+        // Uma nova tentativa limpa a falha anterior do mesmo jogo.
+        let mut errors = state.scan_errors.lock().unwrap_or_else(|e| e.into_inner());
+        errors.retain(|error| error.game_id != resolved_id);
+    }
+
     let scan_cfg = cfg.clone();
+    let task_id_bg = task_id.clone();
+    let game_id_bg = resolved_id;
+    let title_bg = title;
     tauri::async_runtime::spawn_blocking(move || {
-        let opts = scan_opts;
-        let mut progress = |_stage: usize, _total: usize, _msg: &str| {};
-        let mut log = |_line: &str| {};
-        if let Err(e) = scanners::run_game_scan(
+        let state = app.state::<AppState>();
+        let mut progress = |stage: usize, total: usize, msg: &str| {
+            let mut running = state
+                .running_scans
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = running.iter_mut().find(|scan| scan.id == task_id_bg) {
+                entry.stage = stage;
+                entry.total_stages = if total == 0 {
+                    scanners::SCAN_STAGES
+                } else {
+                    total
+                };
+                entry.progress_message = msg.to_string();
+            }
+        };
+        let mut log = |line: &str| {
+            pc_sentinel::core::log::log_line("INFO", &format!("[scan] {line}"));
+        };
+        let outcome = scanners::run_game_scan(
             &scan_cfg,
-            &title,
+            &title_bg,
             &root,
-            &opts,
+            &scan_opts,
             None,
             &mut progress,
             &mut log,
-        ) {
-            eprintln!("[pc-sentinel] scan de '{title}' falhou: {e}");
+        );
+        match outcome {
+            Ok(done) => {
+                if let Some(err) = &done.persist_error {
+                    let message = format!(
+                        "O scan de '{title_bg}' terminou, mas o relatório não foi salvo: {err}"
+                    );
+                    pc_sentinel::core::log::log_line(
+                        "ERROR",
+                        &format!("[scan] {message} (relatório {})", done.report.id),
+                    );
+                    push_scan_error(&state, &task_id_bg, &game_id_bg, &title_bg, message);
+                } else {
+                    pc_sentinel::core::log::log_line(
+                        "INFO",
+                        &format!(
+                            "[scan] '{title_bg}' concluído: {} ({} achado(s)), relatório {}",
+                            done.report.verdict.label(),
+                            done.report.findings.len(),
+                            done.report.id
+                        ),
+                    );
+                }
+            }
+            Err(err) => {
+                pc_sentinel::core::log::log_line(
+                    "ERROR",
+                    &format!("[scan] '{title_bg}' falhou: {err}"),
+                );
+                push_scan_error(&state, &task_id_bg, &game_id_bg, &title_bg, err);
+            }
         }
+        let mut running = state
+            .running_scans
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        running.retain(|scan| scan.id != task_id_bg);
     });
     Ok(ScanTask { task_id, label })
+}
+
+/// Carrega o relatorio completo de um scan (sem o `raw` do VirusTotal),
+/// aplicando os falsos positivos aceitos e recalculando o veredito.
+fn load_scan_report_detail(id: &str) -> CmdResult<GameScanReportDetail> {
+    let db = paths::state_db_path();
+    let json = scanners::get_scan_report(&db, id)
+        .ok_or_else(|| format!("Relatório '{id}' não encontrado no banco de scans."))?;
+    let report: scanners::ScanReport = serde_json::from_str(&json)
+        .map_err(|e| format!("Relatório '{id}' inválido no banco: {e}"))?;
+    let accepted = accepted_key_set(&db);
+    let reports = paths::reports_dir();
+    let json_path = reports.join(format!("{id}.json"));
+    let md_path = reports.join(format!("{id}.md"));
+    Ok(mapping::scan_report_detail(
+        &report,
+        &accepted,
+        json_path
+            .is_file()
+            .then(|| json_path.to_string_lossy().to_string()),
+        md_path
+            .is_file()
+            .then(|| md_path.to_string_lossy().to_string()),
+    ))
+}
+
+#[tauri::command]
+pub async fn games_scan_report(id: String) -> CmdResult<GameScanReportDetail> {
+    blocking(move || load_scan_report_detail(&id)).await
+}
+
+/// Aceita um achado do relatorio como falso positivo (nada e removido do disco).
+///
+/// A chave vem do proprio relatorio (`fpKey`) e e validada contra os achados
+/// reais do scan; depois o relatorio e devolvido com o veredito recalculado.
+#[tauri::command]
+pub async fn games_accept_fp(scan_id: String, fp_key: String) -> CmdResult<GameScanReportDetail> {
+    let key = fp_key.trim().to_lowercase();
+    if key.is_empty() {
+        return Err("Chave de falso positivo vazia.".into());
+    }
+    blocking(move || {
+        let db = paths::state_db_path();
+        let json = scanners::get_scan_report(&db, &scan_id)
+            .ok_or_else(|| format!("Relatório '{scan_id}' não encontrado no banco de scans."))?;
+        let report: scanners::ScanReport = serde_json::from_str(&json)
+            .map_err(|e| format!("Relatório '{scan_id}' inválido no banco: {e}"))?;
+        let matched = report
+            .findings
+            .iter()
+            .any(|f| mapping::fp_key(f).map(|k| k.to_lowercase()).as_deref() == Some(key.as_str()));
+        if !matched {
+            return Err(
+                "Achado não encontrado neste relatório; nenhum falso positivo foi aceito.".into(),
+            );
+        }
+        let note = format!("aceito pela UI — {}", report.target_name);
+        scanners::accept_fp(&db, &key, &note)?;
+        pc_sentinel::core::log::log_line(
+            "INFO",
+            &format!("[scan] falso positivo aceito: {key} ({scan_id})"),
+        );
+        load_scan_report_detail(&scan_id)
+    })
+    .await
+}
+
+/// Remove um falso positivo aceito: o achado volta a contar no veredito.
+#[tauri::command]
+pub async fn games_remove_fp(fp_key: String) -> CmdResult<bool> {
+    let key = fp_key.trim().to_lowercase();
+    if key.is_empty() {
+        return Err("Chave de falso positivo vazia.".into());
+    }
+    blocking(move || {
+        let db = paths::state_db_path();
+        scanners::remove_accepted_fp(&db, &key)?;
+        Ok(true)
+    })
+    .await
+}
+
+/// Dispensa uma falha de scan (ou todas, quando `error_id` e nulo/vazio).
+#[tauri::command]
+pub fn games_dismiss_error(
+    state: State<'_, AppState>,
+    error_id: Option<String>,
+) -> CmdResult<bool> {
+    let mut errors = state.scan_errors.lock().unwrap_or_else(|e| e.into_inner());
+    match error_id.filter(|id| !id.trim().is_empty()) {
+        Some(id) => errors.retain(|error| error.id != id),
+        None => errors.clear(),
+    }
+    Ok(true)
 }
 
 // ---------------------------- atualizacoes --------------------------------
@@ -864,8 +1136,12 @@ pub async fn updates_check(state: State<'_, AppState>) -> CmdResult<UpdatesSnaps
 }
 
 /// Instala a versao oficial mais recente do Tron apos confirmacao digitada.
+///
+/// Alem de baixar/validar (SHA-256) e extrair para a pasta gerenciada, grava
+/// `tron_managed_path`/`tron_path` no `config.json` para o core passar a usar a
+/// instalacao gerenciada (mesmo comportamento do app egui).
 #[tauri::command]
-pub async fn tron_update_install(confirmation: String) -> CmdResult<ActionResult> {
+pub async fn tron_update_install(app: AppHandle, confirmation: String) -> CmdResult<ActionResult> {
     if confirmation != "CONFIRMAR" {
         return Err("Confirmação inválida: digite CONFIRMAR para atualizar o Tron.".into());
     }
@@ -874,21 +1150,30 @@ pub async fn tron_update_install(confirmation: String) -> CmdResult<ActionResult
             "A atualização do Tron exige administrador. Eleve o app pelo botão no topo.".into(),
         );
     }
-    blocking(move || {
+    let installed = blocking(move || {
         let release = tron_update::fetch_latest_tron()?;
         let mut progress = |_done: u64, _total: u64, _detail: &str| {};
-        let mut log = |_line: &str| {};
-        let installed = tron_update::install_latest_tron(&release, None, &mut progress, &mut log)?;
-        Ok(ActionResult {
-            ok: true,
-            title: format!("TronScript v{} instalado", installed.version),
-            description: format!(
-                "Pacote instalado após validação SHA-256 {}.",
-                installed.sha256
-            ),
-        })
+        let mut log = |line: &str| {
+            pc_sentinel::core::log::log_line("INFO", &format!("[tron-update] {line}"));
+        };
+        tron_update::install_latest_tron(&release, None, &mut progress, &mut log)
     })
-    .await
+    .await?;
+    let dest_str = installed.dest.display().to_string();
+    with_config(&app, |cfg| {
+        cfg.set("tron_managed_path", serde_json::json!(dest_str));
+        cfg.set("tron_path", serde_json::json!(dest_str));
+        cfg.save()
+    })?;
+    Ok(ActionResult {
+        ok: true,
+        title: format!("TronScript v{} instalado", installed.version),
+        description: format!(
+            "Pacote instalado em {} após validação SHA-256 {}.",
+            installed.dest.display(),
+            installed.sha256
+        ),
+    })
 }
 
 /// Abre no Explorador a pasta do Tron descoberta pelo core.

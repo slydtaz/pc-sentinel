@@ -149,8 +149,168 @@ export type GameScanResult = {
   hashes: number;
   vtCovered: number;
   defenderRan: boolean;
+  /** Achados ainda efetivos (falsos positivos aceitos não contam). */
   findings: number;
+  acceptedFindings: number;
   summary: string[];
+};
+
+export type RunningScan = {
+  id: string;
+  gameId: string;
+  title: string;
+  startedAt: string;
+  label: string;
+  stage: number;
+  totalStages: number;
+  progressMessage: string;
+};
+
+export type ScanFailure = {
+  id: string;
+  gameId: string;
+  title: string;
+  message: string;
+  at: string;
+};
+
+export type ScanFindingDetail = {
+  category: string;
+  severity: string;
+  severityLabel: string;
+  title: string;
+  detail: string;
+  path?: string;
+  hash?: string;
+  rule: string;
+  accepted: boolean;
+  fpKey?: string;
+};
+
+export type ScanInventoryDetail = {
+  totalFiles: number;
+  totalBytes: number;
+  hashedFiles: number;
+  skippedLarge: number;
+  peFiles: number;
+  riskFiles: number;
+  vtQueueFiles: number;
+  scripts: number;
+  archives: number;
+  signedValid: number;
+  signedInvalid: number;
+  unsigned: number;
+};
+
+export type ScanVtResult = {
+  id: string;
+  status: string;
+  malicious: number;
+  suspicious: number;
+  undetected: number;
+  harmless: number;
+  engines: number;
+  fetchedAt: string;
+  fromCache: boolean;
+};
+
+export type ScanVtDetail = {
+  enabled: boolean;
+  keyPresent: boolean;
+  checked: number;
+  queue: number;
+  pendingQuota: number;
+  errors: string[];
+  results: ScanVtResult[];
+};
+
+export type ScanDefenderDetail = {
+  ran: boolean;
+  detectOnly: boolean;
+  exitCode: number;
+  detections: string[];
+  canceled: boolean;
+  notes: string[];
+};
+
+export type ScanDllImport = {
+  name: string;
+  kind: string;
+  foundPath?: string;
+};
+
+export type ScanExeDeps = {
+  relPath: string;
+  arch: string;
+  imports: ScanDllImport[];
+  error?: string;
+};
+
+export type ScanImportsSummary = {
+  executables: number;
+  importsTotal: number;
+  system: number;
+  local: number;
+  absent: number;
+};
+
+export type ScanDepsDetail = {
+  generatedAt: string;
+  scannedPe: number;
+  parseErrors: number;
+  importsSummary: ScanImportsSummary;
+  executables: ScanExeDeps[];
+  scriptFilesScanned: number;
+  installers: string[];
+  activators: string[];
+  urls: string[];
+  ips: string[];
+  notes: string[];
+};
+
+export type ScanNetworkEvent = {
+  pid: number;
+  process: string;
+  remoteIp: string;
+  remotePort: number;
+  protocol: string;
+  state: string;
+  hostname?: string;
+  firstSeen: string;
+  lastSeen: string;
+  suspicious: boolean;
+  reasons: string[];
+};
+
+export type ScanNetworkDetail = {
+  mode: string;
+  durationSecs: number;
+  suspiciousCount: number;
+  events: ScanNetworkEvent[];
+  notes: string[];
+};
+
+/** Relatório completo de um scan (sem o `raw` gigante do VirusTotal). */
+export type GameScanReportDetail = {
+  id: string;
+  title: string;
+  targetPath: string;
+  kind: string;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  verdict: string;
+  tone: Tone;
+  verdictReason: string;
+  inventory: ScanInventoryDetail;
+  findings: ScanFindingDetail[];
+  vt: ScanVtDetail;
+  defender?: ScanDefenderDetail;
+  dependencies?: ScanDepsDetail;
+  network?: ScanNetworkDetail;
+  notes: string[];
+  reportJsonPath?: string;
+  reportMarkdownPath?: string;
 };
 
 export type GamesSnapshot = {
@@ -159,11 +319,33 @@ export type GamesSnapshot = {
   results: GameScanResult[];
   history: Array<{ id: string; game: string; startedAt: string; verdict: string; tone: Tone }>;
   falsePositives: Array<{ id: string; game: string; rule: string; acceptedAt: string }>;
+  runningScans: RunningScan[];
+  scanErrors: ScanFailure[];
+};
+
+/** Estado leve consultado durante o polling dos scans em andamento. */
+export type GamesScanStatus = {
+  runningScans: RunningScan[];
+  scanErrors: ScanFailure[];
+};
+
+export type UpdateComponent = {
+  id: string;
+  name: string;
+  current: string;
+  latest: string;
+  status: string;
+  tone: Tone;
+  action?: string;
+  actionId?: string;
+  actionLabel?: string;
+  url?: string;
+  note?: string;
 };
 
 export type UpdatesSnapshot = {
   lastCheck: string;
-  components: Array<{ id: string; name: string; current: string; latest: string; status: string; tone: Tone; action?: string; note?: string }>;
+  components: UpdateComponent[];
   details: Array<{ id: string; name: string; detail: string; status: Tone }>;
 };
 
@@ -315,12 +497,16 @@ const demoBooster: BoosterSnapshot = {
   health: { ramFreeMb: 6144, diskFreeGb: 84.2, startupItems: 9, defender: 'Ativo' },
   referenceAt: '20/12/2026 18:20',
   tweaks: [
-    { id: 'transparency', category: 'Interface', title: 'Desativar transparência', short: 'Remove o efeito acrílico do Windows', purpose: 'Desliga a transparência para reduzir composição na GPU.', loses: 'apenas o efeito visual translúcido.', risk: 'baixo', requiresAdmin: false, applied: true, receipt: '20261220-181900-transparency' },
-    { id: 'animations', category: 'Interface', title: 'Reduzir animações do sistema', short: 'Menos transições na barra de tarefas e janelas', purpose: 'Diminui animações de janelas.', loses: 'suavidade visual nas janelas.', risk: 'baixo', requiresAdmin: false, applied: false },
-    { id: 'telemetry', category: 'Privacidade', title: 'Desligar DiagTrack', short: 'Telemetria de diagnóstico', purpose: 'Desliga o serviço de dados de diagnóstico.', loses: 'telemetria e alguns insights; jogos e updates seguem normais.', risk: 'baixo', requiresAdmin: true, applied: true, receipt: '20261219-215314-svc_dmwappush' },
-    { id: 'throttling', category: 'Rede', title: 'Remover limite de rede (reservável)', short: 'Libera a reserva de 20% do QoS', purpose: 'Remove a reserva de banda do Agendador de Pacotes.', loses: 'nada comprovado em uso doméstico.', risk: 'medio', requiresAdmin: true, applied: false },
-    { id: 'hibernation', category: 'Energia', title: 'Desligar hibernação', short: 'Remove hiberfil.sys e libera disco', purpose: 'Desativa hibernação e início rápido.', loses: 'hibernar e o início rápido.', risk: 'medio', requiresAdmin: true, applied: false },
-    { id: 'search', category: 'Serviços', title: 'Desligar Windows Search', short: 'Indexação lenta ao desligar', purpose: 'Desliga o serviço WSearch.', loses: 'busca rápida no Explorador, Iniciar e Outlook.', risk: 'alto', requiresAdmin: true, applied: false },
+    { id: 'fx_transparency_off', category: 'Interface', title: 'Desligar transparência (efeitos acrílicos)', short: 'Define EnableTransparency=0 em Personalize (HKCU). Reduz o custo de composição do DWM; a barra de tarefas fica opaca. Pode exigir logoff para o efeito completo em algumas builds.', purpose: 'Desliga transparência/efeitos acrílicos (EnableTransparency=0).', loses: 'Ao desfazer, a transparência volta: visual mais bonito e um pouco mais de uso de GPU.', risk: 'baixo', requiresAdmin: false, applied: true, receipt: '20261220-181900-fx_transparency_off' },
+    { id: 'menu_delay', category: 'Interface', title: 'Menu de contexto instantâneo', short: 'Define MenuShowDelay=0 (abre menus sem atraso).', purpose: 'Define o atraso (em ms) para menus de contexto aparecerem; 0 = imediato.', loses: 'Volta o pequeno atraso padrão dos menus; nenhuma função é perdida.', risk: 'baixo', requiresAdmin: false, applied: true, receipt: '20261219-215314-menu_delay' },
+    { id: 'fx_widgets_taskbar_off', category: 'Interface', title: 'Ocultar o botão de Widgets na barra de tarefas', short: 'TaskbarDa=0 em Explorer\\Advanced (HKCU). Esconde o botão de clima/widgets do Windows 11; o painel de widgets continua acessível por Win+W.', purpose: 'Esconde o botão de clima/widgets da barra de tarefas do Windows 11.', loses: 'O botão volta a aparecer; o painel de widgets continua acessível por Win+W (só o botão é ocultado).', risk: 'baixo', requiresAdmin: false, applied: false },
+    { id: 'game_mode', category: 'Jogos', title: 'Modo Jogo do Windows', short: 'AutoGameModeEnabled=1.', purpose: 'Liga o Modo Jogo do Windows: prioriza o jogo e reduz interrupções em segundo plano.', loses: 'O Windows deixa de aplicar prioridades do Modo Jogo; jogos podem sofrer mais com atualizações/gravações em segundo plano.', risk: 'baixo', requiresAdmin: false, applied: false },
+    { id: 'game_dvr_off', category: 'Jogos', title: 'Desligar Game DVR', short: 'GameDVR_Enabled=0 (menos overhead de captura).', purpose: 'Desliga a gravação de clipes do Game DVR (Xbox Game Bar).', loses: 'A gravação em segundo plano volta a consumir CPU/GPU; você perde gravar clipes pelo Game Bar (use OBS se precisar).', risk: 'baixo', requiresAdmin: false, applied: false },
+    { id: 'priv_tailored_experiences_off', category: 'Privacidade', title: 'Desligar experiências adaptativas', short: 'TailoredExperiencesWithDiagnosticDataEnabled=0 em Privacy (HKCU). O Windows deixa de usar dados de diagnóstico para personalizar dicas, anúncios e ofertas.', purpose: 'Desliga as experiências adaptativas: o Windows não usa mais os dados de diagnóstico para personalizar dicas, anúncios e ofertas.', loses: 'As ofertas e dicas personalizadas voltam; a coleta de dados de diagnóstico em si não é alterada por este ajuste.', risk: 'baixo', requiresAdmin: false, applied: true, receipt: '20261220-181901-priv_tailored_experiences_off' },
+    { id: 'priv_search_web_off', category: 'Privacidade', title: 'Desligar as sugestões da web na busca', short: 'DisableSearchBoxSuggestions=1 na política do Explorador (HKCU). Tira da busca do Windows e do Explorador os resultados da web e as sugestões salvas.', purpose: 'Desliga as sugestões da web na caixa de busca do Windows e do Explorador.', loses: 'As sugestões e resultados da web voltam a aparecer na busca.', risk: 'medio', requiresAdmin: false, applied: false },
+    { id: 'deb_tips_suggestions_off', category: 'Debloat', title: 'Desligar dicas e sugestões do Windows', short: 'SubscribedContent-338389Enabled=0 em ContentDeliveryManager (HKCU). O Windows para de exibir dicas, truques e sugestões do sistema.', purpose: 'Desliga as dicas, truques e sugestões do Windows exibidas durante o uso do sistema.', loses: 'As dicas e sugestões voltam a aparecer no Windows e em alguns aplicativos.', risk: 'baixo', requiresAdmin: false, applied: false },
+    { id: 'perf_thumbnails_off', category: 'Desempenho', title: 'Desligar as miniaturas do Explorador', short: 'DisableThumbnails=1 na política do Explorador (HKCU). Mostra só ícones, sem miniaturas; poupa memória e disco usados pelo cache de miniaturas.', purpose: 'Faz o Explorador mostrar apenas ícones, sem miniaturas de imagens e vídeos.', loses: 'As miniaturas voltam a aparecer; a pré-visualização de imagens e vídeos no Explorador deixa de ser imediata.', risk: 'baixo', requiresAdmin: false, applied: false },
+    { id: 'svc_diagtrack', category: 'Serviços', title: 'Desligar DiagTrack (telemetria)', short: 'Serviço Connected User Experiences and Telemetry.', purpose: 'DiagTrack (Connected User Experiences and Telemetry): envia dados de diagnóstico/uso à Microsoft e alimenta recursos de experiência.', loses: 'Deixa de enviar telemetria básica; você perde alguns recursos ligados a insights/experiência; jogos, rede e atualizações continuam normais.', risk: 'medio', requiresAdmin: true, applied: false },
   ],
   startup: [
     { id: 'onedrive', name: 'OneDrive', command: 'C:\\Program Files\\Microsoft OneDrive\\OneDrive.exe /background', source: 'HKCU Run', enabled: true },
@@ -351,28 +537,60 @@ const demoGames: GamesSnapshot = {
   ],
   results: [
     {
-      id: 'r1', title: 'Plague Inc: Evolved', verdict: 'Limpo', tone: 'ok', finishedAt: '20/12/2026 16:16', files: 188, hashes: 188, vtCovered: 188, defenderRan: true, findings: 0,
+      id: 'r1', title: 'Plague Inc: Evolved', verdict: 'Limpo', tone: 'ok', finishedAt: '20/12/2026 16:16', files: 188, hashes: 188, vtCovered: 188, defenderRan: true, findings: 0, acceptedFindings: 0,
       summary: ['Nenhum indicador de risco encontrado.', 'Todos os hashes consultados no VirusTotal sem detecções.', 'Dependências de runtime estão presentes.'],
     },
     {
-      id: 'r2', title: 'ULTRAKILL', verdict: 'Informativo', tone: 'warn', finishedAt: '20/12/2026 16:05', files: 204, hashes: 204, vtCovered: 196, defenderRan: true, findings: 4,
-      summary: ['DLLs pontuadas não são dupla extensão.', 'PE com assinatura válida e extensão incomum: baixo risco.', 'Regras de persistência e execução remota de binários assinados: informativas.'],
+      id: 'r2', title: 'ULTRAKILL', verdict: 'Suspeito', tone: 'warn', finishedAt: '20/12/2026 16:05', files: 204, hashes: 204, vtCovered: 196, defenderRan: true, findings: 2, acceptedFindings: 1,
+      summary: ['Achados de baixo risco: assinatura válida com extensão incomum.', 'DLLs pontuadas não são dupla extensão.', 'Regras de persistência e execução remota de binários assinados: informativas.'],
     },
   ],
   history: [
     { id: 'h1', game: 'Plague Inc: Evolved', startedAt: '20/12/2026 16:05', verdict: 'Limpo', tone: 'ok' },
-    { id: 'h2', game: 'ULTRAKILL', startedAt: '20/12/2026 15:58', verdict: 'Informativo', tone: 'warn' },
+    { id: 'h2', game: 'ULTRAKILL', startedAt: '20/12/2026 15:58', verdict: 'Suspeito', tone: 'warn' },
     { id: 'h3', game: 'Undertale', startedAt: '19/12/2026 21:02', verdict: 'Limpo', tone: 'ok' },
   ],
-  falsePositives: [{ id: 'fp1', game: 'ULTRAKILL', rule: 'assinado_extensao_incomum', acceptedAt: '20/12/2026 16:10' }],
+  falsePositives: [{ id: 'rule:assinado_extensao_incomum:d:\\jogos\\ultrakill\\ultrakill.exe', game: 'aceito pela UI — ULTRAKILL', rule: 'rule:assinado_extensao_incomum:d:\\jogos\\ultrakill\\ultrakill.exe', acceptedAt: '20/12/2026 16:10' }],
+  runningScans: [],
+  scanErrors: [],
+};
+
+const demoReports: Record<string, GameScanReportDetail> = {
+  r1: {
+    id: 'r1', title: 'Plague Inc: Evolved', targetPath: 'D:\\Jogos\\Plague Inc Evolved', kind: 'pasta', startedAt: '20/12/2026 16:15', finishedAt: '20/12/2026 16:16', durationMs: 41200,
+    verdict: 'Limpo', tone: 'ok', verdictReason: 'Nenhum indicador de risco encontrado.',
+    inventory: { totalFiles: 188, totalBytes: 1620000000, hashedFiles: 188, skippedLarge: 0, peFiles: 4, riskFiles: 0, vtQueueFiles: 4, scripts: 0, archives: 2, signedValid: 4, signedInvalid: 0, unsigned: 0 },
+    findings: [],
+    vt: { enabled: true, keyPresent: true, checked: 188, queue: 0, pendingQuota: 0, errors: [], results: [{ id: 'a1b2c3', status: 'limpo', malicious: 0, suspicious: 0, undetected: 60, harmless: 8, engines: 68, fetchedAt: '20/12/2026 16:16', fromCache: true }] },
+    defender: { ran: true, detectOnly: true, exitCode: 0, detections: [], canceled: false, notes: ['MpCmdRun executado em modo somente detecção.'] },
+    dependencies: { generatedAt: '20/12/2026 16:16', scannedPe: 4, parseErrors: 0, importsSummary: { executables: 1, importsTotal: 42, system: 38, local: 4, absent: 0 }, executables: [{ relPath: 'PlagueIncEvolved.exe', arch: 'x64', imports: [{ name: 'KERNEL32.dll', kind: 'sistema', foundPath: 'C:\\Windows\\System32\\KERNEL32.dll' }] }], scriptFilesScanned: 0, installers: [], activators: [], urls: [], ips: [], notes: [] },
+    network: { mode: 'observação', durationSecs: 0, suspiciousCount: 0, events: [], notes: ['Análise de rede não coletou eventos.'] },
+    notes: ['Relatório de demonstração da interface.'],
+    reportJsonPath: 'data\\reports\\r1.json', reportMarkdownPath: 'data\\reports\\r1.md',
+  },
+  r2: {
+    id: 'r2', title: 'ULTRAKILL', targetPath: 'D:\\Jogos\\ULTRAKILL', kind: 'pasta', startedAt: '20/12/2026 16:03', finishedAt: '20/12/2026 16:05', durationMs: 97400,
+    verdict: 'Suspeito', tone: 'warn', verdictReason: 'Achados de baixo risco merecem revisão.',
+    inventory: { totalFiles: 204, totalBytes: 3930000000, hashedFiles: 204, skippedLarge: 0, peFiles: 6, riskFiles: 3, vtQueueFiles: 6, scripts: 1, archives: 3, signedValid: 4, signedInvalid: 0, unsigned: 2 },
+    findings: [
+      { category: 'assinatura', severity: 'low', severityLabel: 'Baixo', title: 'PE assinado com extensão incomum', detail: 'Binário tem assinatura válida e extensão diferente de .exe/.dll.', path: 'D:\\Jogos\\ULTRAKILL\\ULTRAKILL.exe', hash: '9f2c1b7a4e5d', rule: 'assinado_extensao_incomum', accepted: true, fpKey: 'rule:assinado_extensao_incomum:d:\\jogos\\ultrakill\\ultrakill.exe' },
+      { category: 'heuristica', severity: 'info', severityLabel: 'Informativo', title: 'Regra de persistência em binário assinado', detail: 'String de inicialização encontrada em binário com assinatura válida.', path: 'D:\\Jogos\\ULTRAKILL\\tools\\helper.exe', hash: '77aa88bb99cc', rule: 'persistencia_assinada', accepted: false, fpKey: 'rule:persistencia_assinada:d:\\jogos\\ultrakill\\tools\\helper.exe' },
+    ],
+    vt: { enabled: true, keyPresent: true, checked: 196, queue: 8, pendingQuota: 8, errors: ['Cota diária atingida: 8 arquivo(s) ficaram na fila.'], results: [{ id: 'deadbeef01', status: 'suspeito', malicious: 1, suspicious: 2, undetected: 61, harmless: 4, engines: 68, fetchedAt: '20/12/2026 16:05', fromCache: false }] },
+    defender: { ran: true, detectOnly: true, exitCode: 0, detections: [], canceled: false, notes: ['MpCmdRun executado em modo somente detecção.', 'Nenhuma detecção local.'] },
+    dependencies: { generatedAt: '20/12/2026 16:05', scannedPe: 6, parseErrors: 1, importsSummary: { executables: 5, importsTotal: 180, system: 150, local: 24, absent: 6 }, executables: [{ relPath: 'ULTRAKILL.exe', arch: 'x64', imports: [{ name: 'KERNEL32.dll', kind: 'sistema', foundPath: 'C:\\Windows\\System32\\KERNEL32.dll' }, { name: 'UnityPlayer.dll', kind: 'local', foundPath: 'D:\\Jogos\\ULTRAKILL\\UnityPlayer.dll' }] }, { relPath: 'tools\\helper.exe', arch: 'x86', imports: [], error: 'PE inválido ou empacotado.' }], scriptFilesScanned: 1, installers: [], activators: ['KMS_VL_ALL (indício em string)'], urls: ['https://example.invalid/patch'], ips: ['203.0.113.10'], notes: ['1 PE não pôde ser analisado.'] },
+    network: { mode: 'observação', durationSecs: 30, suspiciousCount: 1, events: [{ pid: 4242, process: 'helper.exe', remoteIp: '203.0.113.10', remotePort: 443, protocol: 'TCP', state: 'Established', hostname: undefined, firstSeen: '20/12/2026 16:04', lastSeen: '20/12/2026 16:04', suspicious: true, reasons: ['IP em lista de exemplo', 'Processo sem assinatura'] }], notes: ['1 evento suspeito observado durante o scan.'] },
+    notes: ['Relatório de demonstração da interface.', 'Um PE empacotado não pôde ser analisado.'],
+    reportJsonPath: 'data\\reports\\r2.json', reportMarkdownPath: 'data\\reports\\r2.md',
+  },
 };
 
 const demoUpdates: UpdatesSnapshot = {
   lastCheck: '20/12/2026 18:45',
   components: [
-    { id: 'tron', name: 'TronScript', current: '12.0.8', latest: '13.0.0', status: 'Atualização disponível', tone: 'warn', note: 'A aplicação de atualizações ainda não está conectada nesta build.' },
-    { id: 'pc_sentinel', name: 'PC Sentinel (este app)', current: '1.4.0-beta.1', latest: '1.4.0-beta.2', status: 'Atualização disponível', tone: 'warn', note: 'Prévia: a atualização real funciona apenas no app desktop.' },
-    { id: 'defender', name: 'Definições do Defender', current: '1.427.0', latest: '1.427.0', status: 'Em dia', tone: 'ok' },
+    { id: 'tron', name: 'TronScript', current: '12.0.8', latest: '13.0.0', status: 'Atualização disponível', tone: 'warn', action: 'aplicação disponível', actionId: 'tron_update_install', actionLabel: 'Atualizar Tron', note: 'Instalação oficial com verificação SHA-256 e backup da versão gerenciada.' },
+    { id: 'pc_sentinel', name: 'PC Sentinel (este app)', current: '1.4.0-beta.4', latest: '1.4.0-beta.5', status: 'Atualização disponível', tone: 'warn', action: 'aplicação disponível', actionId: 'app_update_apply', actionLabel: 'Atualizar app', note: 'Prévia: a atualização real funciona apenas no app desktop.' },
+    { id: 'defender', name: 'Definições do Defender', current: '1.427.0', latest: '1.427.0', status: 'Em dia', tone: 'ok', action: 'aplicação disponível', actionId: 'defender_update', actionLabel: 'Atualizar assinaturas', note: 'Assinaturas em dia; o botão força uma atualização pelo app (requer administrador).' },
     { id: 'hydra-neo', name: 'Hydra Neo (nativo)', current: '5.0.2', latest: '5.0.3', status: 'Atualização disponível', tone: 'warn', note: 'Atualize pelo próprio launcher.' },
     { id: 'hydra-electron', name: 'Hydra Launcher (Electron)', current: '4.4.3', latest: '4.4.3', status: 'Em dia', tone: 'ok', note: 'Atualize pelo próprio launcher.' },
     { id: 'windows', name: 'Windows 11 23H2', current: '22631', latest: 'Suporte até 2025-11', status: 'Informativo', tone: 'info', note: 'Consulte o ciclo de vida no site da Microsoft.' },
@@ -381,7 +599,7 @@ const demoUpdates: UpdatesSnapshot = {
     { id: 'd1', name: 'TronScript', detail: 'Pacote 2025-01-09 · script 1.2.3 · atualização v13.0.0 disponível', status: 'warn' },
     { id: 'd2', name: 'Defender', detail: 'Assinaturas de 20/12/2026 · versão 1.427.0', status: 'ok' },
     { id: 'd3', name: 'Rust / PowerShell', detail: 'Rust 1.99.1 · PowerShell 7.5.0', status: 'info' },
-    { id: 'd4', name: 'PC Sentinel', detail: 'Versão atual 1.4.0-beta.1 · canal beta ativado', status: 'info' },
+    { id: 'd4', name: 'PC Sentinel', detail: 'Versão atual 1.4.0-beta.4 · canal beta ativado', status: 'info' },
   ],
 };
 
@@ -390,13 +608,57 @@ const demoUpdates: UpdatesSnapshot = {
 const demoAppsCopy = [...demoApps];
 let demoTaskSeed = 1;
 let demoOptions: TronOption[] = [...demoTron.options];
+const demoRunningScans: RunningScan[] = [];
+const demoScanErrors: ScanFailure[] = [];
+
+/** Avanca os scans de demonstração (mesma lógica para snapshot e status). */
+function advanceDemoScans() {
+  for (let index = demoRunningScans.length - 1; index >= 0; index -= 1) {
+    const run = demoRunningScans[index];
+    run.stage = Math.min(run.totalStages, run.stage + 2);
+    run.progressMessage = run.stage >= run.totalStages ? 'Concluído' : `Etapa ${run.stage} de ${run.totalStages}…`;
+    if (run.stage >= run.totalStages) {
+      demoRunningScans.splice(index, 1);
+      const reportId = `demo-${run.id}`;
+      const base = demoReports.r2;
+      const finishedAt = new Date().toLocaleString('pt-BR');
+      demoReports[reportId] = {
+        ...base,
+        id: reportId,
+        title: run.title,
+        targetPath: 'D:\\Jogos\\demo',
+        startedAt: run.startedAt,
+        finishedAt,
+        verdict: 'Limpo',
+        tone: 'ok',
+        verdictReason: 'Nenhum indicador de risco encontrado.',
+        findings: [],
+        vt: { ...base.vt, checked: base.inventory.hashedFiles, queue: 0, pendingQuota: 0, errors: [], results: [] },
+        network: { mode: 'observação', durationSecs: 0, suspiciousCount: 0, events: [], notes: [] },
+        notes: ['Scan de demonstração concluído.'],
+      };
+      demoGames.results = [
+        {
+          id: reportId, title: run.title, verdict: 'Limpo', tone: 'ok', finishedAt,
+          files: base.inventory.totalFiles, hashes: base.inventory.hashedFiles, vtCovered: base.inventory.hashedFiles,
+          defenderRan: true, findings: 0, acceptedFindings: 0, summary: ['Scan de demonstração concluído.'],
+        },
+        ...demoGames.results,
+      ];
+      demoGames.history = [
+        { id: reportId, game: run.title, startedAt: run.startedAt, verdict: 'Limpo', tone: 'ok' },
+        ...demoGames.history,
+      ];
+    }
+  }
+}
 
 function demoCall<T>(command: string, args?: Record<string, unknown>): Promise<T> {
   const value = (() => {
     switch (command) {
       case 'app_info':
         return {
-          version: '1.4.0-beta.1',
+          version: '1.4.0-beta.4',
           admin: false,
           dataDir: '%LOCALAPPDATA%\\PCSentinel\\data',
           configPath: '%LOCALAPPDATA%\\PCSentinel\\data\\config.json',
@@ -474,11 +736,90 @@ function demoCall<T>(command: string, args?: Record<string, unknown>): Promise<T
         return { ok: true, title: 'Tweak registrado', description: `Recibo criado em data/backups para ${String(args?.id)}.` };
       case 'booster_revert':
         return { ok: true, title: 'Tweak revertido', description: 'Estado anterior restaurado a partir do recibo.' };
-      case 'games_snapshot':
-        return demoGames;
+      case 'games_snapshot': {
+        // Simula o andamento dos scans de demonstração a cada consulta.
+        advanceDemoScans();
+        return { ...demoGames, runningScans: [...demoRunningScans], scanErrors: [...demoScanErrors] } satisfies GamesSnapshot;
+      }
+      case 'games_scan_status': {
+        advanceDemoScans();
+        return { runningScans: [...demoRunningScans], scanErrors: [...demoScanErrors] } satisfies GamesScanStatus;
+      }
       case 'games_scan_start': {
         const game = demoGames.library.installed.find((item) => item.id === args?.gameId);
-        return { taskId: `scan-${demoTaskSeed++}`, label: `Verificando ${game?.title ?? 'jogo'}…` };
+        const id = `scan-${demoTaskSeed++}`;
+        const label = `Verificando ${game?.title ?? 'jogo'}…`;
+        demoRunningScans.push({
+          id, gameId: String(args?.gameId ?? ''), title: game?.title ?? 'Jogo', startedAt: new Date().toLocaleString('pt-BR'),
+          label, stage: 0, totalStages: 8, progressMessage: 'Aguardando início...',
+        });
+        return { taskId: id, label };
+      }
+      case 'games_scan_report': {
+        const report = demoReports[String(args?.id ?? '')];
+        if (!report) throw new Error('Relatório de demonstração não encontrado.');
+        return report satisfies GameScanReportDetail;
+      }
+      case 'games_accept_fp': {
+        const scanId = String(args?.scanId ?? '');
+        const key = String(args?.fpKey ?? '').trim().toLowerCase();
+        const report = demoReports[scanId];
+        if (!report) throw new Error('Relatório de demonstração não encontrado.');
+        let matched = false;
+        const findings = report.findings.map((finding) => {
+          if ((finding.fpKey ?? '').toLowerCase() === key) {
+            matched = true;
+            return { ...finding, accepted: true };
+          }
+          return finding;
+        });
+        if (!matched) throw new Error('Achado não encontrado neste relatório.');
+        const remaining = findings.filter((finding) => !finding.accepted).length;
+        const adjusted: GameScanReportDetail = {
+          ...report,
+          findings,
+          verdict: remaining === 0 ? 'Limpo' : report.verdict,
+          tone: remaining === 0 ? 'ok' : report.tone,
+          verdictReason: remaining === 0 ? 'Nenhum indicador de risco encontrado.' : report.verdictReason,
+        };
+        demoReports[scanId] = adjusted;
+        if (!demoGames.falsePositives.some((fp) => fp.rule.toLowerCase() === key)) {
+          demoGames.falsePositives = [
+            ...demoGames.falsePositives,
+            { id: key, game: `aceito pela UI — ${report.title}`, rule: key, acceptedAt: new Date().toLocaleString('pt-BR') },
+          ];
+        }
+        demoGames.results = demoGames.results.map((result) => result.id === scanId
+          ? {
+            ...result,
+            verdict: adjusted.verdict,
+            tone: adjusted.tone,
+            findings: remaining,
+            acceptedFindings: findings.length - remaining,
+          }
+          : result);
+        return adjusted;
+      }
+      case 'games_remove_fp': {
+        const key = String(args?.fpKey ?? '').trim().toLowerCase();
+        for (const report of Object.values(demoReports)) {
+          const has = report.findings.some((finding) => (finding.fpKey ?? '').toLowerCase() === key && finding.accepted);
+          if (!has) continue;
+          const findings = report.findings.map((finding) => ((finding.fpKey ?? '').toLowerCase() === key ? { ...finding, accepted: false } : finding));
+          demoReports[report.id] = { ...report, findings };
+        }
+        demoGames.falsePositives = demoGames.falsePositives.filter((fp) => fp.rule.toLowerCase() !== key);
+        return true;
+      }
+      case 'games_dismiss_error': {
+        const errorId = args?.errorId == null ? '' : String(args.errorId);
+        if (errorId) {
+          const index = demoScanErrors.findIndex((item) => item.id === errorId);
+          if (index >= 0) demoScanErrors.splice(index, 1);
+        } else {
+          demoScanErrors.splice(0, demoScanErrors.length);
+        }
+        return true;
       }
       case 'updates_snapshot':
         return demoUpdates;
@@ -564,7 +905,12 @@ export const ipc = {
   boosterCompareReference: () => call<ActionResult>('booster_compare_reference'),
   startupSetEnabled: (id: string, enabled: boolean) => call<StartupToggleResult>('startup_set_enabled', { id, enabled }),
   games: () => call<GamesSnapshot>('games_snapshot'),
+  gamesScanStatus: () => call<GamesScanStatus>('games_scan_status'),
   gamesScanStart: (gameId: string, options?: ScanOptionsMap) => call<{ taskId: string; label: string }>('games_scan_start', { gameId, options }),
+  gamesScanReport: (id: string) => call<GameScanReportDetail>('games_scan_report', { id }),
+  gamesAcceptFp: (scanId: string, fpKey: string) => call<GameScanReportDetail>('games_accept_fp', { scanId, fpKey }),
+  gamesRemoveFp: (fpKey: string) => call<boolean>('games_remove_fp', { fpKey }),
+  gamesDismissError: (errorId?: string) => call<boolean>('games_dismiss_error', { errorId }),
   updates: () => call<UpdatesSnapshot>('updates_snapshot'),
   updatesCheck: () => call<UpdatesSnapshot>('updates_check'),
   apps: () => call<InstalledApp[]>('apps_inventory'),

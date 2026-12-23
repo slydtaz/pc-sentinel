@@ -2,13 +2,14 @@
 //!
 //! Regra desta camada: **nenhum segredo atravessa**. As chaves do VirusTotal
 //! viram mascara + estado; o texto puro do segredo nunca e devolvido.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use pc_sentinel::core::config::{mask_secret, Config, SecretRead};
 use pc_sentinel::core::hydra::{HydraFlavor, HydraGame, HydraInstall};
 use pc_sentinel::core::hydra_cleanup::CleanupReport;
 use pc_sentinel::core::protection::ProtectionSnapshot;
+use pc_sentinel::core::scanners::{Finding, ScanReport, Severity, Verdict};
 use pc_sentinel::core::tron::TronInfo;
 use pc_sentinel::core::updates::UpdatesReport;
 
@@ -489,6 +490,27 @@ pub fn game_info(game: &HydraGame) -> Game {
     }
 }
 
+/// Mescla um patch parcial de `scan_options` com o valor salvo em `config.json`.
+///
+/// A interface pode enviar so o interruptor alterado; o que ja estava salvo
+/// continua valendo. Somente os quatro ids conhecidos sao mantidos.
+pub fn merge_scan_options(
+    current: &serde_json::Value,
+    patch: &std::collections::BTreeMap<String, bool>,
+) -> serde_json::Value {
+    let mut merged = serde_json::Map::new();
+    for id in ["vt", "defender", "deps", "authenticode"] {
+        let value = patch
+            .get(id)
+            .copied()
+            .or_else(|| current.get(id).and_then(|v| v.as_bool()));
+        if let Some(on) = value {
+            merged.insert(id.to_string(), serde_json::json!(on));
+        }
+    }
+    serde_json::Value::Object(merged)
+}
+
 /// Opcoes do scan de jogos. O valor salvo em `config.json` (`scan_options`)
 /// vence o padrao do core, para que a tela reflita a ultima escolha do usuario.
 pub fn game_scan_options(cfg: &Config) -> Vec<ScanOption> {
@@ -575,6 +597,223 @@ pub fn verdict_tone(verdict: &str) -> Tone {
     }
 }
 
+/// Tom do veredito tipado do core.
+pub fn verdict_tone_of(verdict: &Verdict) -> Tone {
+    match verdict {
+        Verdict::Limpo => Tone::Ok,
+        Verdict::Suspeito => Tone::Warn,
+        Verdict::Ameaca => Tone::Error,
+        Verdict::Inconclusivo => Tone::Neutral,
+    }
+}
+
+/// Chave usada para aceitar um achado como falso positivo.
+///
+/// Mesma regra do app egui e de `scanners::apply_accepted`: hash > `rule:caminho`
+/// > caminho (tudo em minusculas para comparacao).
+pub fn fp_key(f: &Finding) -> Option<String> {
+    if let Some(h) = f.hash.as_deref() {
+        let h = h.trim();
+        if !h.is_empty() {
+            return Some(h.to_lowercase());
+        }
+    }
+    let p = f.path.as_deref()?.trim().to_lowercase();
+    if p.is_empty() {
+        return None;
+    }
+    let rule = f.rule.trim();
+    if rule.is_empty() {
+        Some(p)
+    } else {
+        Some(format!("rule:{rule}:{p}"))
+    }
+}
+
+/// Aplica os falsos positivos aceitos em memoria e recomputa o veredito.
+pub fn apply_acceptance(
+    report: &ScanReport,
+    accepted_keys: &HashSet<String>,
+) -> (ScanReport, Verdict, String) {
+    let mut adjusted = report.clone();
+    adjusted.findings =
+        pc_sentinel::core::scanners::apply_accepted(&report.findings, accepted_keys);
+    let (verdict, reason) = pc_sentinel::core::scanners::recompute_verdict(&adjusted);
+    (adjusted, verdict, reason)
+}
+
+fn severity_key(sev: &Severity) -> &'static str {
+    match sev {
+        Severity::Info => "info",
+        Severity::Low => "low",
+        Severity::Medium => "medium",
+        Severity::High => "high",
+        Severity::Critical => "critical",
+    }
+}
+
+/// Monta o relatorio completo de um scan no contrato da interface.
+///
+/// O campo `raw` gigante do VirusTotal fica de fora; os achados sao devolvidos
+/// com o estado de aceite efetivo (recalculado a partir do banco).
+pub fn scan_report_detail(
+    report: &ScanReport,
+    accepted_keys: &HashSet<String>,
+    json_path: Option<String>,
+    md_path: Option<String>,
+) -> GameScanReportDetail {
+    let (adjusted, verdict, reason) = apply_acceptance(report, accepted_keys);
+
+    let findings = adjusted
+        .findings
+        .iter()
+        .map(|f| ScanFindingDetail {
+            category: f.category.clone(),
+            severity: severity_key(&f.severity).to_string(),
+            severity_label: f.severity.label().to_string(),
+            title: f.title.clone(),
+            detail: f.detail.clone(),
+            path: f.path.clone(),
+            hash: f.hash.clone(),
+            rule: f.rule.clone(),
+            accepted: f.accepted,
+            fp_key: fp_key(f),
+        })
+        .collect();
+
+    let inv = &report.inventory;
+    let inventory = ScanInventoryDetail {
+        total_files: inv.total_files,
+        total_bytes: inv.total_bytes,
+        hashed_files: inv.hashed_files,
+        skipped_large: inv.skipped_large,
+        pe_files: inv.pe_files,
+        risk_files: inv.risk_files,
+        vt_queue_files: inv.vt_queue_files,
+        scripts: inv.scripts,
+        archives: inv.archives,
+        signed_valid: inv.signed_valid,
+        signed_invalid: inv.signed_invalid,
+        unsigned: inv.unsigned,
+    };
+
+    let vt = ScanVtDetail {
+        enabled: report.vt_enabled,
+        key_present: report.vt_key_present,
+        checked: report.vt_checked,
+        queue: report.vt_queue,
+        pending_quota: report.vt_pending_quota,
+        errors: report.vt_errors.clone(),
+        results: report
+            .vt_results
+            .iter()
+            .map(|r| ScanVtResult {
+                id: r.id.clone(),
+                status: r.status.clone(),
+                malicious: r.malicious,
+                suspicious: r.suspicious,
+                undetected: r.undetected,
+                harmless: r.harmless,
+                engines: r.engines,
+                fetched_at: r.fetched_at.clone(),
+                from_cache: r.from_cache,
+            })
+            .collect(),
+    };
+
+    let defender = report.defender.as_ref().map(|d| ScanDefenderDetail {
+        ran: d.ran,
+        detect_only: d.detect_only,
+        exit_code: d.exit_code,
+        detections: d.detections.clone(),
+        canceled: d.canceled,
+        notes: d.notes.clone(),
+    });
+
+    let dependencies = report.dependencies.as_ref().map(|dep| ScanDepsDetail {
+        generated_at: dep.generated_at.clone(),
+        scanned_pe: dep.scanned_pe,
+        parse_errors: dep.parse_errors,
+        imports_summary: ScanImportsSummary {
+            executables: dep.imports_summary.executables,
+            imports_total: dep.imports_summary.imports_total,
+            system: dep.imports_summary.system,
+            local: dep.imports_summary.local,
+            absent: dep.imports_summary.absent,
+        },
+        executables: dep
+            .executables
+            .iter()
+            .map(|exe| ScanExeDeps {
+                rel_path: exe.rel_path.clone(),
+                arch: exe.arch.clone(),
+                imports: exe
+                    .imports
+                    .iter()
+                    .map(|imp| ScanDllImport {
+                        name: imp.name.clone(),
+                        kind: imp.kind.clone(),
+                        found_path: imp.found_path.clone(),
+                    })
+                    .collect(),
+                error: exe.error.clone(),
+            })
+            .collect(),
+        script_files_scanned: dep.script_files_scanned,
+        installers: dep.installers.clone(),
+        activators: dep.activators.clone(),
+        urls: dep.indicators.urls.clone(),
+        ips: dep.indicators.ips.clone(),
+        notes: dep.notes.clone(),
+    });
+
+    let network = report.network.as_ref().map(|net| ScanNetworkDetail {
+        mode: net.mode.clone(),
+        duration_secs: net.duration_secs,
+        suspicious_count: net.suspicious_count,
+        events: net
+            .events
+            .iter()
+            .map(|ev| ScanNetworkEvent {
+                pid: ev.pid,
+                process: ev.process.clone(),
+                remote_ip: ev.remote_ip.clone(),
+                remote_port: ev.remote_port,
+                protocol: ev.protocol.clone(),
+                state: ev.state.clone(),
+                hostname: ev.hostname.clone(),
+                first_seen: ev.first_seen.clone(),
+                last_seen: ev.last_seen.clone(),
+                suspicious: ev.suspicious,
+                reasons: ev.reasons.clone(),
+            })
+            .collect(),
+        notes: net.notes.clone(),
+    });
+
+    GameScanReportDetail {
+        id: report.id.clone(),
+        title: report.target_name.clone(),
+        target_path: report.target_path.clone(),
+        kind: report.kind.clone(),
+        started_at: report.started_at.clone(),
+        finished_at: report.finished_at.clone(),
+        duration_ms: u64::try_from(report.duration_ms).unwrap_or(u64::MAX),
+        verdict: verdict.label().to_string(),
+        tone: verdict_tone_of(&verdict),
+        verdict_reason: reason,
+        inventory,
+        findings,
+        vt,
+        defender,
+        dependencies,
+        network,
+        notes: report.notes.clone(),
+        report_json_path: json_path,
+        report_markdown_path: md_path,
+    }
+}
+
 // ---------------------------- atualizacoes ------------------------------
 
 fn update_tone(status: &str) -> Tone {
@@ -606,14 +845,24 @@ pub fn updates_snapshot(report: Option<&UpdatesReport>) -> UpdatesSnapshot {
     let mut details = Vec::new();
     for item in &report.items {
         let app_current = env!("CARGO_PKG_VERSION");
-        let app_has_update = item.id == "pc_sentinel"
-            && pc_sentinel::core::selfupdate::parse_semver(&item.disponivel)
+        // O crate raiz (`pc-sentinel`) mantem a propria versao (1.3.0-beta.3);
+        // quem carrega a versao do shell desktop e este crate. A comparacao
+        // com o release remoto precisa usar a versao do shell, nao a do core.
+        let app_cmp = if item.id == "pc_sentinel" && !item.disponivel.is_empty() {
+            pc_sentinel::core::selfupdate::parse_semver(&item.disponivel)
                 .zip(pc_sentinel::core::selfupdate::parse_semver(app_current))
-                .is_some_and(|(latest, current)| {
+                .map(|(latest, current)| {
                     pc_sentinel::core::selfupdate::compare_semver(&latest, &current)
-                        == std::cmp::Ordering::Greater
-                });
-        let tone = if item.id == "pc_sentinel" && !app_has_update && !item.disponivel.is_empty() {
+                })
+        } else {
+            None
+        };
+        let app_has_update = app_cmp == Some(std::cmp::Ordering::Greater);
+        let app_up_to_date = matches!(
+            app_cmp,
+            Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Less)
+        );
+        let tone = if app_up_to_date {
             Tone::Ok
         } else {
             update_tone(&item.status)
@@ -623,11 +872,25 @@ pub fn updates_snapshot(report: Option<&UpdatesReport>) -> UpdatesSnapshot {
         } else {
             item.instalado.clone()
         };
-        let status = if item.id == "pc_sentinel" && !app_has_update && !item.disponivel.is_empty() {
+        let status = if app_up_to_date {
             "Em dia".to_string()
         } else {
             item.badge().to_string()
         };
+        let app_detail = if item.id == "pc_sentinel"
+            && !item.instalado.is_empty()
+            && item.instalado != app_current
+        {
+            // O detalhe vem do core citando a versao do crate raiz; troca pela
+            // versao real do executavel desktop para nao mostrar dois numeros.
+            item.detalhe.replace(&item.instalado, app_current)
+        } else {
+            item.detalhe.clone()
+        };
+        let tron_missing = item.id == "tron"
+            && (item.status == "nao_configurado"
+                || item.instalado.trim().is_empty()
+                || item.instalado.trim() == "?");
         let note = if item.id.starts_with("hydra") {
             Some("Atualize pelo proprio launcher.".to_string())
         } else if item.id == "pc_sentinel" && tone != Tone::Warn {
@@ -636,15 +899,47 @@ pub fn updates_snapshot(report: Option<&UpdatesReport>) -> UpdatesSnapshot {
             Some(
                 "O executavel oficial sera validado por SHA-256 antes da substituicao.".to_string(),
             )
-        } else if item.id == "tron" && tone == Tone::Warn {
+        } else if item.id == "tron" && tron_missing {
             Some(
-                "Instalacao oficial com verificacao SHA-256 e backup da versao gerenciada."
+                "Não detectado. Use \"Instalar Tron\" para baixar da fonte oficial com validação SHA-256 (requer administrador)."
                     .to_string(),
             )
+        } else if item.id == "tron" && tone == Tone::Warn {
+            Some(
+                "Instalação oficial com verificação SHA-256 e backup da versão gerenciada."
+                    .to_string(),
+            )
+        } else if item.id == "defender" && item.status == "desatualizado" {
+            Some("Assinaturas desatualizadas: use o botão para atualizar pelo app (requer administrador).".to_string())
         } else if item.status == "atualizacao_disponivel" || item.status == "desatualizado" {
             Some("Este componente nao tem aplicacao automatica segura pelo app.".to_string())
         } else {
             None
+        };
+        let (action, action_id, action_label) = match item.id.as_str() {
+            "tron" if tron_missing || tone == Tone::Warn => (
+                Some("aplicação disponível".to_string()),
+                Some("tron_update_install".to_string()),
+                Some(
+                    if tron_missing {
+                        "Instalar Tron"
+                    } else {
+                        "Atualizar Tron"
+                    }
+                    .to_string(),
+                ),
+            ),
+            "pc_sentinel" if app_has_update => (
+                Some("aplicação disponível".to_string()),
+                Some("app_update_apply".to_string()),
+                Some("Atualizar app".to_string()),
+            ),
+            "defender" => (
+                Some("aplicação disponível".to_string()),
+                Some("defender_update".to_string()),
+                Some("Atualizar assinaturas".to_string()),
+            ),
+            _ => (None, None, None),
         };
         components.push(UpdateComponent {
             id: item.id.clone(),
@@ -653,18 +948,17 @@ pub fn updates_snapshot(report: Option<&UpdatesReport>) -> UpdatesSnapshot {
             latest: item.disponivel.clone(),
             status,
             tone,
-            action: if item.id == "tron" || item.id == "pc_sentinel" {
-                Some("aplicação disponível".into())
-            } else {
-                None
-            },
+            action,
+            action_id,
+            action_label,
+            url: None,
             note,
         });
         details.push(UpdateDetail {
             id: item.id.clone(),
             name: item.nome.clone(),
             detail: if item.id == "pc_sentinel" {
-                format!("Versão deste shell: {current}. {}", item.detalhe)
+                app_detail
             } else {
                 item.detalhe.clone()
             },

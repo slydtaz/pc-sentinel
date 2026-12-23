@@ -193,3 +193,143 @@ fn status_do_core_vira_tom_da_interface() {
     assert_eq!(Tone::from_core_status(Status::Err), Tone::Error);
     assert_eq!(Tone::from_core_status(Status::Unknown), Tone::Neutral);
 }
+
+#[test]
+fn opcoes_do_scan_sao_mescladas_sem_perder_o_que_ja_estava_salvo() {
+    use std::collections::BTreeMap;
+    let saved = serde_json::json!({ "vt": false, "deps": true, "desconhecido": true });
+    let mut patch = BTreeMap::new();
+    patch.insert("defender".to_string(), false);
+    let merged = mapping::merge_scan_options(&saved, &patch);
+    assert_eq!(merged.get("vt").and_then(|v| v.as_bool()), Some(false));
+    assert_eq!(merged.get("deps").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(
+        merged.get("defender").and_then(|v| v.as_bool()),
+        Some(false)
+    );
+    assert!(merged.get("desconhecido").is_none());
+
+    let mut patch2 = BTreeMap::new();
+    patch2.insert("vt".to_string(), true);
+    patch2.insert("invasor".to_string(), false);
+    let merged2 = mapping::merge_scan_options(&merged, &patch2);
+    assert_eq!(merged2.get("vt").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(
+        merged2.get("defender").and_then(|v| v.as_bool()),
+        Some(false)
+    );
+    assert_eq!(merged2.get("deps").and_then(|v| v.as_bool()), Some(true));
+    assert!(merged2.get("invasor").is_none());
+}
+
+#[test]
+fn chave_de_falso_positivo_prioriza_hash_e_normaliza() {
+    use pc_sentinel::core::scanners::{Finding, Severity};
+    let mut f = Finding::new(
+        "heur",
+        Severity::Low,
+        "heur.regra",
+        "T",
+        "d",
+        Some(std::path::Path::new("C:\\Jogos\\A.exe")),
+    );
+    assert_eq!(
+        mapping::fp_key(&f).as_deref(),
+        Some("rule:heur.regra:c:\\jogos\\a.exe")
+    );
+    f.hash = Some("ABCdef".into());
+    assert_eq!(mapping::fp_key(&f).as_deref(), Some("abcdef"));
+    let g = Finding::new(
+        "heur",
+        Severity::Low,
+        "",
+        "T",
+        "d",
+        Some(std::path::Path::new("C:\\Jogos\\B.exe")),
+    );
+    assert_eq!(mapping::fp_key(&g).as_deref(), Some("c:\\jogos\\b.exe"));
+    let h = Finding::new("heur", Severity::Low, "r", "T", "d", None);
+    assert_eq!(mapping::fp_key(&h), None);
+}
+
+#[test]
+fn atualizacoes_expoem_acoes_seguras_por_componente() {
+    use pc_sentinel::core::updates::{UpdateItem, UpdatesReport};
+    let item = |id: &str, instalado: &str, disponivel: &str, status: &str| UpdateItem {
+        id: id.into(),
+        nome: id.into(),
+        instalado: instalado.into(),
+        disponivel: disponivel.into(),
+        status: status.into(),
+        detalhe: String::new(),
+        url: String::new(),
+        verificado_em: "2026-12-22".into(),
+    };
+    let report = UpdatesReport {
+        checked_at: "22/12/2026".into(),
+        items: vec![
+            item("tron", "", "v13.0.0", "nao_configurado"),
+            item(
+                "pc_sentinel",
+                "1.4.0-beta.4",
+                "v99.0.0",
+                "atualizacao_disponivel",
+            ),
+            item("defender", "1.0", "1.0", "ok"),
+            item("hydra-neo", "5.0.2", "5.0.3", "atualizacao_disponivel"),
+        ],
+        changed: Vec::new(),
+    };
+    let snap = mapping::updates_snapshot(Some(&report));
+    let comp = |id: &str| snap.components.iter().find(|c| c.id == id).unwrap();
+    let tron = comp("tron");
+    assert_eq!(tron.action_id.as_deref(), Some("tron_update_install"));
+    assert_eq!(tron.action_label.as_deref(), Some("Instalar Tron"));
+    assert_eq!(comp("pc_sentinel").action_id.as_deref(), Some("app_update_apply"));
+    let defender = comp("defender");
+    assert_eq!(defender.action_id.as_deref(), Some("defender_update"));
+    assert_eq!(defender.action_label.as_deref(), Some("Atualizar assinaturas"));
+    let hydra = comp("hydra-neo");
+    assert!(hydra.action_id.is_none());
+    assert!(hydra.note.as_deref().unwrap_or("").contains("launcher"));
+
+    // Tron instalado porem desatualizado: acao vira "Atualizar Tron".
+    let outdated = UpdatesReport {
+        checked_at: "22/12/2026".into(),
+        items: vec![item("tron", "12.0.8", "v13.0.0", "atualizacao_disponivel")],
+        changed: Vec::new(),
+    };
+    let snap2 = mapping::updates_snapshot(Some(&outdated));
+    let tron2 = snap2.components.iter().find(|c| c.id == "tron").unwrap();
+    assert_eq!(tron2.action_id.as_deref(), Some("tron_update_install"));
+    assert_eq!(tron2.action_label.as_deref(), Some("Atualizar Tron"));
+}
+
+#[test]
+fn linha_do_app_mostra_a_versao_do_shell_no_lugar_da_versao_do_core() {
+    use pc_sentinel::core::updates::{UpdateItem, UpdatesReport};
+    let shell = env!("CARGO_PKG_VERSION");
+    let report = UpdatesReport {
+        checked_at: "23/12/2026".into(),
+        items: vec![UpdateItem {
+            id: "pc_sentinel".into(),
+            nome: "PC Sentinel (este app)".into(),
+            instalado: "1.3.0-beta.3".into(),
+            disponivel: format!("v{shell}"),
+            status: "atualizacao_disponivel".into(),
+            detalhe: format!("Instalado 1.3.0-beta.3; disponivel v{shell}. Canal: estavel."),
+            url: String::new(),
+            verificado_em: "2026-12-23".into(),
+        }],
+        changed: Vec::new(),
+    };
+    let snap = mapping::updates_snapshot(Some(&report));
+    let comp = snap.components.iter().find(|c| c.id == "pc_sentinel").unwrap();
+    assert_eq!(comp.current, shell);
+    assert_eq!(comp.status, "Em dia");
+    assert_eq!(comp.tone, Tone::Ok);
+    assert!(comp.action_id.is_none());
+    let detail = &snap.details[0].detail;
+    assert!(!detail.contains("1.3.0-beta.3"), "detalhe: {detail}");
+    assert!(detail.contains(shell), "detalhe: {detail}");
+}

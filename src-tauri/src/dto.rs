@@ -376,8 +376,210 @@ pub struct GameScanResult {
     pub hashes: u64,
     pub vt_covered: u64,
     pub defender_ran: bool,
+    /// Achados ainda efetivos (os aceitos como falso positivo nao contam).
     pub findings: u64,
+    /// Total de achados marcados como falso positivo aceito neste relatorio.
+    pub accepted_findings: u64,
     pub summary: Vec<String>,
+}
+
+/// Scan em andamento (o mesmo nucleo roda em segundo plano).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningScan {
+    pub id: String,
+    pub game_id: String,
+    pub title: String,
+    pub started_at: String,
+    pub label: String,
+    pub stage: usize,
+    pub total_stages: usize,
+    pub progress_message: String,
+}
+
+/// Falha ao rodar ou salvar um scan em segundo plano (visivel na interface).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanFailure {
+    pub id: String,
+    pub game_id: String,
+    pub title: String,
+    pub message: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanFindingDetail {
+    pub category: String,
+    pub severity: String,
+    pub severity_label: String,
+    pub title: String,
+    pub detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hash: Option<String>,
+    pub rule: String,
+    pub accepted: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fp_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanInventoryDetail {
+    pub total_files: usize,
+    pub total_bytes: u64,
+    pub hashed_files: usize,
+    pub skipped_large: usize,
+    pub pe_files: usize,
+    pub risk_files: usize,
+    pub vt_queue_files: usize,
+    pub scripts: usize,
+    pub archives: usize,
+    pub signed_valid: usize,
+    pub signed_invalid: usize,
+    pub unsigned: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanVtResult {
+    pub id: String,
+    pub status: String,
+    pub malicious: i64,
+    pub suspicious: i64,
+    pub undetected: i64,
+    pub harmless: i64,
+    pub engines: i64,
+    pub fetched_at: String,
+    pub from_cache: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanVtDetail {
+    pub enabled: bool,
+    pub key_present: bool,
+    pub checked: usize,
+    pub queue: usize,
+    pub pending_quota: usize,
+    pub errors: Vec<String>,
+    pub results: Vec<ScanVtResult>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanDefenderDetail {
+    pub ran: bool,
+    pub detect_only: bool,
+    pub exit_code: i32,
+    pub detections: Vec<String>,
+    pub canceled: bool,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanDllImport {
+    pub name: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub found_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanExeDeps {
+    pub rel_path: String,
+    pub arch: String,
+    pub imports: Vec<ScanDllImport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanImportsSummary {
+    pub executables: usize,
+    pub imports_total: usize,
+    pub system: usize,
+    pub local: usize,
+    pub absent: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanDepsDetail {
+    pub generated_at: String,
+    pub scanned_pe: usize,
+    pub parse_errors: usize,
+    pub imports_summary: ScanImportsSummary,
+    pub executables: Vec<ScanExeDeps>,
+    pub script_files_scanned: usize,
+    pub installers: Vec<String>,
+    pub activators: Vec<String>,
+    pub urls: Vec<String>,
+    pub ips: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanNetworkEvent {
+    pub pid: u32,
+    pub process: String,
+    pub remote_ip: String,
+    pub remote_port: u16,
+    pub protocol: String,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    pub first_seen: String,
+    pub last_seen: String,
+    pub suspicious: bool,
+    pub reasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScanNetworkDetail {
+    pub mode: String,
+    pub duration_secs: u64,
+    pub suspicious_count: usize,
+    pub events: Vec<ScanNetworkEvent>,
+    pub notes: Vec<String>,
+}
+
+/// Relatorio completo de um scan (sem o `raw` gigante do VirusTotal).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameScanReportDetail {
+    pub id: String,
+    pub title: String,
+    pub target_path: String,
+    pub kind: String,
+    pub started_at: String,
+    pub finished_at: String,
+    pub duration_ms: u64,
+    pub verdict: String,
+    pub tone: Tone,
+    pub verdict_reason: String,
+    pub inventory: ScanInventoryDetail,
+    pub findings: Vec<ScanFindingDetail>,
+    pub vt: ScanVtDetail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defender: Option<ScanDefenderDetail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dependencies: Option<ScanDepsDetail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network: Option<ScanNetworkDetail>,
+    pub notes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_json_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report_markdown_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -407,6 +609,17 @@ pub struct GamesSnapshot {
     pub results: Vec<GameScanResult>,
     pub history: Vec<ScanHistoryItem>,
     pub false_positives: Vec<FalsePositive>,
+    pub running_scans: Vec<RunningScan>,
+    pub scan_errors: Vec<ScanFailure>,
+}
+
+/// Estado leve dos scans em andamento (para polling frequente sem reconsultar
+/// biblioteca Hydra, relatorios do banco ou limpeza de restos).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GamesScanStatus {
+    pub running_scans: Vec<RunningScan>,
+    pub scan_errors: Vec<ScanFailure>,
 }
 
 /// Resultado de `games_scan_start`: a tarefa real roda em background.
@@ -439,6 +652,12 @@ pub struct UpdateComponent {
     pub tone: Tone,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
